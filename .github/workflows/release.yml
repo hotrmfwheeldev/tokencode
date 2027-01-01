@@ -4,14 +4,18 @@ on:
   push:
     branches: [main]
 permissions:
-  contents: write
+  contents: read
 concurrency: release
+env:
+  GH_TOKEN: ${{ github.token }}
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: ${{ github.token }}
       TOKENCODE_HOME: /tmp/tokencode-home
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -19,12 +23,41 @@ jobs:
           bun-version: 1.4.5
       - id: v
         run: |
-          v=v$(bun -p 'require("./package.json").version')
-          echo "tag=$v" >> "$GITHUB_OUTPUT"
-          if gh release view "$v" > /dev/null 2>&1; then echo "new=no" >> "$GITHUB_OUTPUT"; else echo "new=yes" >> "$GITHUB_OUTPUT"; fi
+          v=$(bun -p 'require("./package.json").version')
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" > /dev/null 2>&1; then echo "new=no" >> "$GITHUB_OUTPUT"; else echo "new=yes" >> "$GITHUB_OUTPUT"; fi
       - run: sudo apt-get update && sudo apt-get install -y nsis ripgrep
       - run: bun install --frozen-lockfile && bun x tsc --noEmit && bun test
       - if: steps.v.outputs.new == 'yes'
+        run: bash installer/build.sh
+      - if: steps.v.outputs.new == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/tokencode-setup.exe
+          compression-level: 0
+  windows:
+    needs: build
+    if: needs.build.outputs.new == 'yes'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: new
+      - shell: powershell
         run: |
-          bash installer/build.sh
-          gh release create "${{ steps.v.outputs.tag }}" dist/tokencode-setup.exe --target "$GITHUB_SHA" --generate-notes
+          gh release download --pattern tokencode-setup.exe --dir old
+          installer\test.ps1 -Old old\tokencode-setup.exe -New new\tokencode-setup.exe -Version ${{ needs.build.outputs.version }}
+  release:
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - run: gh release create "v${{ needs.build.outputs.version }}" tokencode-setup.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes

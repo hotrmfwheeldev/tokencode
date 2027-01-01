@@ -55,6 +55,7 @@ export class Updater {
 
   check(): Promise<void> {
     if (!this.active) return Promise.resolve();
+    if (!this.work && !this.ready) try { fs.rmSync(this.o.dir, { recursive: true, force: true }); } catch { /* the installer that just ran may still be closing */ }
     return (this.work ??= this.fetchNew().then(() => { this.error = ""; }, (e) => { this.error = String(e.message); }).finally(() => { this.work = null; }));
   }
   private async fetchNew(): Promise<void> {

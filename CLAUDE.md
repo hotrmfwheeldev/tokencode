@@ -19,7 +19,8 @@ To release: raise `version` in `package.json` and push to `main`. The workflow p
 See README.md for features.
 
 ## Never verified
-- The Windows build and installer have only run in Wine: install, start the browser UI, uninstall. Not on Windows (folder picker, taskkill,
+- Windows: `installer/test.ps1` runs on a GitHub Windows machine before each release (install over an old version, start the
+  page, grade, uninstall). Not tested there (folder picker, taskkill,
   Git Bash/cmd quoting, bundled Vulkan llama.cpp b13806, shutdown on console close).
 - Real model: one small task only (Inkling 2 Mini UD-IQ1_S, llama.cpp b13806, Linux, no graphics card). Never
   Qwen4 or Muse Glimmer, a graphics card, Atomic Chat or Strata.

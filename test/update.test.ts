@@ -34,7 +34,10 @@ test("a new version is downloaded once, then installed on the next start, once",
   expect(fs.readFileSync(t.ran[0]!).equals(body)).toBe(true);
   expect(await t.make().install(true)).toBe(false); // it did not take: no endless loop
   expect(await t.make().install()).toBe(true); // but a click may try again
-  expect(t.make("0.3.0").state().ready).toBe(null);
+  const updated = t.make("0.3.0");
+  expect(updated.state().ready).toBe(null);
+  await updated.check();
+  expect(fs.existsSync(t.dir)).toBe(false); // the used installer is removed
   t.end();
 });
 

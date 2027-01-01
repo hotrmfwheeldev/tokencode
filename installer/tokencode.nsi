@@ -14,26 +14,56 @@ AutoCloseWindow true
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; Sets $2 to 1 if the program is running: Windows does not let anyone write to it then.
+!macro Running FILE
+  IfFileExists "${FILE}" 0 +6
+    ClearErrors
+    FileOpen $1 "${FILE}" a
+    IfErrors 0 +2
+      StrCpy $2 1
+  FileClose $1
+!macroend
+
 Section
-  ; An update starts while the old version is still closing, and Windows locks a program that is running.
+  ; After an update the old version is still closing, so wait 10 seconds before asking.
   StrCpy $0 0
   wait:
-    IfFileExists "$INSTDIR\tokencode.exe" 0 ready
-    ClearErrors
-    FileOpen $1 "$INSTDIR\tokencode.exe" a
-    IfErrors 0 free
+    StrCpy $2 0
+    !insertmacro Running "$INSTDIR\tokencode.exe"
+    !insertmacro Running "$INSTDIR\llama\llama-server.exe"
+    !insertmacro Running "$LOCALAPPDATA\Programs\forge\forge.exe"
+    !insertmacro Running "$LOCALAPPDATA\Programs\forge\llama\llama-server.exe"
+    IntCmp $2 0 closed
     IntOp $0 $0 + 1
     IntCmp $0 20 ask sleep ask
   ask:
     StrCpy $0 0
-    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "tokencode is still open. Close it, then choose Retry." /SD IDCANCEL IDRETRY wait
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "tokencode is still open. Choose OK to close it and install version ${VERSION}. A task that is running now will stop." /SD IDOK IDOK close
     Abort
+  close:
+    ; Only programs in the two install folders. By name alone, another app's llama-server would be closed too.
+    nsExec::Exec `powershell.exe -NoProfile -NonInteractive -Command "foreach ($$p in Get-CimInstance Win32_Process) { foreach ($$d in 'tokencode', 'forge') { if ($$p.ExecutablePath -and $$p.ExecutablePath.StartsWith($$env:LOCALAPPDATA + '\Programs\' + $$d + '\', 'OrdinalIgnoreCase')) { Stop-Process -Id $$p.ProcessId -Force } } }"`
+    Pop $1
   sleep:
     Sleep 500
     Goto wait
-  free:
-    FileClose $1
-  ready:
+  closed:
+
+  ; Remove the old version, so that no file of it is left. Chats, settings and models are elsewhere.
+  Delete "$INSTDIR\tokencode.exe"
+  RMDir /r "$INSTDIR\llama"
+  ; tokencode was called forge before December 2026. The key shows that the folder is ours.
+  ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\forge" "UninstallString"
+  StrCmp $1 '"$LOCALAPPDATA\Programs\forge\uninstall.exe"' 0 noforge
+    Delete "$DESKTOP\forge.lnk"
+    Delete "$SMPROGRAMS\forge.lnk"
+    RMDir /r "$LOCALAPPDATA\Programs\forge\llama"
+    Delete "$LOCALAPPDATA\Programs\forge\forge.exe"
+    Delete "$LOCALAPPDATA\Programs\forge\uninstall.exe"
+    RMDir "$LOCALAPPDATA\Programs\forge"
+    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\forge"
+  noforge:
+
   SetOutPath "$INSTDIR"
   File "..\dist\tokencode.exe"
   File "..\assets\tokencode.ico"

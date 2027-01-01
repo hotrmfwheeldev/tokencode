@@ -1,0 +1,67 @@
+# The part of the Dory 2.0 engine for NVIDIA cards, from the same revision as dory-engine.yml and added to its release.
+# It is pinned by checksum in src/dory.ts.
+name: dory engine for NVIDIA cards
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/dory-cuda.yml]
+permissions:
+  contents: read
+env:
+  TAG: dory-engine-c7a200958
+  NAME: llama-dory-c7a200958-win-cuda-12.4-x64.zip
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: shan18/llama.cpp
+          ref: c7a2009584dce855eb7dece379010e89f1ceb521
+          persist-credentials: false
+      - uses: ./.github/actions/windows-setup-cuda
+        with:
+          cuda_version: '12.4'
+          cuda_arch: x64
+      - run: choco install ninja -y --no-progress
+      - name: Build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cmake -S . -B build -G "Ninja Multi-Config" -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_CUDA=ON -DGGML_CUDA_CCCL_VERSION=v3.4.3 -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF "-DCMAKE_CUDA_ARCHITECTURES=50-virtual;75-virtual;86-real;89-real" || exit /b 1
+          cmake --build build --config Release --target ggml-cuda || exit /b 1
+          7z a -tzip %NAME% .\build\bin\Release\ggml-cuda.dll || exit /b 1
+      - name: It loads in the engine
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern "*-win-vulkan-x64.zip" --output base.zip
+          7z x base.zip -otry | Out-Null
+          Remove-Item try\ggml-vulkan.dll
+          Copy-Item build\bin\Release\ggml-cuda.dll try
+          Copy-Item "$env:CUDA_PATH\bin\cudart64_*.dll", "$env:CUDA_PATH\bin\cublas64_*.dll", "$env:CUDA_PATH\bin\cublasLt64_*.dll" try
+          Get-ChildItem try | Format-Table Name, Length | Out-Host
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $out = (& try\llama-server.exe --list-devices 2>&1 | Out-String)
+          Write-Host $out
+          if ($out -notmatch "loaded CUDA backend|CUDA") { throw "the CUDA part does not load" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cuda
+          path: llama-dory-*.zip
+          compression-level: 0
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cuda
+      - run: sha256sum "$NAME" && gh release upload "$TAG" "$NAME" --repo "$GITHUB_REPOSITORY"

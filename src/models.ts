@@ -136,7 +136,7 @@ export function launchArgs(server: string, m: LocalModel, context = 32768, tuned
 }
 
 /** What tokencode worked out about each model file. */
-export interface Settings { context?: number; shape?: { bytes: number; layout: Layout; v?: number }; speed?: Tuned }
+export interface Settings { context?: number; /** the context the user chose, in tokens. Without it the size is worked out */ wish?: number; shape?: { bytes: number; layout: Layout; v?: number }; speed?: Tuned }
 const settingsFile = () => path.join(process.env.TOKENCODE_HOME ?? path.join(home, ".tokencode"), "model-settings.json");
 export function modelSettings(): Record<string, Settings> {
   try { return JSON.parse(fs.readFileSync(settingsFile(), "utf8")) ?? {}; } catch { return {}; }

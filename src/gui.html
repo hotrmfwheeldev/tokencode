@@ -53,7 +53,9 @@ header{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 20px;min-hei
 #stats{color:var(--dim);font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
 #ctx{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums;margin:0 6px 0 10px}
 #ctx i{width:56px;height:5px;border-radius:3px;background:var(--check);overflow:hidden}#ctx i::after{content:"";display:block;height:100%;width:var(--used,0%);background:var(--accent);border-radius:3px}
-#ctx.full i::after{background:var(--bad)}
+#ctx.full i::after{background:var(--bad)}#ctx:disabled{opacity:1;background:none}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px}.chips button{font-size:13px;padding:4px 10px}
+.say{display:flex;gap:10px;min-height:88px;margin:0}.say::before{content:"";flex:none;width:9px;height:9px;margin-top:6px;border-radius:2.5px;background:var(--accent)}.say.slow::before{background:var(--amber,#d98c16)}.say.bad::before{background:var(--bad)}
 /* The logo's two colours: this strip moves while tokencode works. */
 #heat{height:2px;margin-top:-1px;background:var(--flow);background-size:200% 100%;opacity:0;transition:opacity .3s}
 .busy #heat{opacity:1;animation:heat 2.4s linear infinite alternate}
@@ -237,7 +239,7 @@ dialog .acts{margin-top:20px}
     <button class="icon only" id="menubtn" aria-label="Projects and chats"><svg class="i"><use href="#menu"/></svg></button>
     <div id="title"><b id="project">tokencode</b><span id="where">Connecting</span></div>
     <span id="stats"></span>
-    <div id="ctx" hidden><i></i><span></span></div>
+    <button id="ctx" hidden><i></i><span></span></button>
     <button class="icon" id="panelbtn" aria-label="Show or hide files" title="Show or hide files (Ctrl+B)"><svg class="i"><use href="#panel"/></svg></button>
   </header>
   <div id="heat"></div>
@@ -361,7 +363,7 @@ function busy(on) {
 }
 function ask(title, body, action) {
   const d = $("dialog");
-  $("dtitle").textContent = title; $("dbody").replaceChildren(...body); $("dyes").textContent = action;
+  $("dtitle").textContent = title; $("dbody").replaceChildren(...body); $("dyes").textContent = action; $("dyes").disabled = false;
   d.returnValue = "no";
   d.showModal();
   return new Promise(done => { d.onclose = () => done(d.returnValue === "yes"); });
@@ -574,7 +576,7 @@ async function loadModels() {
   item("Add a .bat that starts llama-server…", "add");
   for (const e of data.list) for (const [m, f] of Object.entries(e.uses || {})) item("Stop using " + f + " for " + m, "off" + m);
   select.append(more);
-  contextSize = data.context;
+  contextSize = data.context; $("ctx").disabled = !data.sized;
   $("text").placeholder = data.makes === "video" ? "Describe a short clip" : data.makes ? "Describe a picture" : "Describe a change, or ask about the code";
   if (!data.list.some(e => e.name === data.engine && e.models && e.models.includes(data.model))) {
     const o = el("option", "", data.model + " (not found on " + data.engine + ")");
@@ -592,7 +594,7 @@ function meter() {
   c.style.setProperty("--used", pct + "%");
   c.classList.toggle("full", pct > 85);
   c.lastElementChild.textContent = pct + "% of " + Math.round(contextSize / 1024) + "k";
-  c.title = "Context used: " + used + " of " + contextSize + " tokens";
+  c.title = "Context used: " + used + " of " + contextSize + " tokens" + (c.disabled ? "" : ". Click to change the size.");
 }
 let jobsShown = "";
 async function loadJobs() {
@@ -857,6 +859,28 @@ $("hubbtn").onclick = async () => {
   findHub();
 };
 get("/hub/progress").then(() => { $("hubbtn").hidden = false; pollHub(); }).catch(() => {});
+
+/* Context size */
+$("ctx").onclick = async () => {
+  const first = await get("/context").catch(() => null);
+  if (!first || running) return;
+  const box = el("input"), chips = el("div", "chips"), say = el("p", "say"), auto = "tokencode picks the largest size that stays quick: " + kctx(first.auto) + " with the memory that was free at the last load."; let turn = 0, timer;
+  box.placeholder = "Automatic, " + kctx(first.auto) + " now"; box.value = first.chosen ? kctx(first.chosen) : ""; box.setAttribute("aria-label", "Context size"); say.setAttribute("role", "status");
+  const judge = async () => {
+    const n = ++turn, text = box.value.trim(), c = text ? await get("/context?size=" + encodeURIComponent(text)).catch(() => null) : first;
+    if (n !== turn || !c) return;
+    const v = text ? c.verdict : null;
+    say.className = "say " + (v ? v.level : "good"); say.replaceChildren(el("span", "", v ? v.text : auto)); $("dyes").disabled = !!v && !v.context;
+  };
+  box.oninput = () => { clearTimeout(timer); $("dyes").disabled = true; timer = setTimeout(judge, 250); };
+  box.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); if (!$("dyes").disabled) $("dyes").click(); } }; // or the form would take Cancel
+  for (const [label, value] of sizes(first)) { const b = el("button", "line", label); b.type = "button"; b.onclick = () => { box.value = value; box.focus(); judge(); }; chips.append(b); }
+  judge();
+  if (!await ask("Context size", [el("p", "", "How much text " + first.model + " can keep in mind: its instructions, files and the chat. Type any size. The model is loaded again with it, and your chat stays."), box, chips, say], "Use this size")) return;
+  const res = await post("/context", { size: box.value.trim() });
+  if (!res.ok) on.error({ text: await res.text() });
+};
+const sizes = c => [["Automatic", ""], ...[32, 64, 128, 240].filter(n => n * 1024 <= c.top).map(n => [n + "k", n + "k"]), ["Most that fits, " + kctx(c.most), kctx(c.most)]];
 
 /* Speed settings */
 const loadTune = () => get("/optimize").then(t => { $("tunebtn").hidden = !t; }).catch(() => {});

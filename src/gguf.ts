@@ -33,6 +33,8 @@ export interface Layout {
   words?: number;
   /** How many words it knows. */
   vocab?: number;
+  /** It scores the whole context for every token it reads, so its working memory grows with both. */
+  scores?: boolean;
   /** Bytes on an NVIDIA card besides experts and context, as seen with this model loaded there. */
   card?: number;
 }
@@ -106,7 +108,7 @@ export function layout(headers: Header[]): Layout {
   const get = (k: string) => meta.get(`${arch}.${k}`);
   const max = (v: any): number => (Array.isArray(v) ? v.reduce((a: number, b: number) => Math.max(a, Number(b) || 0), 0) : Number(v) || 0);
   const layers = max(get("block_count")) - Math.min(max(get("nextn_predict_layers")), max(get("block_count")) - 1);
-  let resident = 0, experts = 0, lazy = 0, count = 0, guess = 0, words = 0, vocab = 0, output = false;
+  let resident = 0, experts = 0, lazy = 0, count = 0, guess = 0, words = 0, vocab = 0, output = false, scores = false;
   const each: number[] = Array(Math.max(0, layers)).fill(0);
   for (const t of headers.flatMap((h) => h.tensors)) {
     if (LAZY.test(t.name) && t.bytes > LAZY_MIN) { lazy += t.bytes; continue; }
@@ -117,6 +119,7 @@ export function layout(headers: Header[]): Layout {
     if (/_exps\b/.test(t.name)) { experts += t.bytes; if (layer >= 0) each[layer]! += t.bytes; }
     if (t.name === "token_embd.weight") { words = t.bytes; vocab = t.count / (max(get("embedding_length")) || Infinity); }
     if (t.name === "output.weight") output = true;
+    if (/\.indexer\./.test(t.name)) scores = true;
   }
   const heads = max(get("attention.head_count")) || 1, width = max(get("embedding_length"));
   const key = max(get("attention.key_length")) || width / heads, val = max(get("attention.value_length")) || width / heads;
@@ -150,7 +153,7 @@ export function layout(headers: Header[]): Layout {
     active: total && used ? used / total : 1,
     bits: count ? (resident * 8) / count : 0,
     perToken, window, passes: layers ? runs / layers : 1, mtp: max(get("nextn_predict_layers")) > 0, layers,
-    ...(experts ? { each, words: output ? words : 0, vocab } : {}), ...(guess ? { guess } : {}),
+    ...(experts ? { each, words: output ? words : 0, vocab } : {}), ...(guess ? { guess } : {}), ...(scores ? { scores } : {}),
   };
 }
 

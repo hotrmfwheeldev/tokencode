@@ -63,6 +63,14 @@ See README.md for features.
   Nobody has timed any of this on a card yet.
 - `wide()`: a user got 16k context with 3 GB of the card still free, because short memory used to shrink it. Now only the card counts.
   With too little memory to lock the experts there is a second cache (`--moe-cache-host-mib`) and the rest is read from disk.
+- Qwen4 scores its whole context for every token it reads, so its working memory is batch x (0.115 MiB + 3.51 bytes x context):
+  909 MiB at 96k and 1920 at 240k with batches of 2048 (measured, `working()`). While it writes, llama.cpp keeps experts there,
+  but only for a few layers, so `usual()` takes smaller batches before that becomes most of the cache.
+- A context chosen by hand is `wish` in model-settings.json. `place()` decides, `weigh()` says what a size would mean. Its
+  slowdown comes from `fetching()`, a curve through replayed expert choices, not from a card. That answers suffer beyond about
+  100k comes from published studies of other models (trychroma.com/research/context-rot); nobody tested it for Qwen4.
+- Push nothing that changes `.github/workflows` while a release runs: GitHub then refuses the release (403), as the released
+  commit has other workflow files than `main`. That happened to the first try of 0.11.0.
 - Helper model (`src/helper.ts`, DFlash2): the file must have the label `dflash.target_feature_tap`, most on Hugging Face do not
   (code: 2.5 tokens per step without, 3.1 with). Measured with the real 2-bit Qwen4 on a processor, where only the count
   says something, not the speed. `--spec-type` given twice adds up in llama.cpp, so `rounds()` replaces the value.

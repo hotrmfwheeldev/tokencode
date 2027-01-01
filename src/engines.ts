@@ -195,7 +195,7 @@ export async function selectModel(
     const f = await fit(server, local.model, contextLimit(cfg));
     if (f.note) opts.status?.(f.note);
     tuned = launchArgs(server, local.model, f.context, [...f.kv, ...(known ? safe(known.args, f) : f.args)]).full;
-    plain = launchArgs(server, local.model, Math.max(8192, Math.floor(f.context / 2))).minimal;
+    plain = launchArgs(server, local.model, Math.min(65536, Math.max(8192, Math.floor(f.context / 2)))).minimal;
   }
   try {
     if (!local || !(await serving(name, profile!))) await start(tuned);

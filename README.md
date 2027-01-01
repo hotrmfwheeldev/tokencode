@@ -274,6 +274,11 @@ card becomes one cache for the busy experts. Programs that fill the other memory
 smaller. If that memory is too short for the other experts, tokencode keeps the busier ones there, reads the rest from disk,
 and says how much more free memory would avoid that.
 
+**Your own context size**: click the context display at the top and type any size, such as 240k. Before you use it, tokencode
+says whether it fits, how much slower writing would probably be, and when it is long enough for answers to suffer. These
+are estimates from the model file, the memory that was free at the last load and published tests, not promises. Each
+model keeps its own size until you choose Automatic. If it does not fit at a later load, the most that fits is used.
+
 **Free up memory** (Windows, in the sidebar) lists programs that use memory. Launchers and helpers without work to lose
 (Steam, Epic Games, widgets, updaters) are ticked and get closed. Other programs with a window can be ticked too, but are
 only asked to close, so they can offer to save. Your browser is listed too, as tokencode does not need it. Windows itself, drivers and security software are never

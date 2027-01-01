@@ -8,7 +8,7 @@ import { launchArgs, modelSettings, saveSettings } from "../src/models";
 import { parseNvidia } from "../src/hardware";
 import { missing, suits } from "../src/cuda";
 import { cudaDir, cudaReady, cudaServer, findLlamaServer } from "../src/models";
-import { chooseContext, fit, layouts, locked, optimize, helperTimed, race, rounds, safe, settled, summary, tryHelper, upToDate, usual, type Speed } from "../src/tune";
+import { chooseContext, contextSize, weigh, fit, layouts, locked, optimize, helperTimed, race, rounds, safe, settled, summary, tryHelper, upToDate, usual, type Speed } from "../src/tune";
 import * as helper from "../src/helper";
 
 const GiB = 1024 ** 3;
@@ -102,10 +102,10 @@ test("the NVIDIA engine is for cards from the GTX 900 to the RTX 40 series with 
 const MiB = 1024 ** 2, num = (a: string[], flag: string) => Number(a[a.indexOf(flag) + 1]);
 // Qwen4 35B in 2 bits, as read from the real file
 const each = [[8, 166], [16, 190], [4, 196], [4, 178], [8, 206]].flatMap(([n, size]) => Array<number>(n!).fill(size! * MiB));
-const qwen4: Layout = { ...moe, arch: "qwen4exp", resident: 9419 * MiB, experts: 7512 * MiB, each, words: 273 * MiB, vocab: 248_320, guess: 464 * MiB, lazy: 10.7 * GiB, perToken: 13_350, layers: 40, mtp: true };
+const qwen4: Layout = { ...moe, arch: "qwen4exp", resident: 9419 * MiB, experts: 7512 * MiB, each, words: 273 * MiB, vocab: 248_320, guess: 464 * MiB, lazy: 10.7 * GiB, perToken: 13_350, layers: 40, mtp: true, scores: true };
 const full = { ...free(6.8, 9), ram: 15.7 * GiB };
 /** What the card then holds, by the numbers llama.cpp gave for this file. */
-const held = (a: string[], context: number) => (1634 + 70 + num(a, "--moe-cache-mib") + (a.includes("-ub") ? num(a, "-ub") : 512) * 0.24) * MiB + 13_350 * context + each.slice(num(a, "-ncmoe")).reduce((x, y) => x + y, 0);
+const held = (a: string[], context: number) => (1634 + 70 + num(a, "--moe-cache-mib") + (a.includes("-ub") ? num(a, "-ub") : 512) * (0.115 + (3.51 * context) / MiB)) * MiB + 13_350 * context + each.slice(num(a, "-ncmoe")).reduce((x, y) => x + y, 0);
 
 test("before optimizing, an NVIDIA card is filled with experts, but never over its end", () => {
   for (const context of [32768, 98304]) for (const vram of [4.5, 6, 6.8]) {
@@ -147,6 +147,54 @@ test("Qwen4 gets a large context, also when other programs hold the memory", asy
   expect((await at(larger, 6.8, 3.9, 40_000)).context).toBe(40_000); // your own limit
   expect((await at(larger, 40, 20)).args).toEqual(["-ngl", "99", "-fa", "on"]); // a card that holds it whole
   fs.rmSync(cudaDir(), { recursive: true });
+});
+test("any context can be typed in, and is weighed before it is used", async () => {
+  expect(["240k", "240", "240000", "1m", "0,5m", " 96 K ", "100000 tokens"].map(contextSize)).toEqual([245760, 245760, 239616, 1048576, 524288, 98304, 99328]);
+  expect(["", "abc", "-4", "0", "1e9", "99999999999", "5 apples"].map(contextSize)).toEqual(Array(7).fill(null));
+  const m = { ...model, file: "/nowhere/chosen.gguf" }, cuda = path.join(cudaDir(), process.platform === "win32" ? "llama-server.exe" : "llama-server"), K = 1024;
+  fs.mkdirSync(cudaDir(), { recursive: true });
+  for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
+  const layout = { ...qwen4, perTokenSmall: 13_600, context: 1024 * K }, free = { ...full, vram: 6.8 * GiB, memory: 9.5 * GiB };
+  const set = (wish?: number) => saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 3 }, wish }), at = async (wish: number | undefined, f = free, x: typeof m & { mmproj?: string } = m, limit = Infinity) => { set(wish); return fit(cuda, x, limit, f); };
+  const auto = await at(undefined), long = await at(240 * K), most = await at(1024 * K);
+  expect(auto.context).toBe(96 * K);
+  expect(long.context).toBe(240 * K);
+  expect(long.note).toMatch(/^Context: 240k, as you chose, from/);
+  expect(num(long.args, "--moe-cache-mib")).toBeLessThan(num(auto.args, "--moe-cache-mib"));
+  expect(num(long.args, "-ub")).toBe(1024); // its working memory grows with context and batch
+  expect(most.context).toBeGreaterThan(240 * K);
+  expect(most.context).toBeLessThan(400 * K);
+  expect(most.note).toMatch(/^Context: \d+k, the most that fits right now of the 1024k you chose/);
+  for (const r of [auto, long, most]) expect(held(r.args, r.context)).toBeLessThan((6.8 + 1 - 0.2) * GiB);
+  expect((await at(240 * K, free, m, 50_000)).context).toBe(50_000); // the limit in the config stays above it
+  // the part that reads pictures gives way first
+  const image = path.join(cudaDir(), "mmproj.gguf"), seeing = { ...m, mmproj: image };
+  fs.writeFileSync(image, "");
+  fs.truncateSync(image, 900 * MiB);
+  const both = await at(240 * K, free, seeing);
+  expect(both.context).toBe(240 * K);
+  expect(both.kv).toContain("--no-mmproj-offload");
+  expect((await at(64 * K, free, seeing)).kv).not.toContain("--no-mmproj-offload");
+  set();
+  const say = async (text?: string, f = free) => (await weigh(cuda, m, Infinity, text ? contextSize(text)! : undefined, f)).verdict;
+  expect(await say()).toBeUndefined();
+  expect(await weigh(cuda, m, Infinity, undefined, free)).toMatchObject({ top: 1024 * K, auto: 96 * K, most: most.context, chosen: null });
+  expect(await say("96k")).toMatchObject({ fits: true, level: "good" });
+  expect(await say("240k")).toMatchObject({ fits: true, level: "slow", context: 240 * K });
+  expect((await say("240k"))!.text).toMatch(/^Fits, and takes 3\.\d GB\. Writing would be about \d+% slower .* more than about 100k/);
+  expect(await say("240k", { ...free, memory: 2 * GiB })).toMatchObject({ fits: true, level: "bad" }); // much would come from disk
+  expect(await say("800k")).toMatchObject({ fits: false, level: "bad" });
+  expect((await say("800k"))!.text).toContain("The most that fits right now is");
+  expect((await say("2m"))!.text).toContain("goes up to 1024k");
+  expect(await say("4k")).toMatchObject({ context: 0, fits: false });
+  fs.rmSync(cudaDir(), { recursive: true });
+  // without an NVIDIA card, and for a model that is no mixture of experts
+  const plain = { ...m, file: "/nowhere/plain.gguf" }, dense = { ...moe, experts: 0, resident: 5 * GiB, perToken: 40_000, perTokenSmall: 21_000, context: 256 * K };
+  saveSettings(plain.file, { shape: { bytes: m.bytes, layout: dense, v: 3 }, wish: 200 * K });
+  const spill = await fit("/nowhere/llama-server", plain, Infinity, free);
+  expect(spill).toMatchObject({ context: 200 * K, whole: false });
+  expect(spill.kv).toContain("q8_0");
+  expect((await weigh("/nowhere/llama-server", plain, Infinity, 200 * K, free)).verdict).toMatchObject({ fits: true, level: "bad" }); // layers leave the card
 });
 test("ways to share an NVIDIA card are timed whole, and refitted to what is free", async () => {
   const all = layouts(qwen4, full, 49152), standard = all[0]!.args, guess = all.find((t) => t.args.includes("draft-mtp"))!.args;

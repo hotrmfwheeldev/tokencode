@@ -7,14 +7,14 @@ import type { JobManager } from "./jobs";
 import type { ScreenControl } from "./screen";
 import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
 import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
-import { bundledServer, cudaServer, doryCudaServer, doryServer, findLlamaServer, isDory, modelSettings } from "./models";
+import { bundledServer, cudaServer, doryCudaServer, doryServer, findLlamaServer, isDory, modelSettings, saveSettings, type LocalModel } from "./models";
 import * as boost from "./boost";
 import { load as usage } from "./hardware";
-import { optimize, race, settled, suitsHelper, summary, tryHelper, upToDate, wantsHelper } from "./tune";
+import { contextSize, LEAST, optimize, race, settled, suitsHelper, summary, tryHelper, upToDate, wantsHelper, weigh } from "./tune";
 import * as helper from "./helper";
 import * as dory from "./dory";
 import { FEATURED, type Goal, type Hub } from "./hub";
-import { active } from "./launcher";
+import { active, stopServer } from "./launcher";
 import * as studio from "./studio";
 import { addLauncher, copyRunning, launcherFor, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
@@ -165,6 +165,19 @@ export function startGui(ui: WebUI, d: Deps): string {
   const drawing = () => { const run = active(); return run?.engine === studio.STUDIO ? studio.maker(run.profile) : undefined; };
   let last: string | null = null; // the picture made last in this chat
   const readAhead = () => { if (drawing()) return; ahead?.abort(); ahead = new AbortController(); void d.agent.warm(d.ctx, ahead.signal); };
+  /** The loaded model, if its context can be chosen here: a file that runs with tokencode's own settings. */
+  const sizing = () => { const run = active(), m = run?.engine === "local" ? localModel(d.cfg, run.profile) : null; return m && !launcherFor(m.model.file) ? { model: m.model, server: settled(m.model, m.server)?.server ?? m.server } : null; };
+  /** Loads the model again with this context. No size: tokencode works it out. */
+  const resize = async (m: LocalModel, wish?: number) => {
+    const old = modelSettings()[m.file]?.wish;
+    for (const size of [wish, old]) {
+      saveSettings(m.file, { wish: size });
+      stopReading();
+      await stopServer(); // or it counts as loaded already
+      if ((await load("local", m.name)) !== false || wish === old) return;
+      if (size === wish) ui.note("The model did not load with that context, so the size from before is used again.");
+    }
+  };
   const stopReading = () => { ahead?.abort(); ahead = null; };
   let bench: Progress | null = null;
   let benchNote = "";
@@ -333,7 +346,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (url.pathname === "/engines") {
         const run = active();
         const own = studio.available() && d.hub ? studio.MAKERS : [], here = own.filter(studio.installed), list = await choices(d.cfg);
-        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, makes: drawing()?.kind,
+        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), makes: drawing()?.kind,
           list: here.length ? [...list, { name: studio.STUDIO, base: "", models: here.map((m) => m.name), running: null }] : list,
           get: [...(await Promise.all(own.filter((m) => !here.includes(m)).map(async (m) => ({ label: `${m.kind === "video" ? "Video" : "Pictures"}: ${m.name}`, repo: studio.STUDIO, name: m.name, bytes: await studio.toFetch(m), runs: true })))), ...(d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [])] });
       }
@@ -359,6 +372,12 @@ export function startGui(ui: WebUI, d: Deps): string {
         return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !upToDate(x, dory.serverFor(all.server, x.file))).map((x) => x.name), download: isDory(m.file) ? await dory.cudaSize(dory.serverFor(all.server, m.file)) : (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
       }
       if (url.pathname === "/load") return Response.json(await usage());
+      if (url.pathname === "/context" && req.method === "GET") {
+        const m = sizing(), text = url.searchParams.get("size")?.trim() ?? "", size = contextSize(text);
+        if (!m) return Response.json(null);
+        const choice = await weigh(m.server, m.model, contextLimit(), size ?? undefined).catch(() => null);
+        return Response.json(choice && { model: m.model.name, ...choice, ...(text && !size ? { verdict: { context: 0, fits: false, level: "bad", text: "Type a size such as 64k, 200000 or 1m." } } : {}) });
+      }
       if (url.pathname === "/boost" && req.method === "GET") {
         if (!boost.available) return Response.json(null);
         if (url.searchParams.has("quick")) return Response.json({});
@@ -393,7 +412,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (d.hub.busy) return new Response("Another download is running.", { status: 409 });
         const own = body.repo === studio.STUDIO ? studio.maker(String(body.name)) : undefined;
         if (own) {
-          void d.hub.other(own.name, (p, signal) => studio.install(own, p, signal)).then(() => (running ? ui.note(`${own.name} is ready. Choose it in the model menu.`) : load(studio.STUDIO, own.name))).catch(() => {}); // the page shows the reason
+          void d.hub.other(own.name, (p, signal) => studio.install(own, p, signal)).then(() => (running ? ui.note(`${own.name} is ready. Choose it in the model menu.`) : void load(studio.STUDIO, own.name))).catch(() => {}); // the page shows the reason
           return Response.json({ ok: true });
         }
         void d.hub.install(String(body.repo), String(body.name), goalOf(body.goal), contextLimit()).then(async (m) => {
@@ -466,6 +485,13 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });
         // Only names from your config are accepted here, never a URL or command from the page.
         await load(String(body.engine), String(body.model ?? ""));
+      }
+      else if (url.pathname === "/context") {
+        if (running) return new Response("Wait for the current task to finish.", { status: 409 });
+        const m = sizing(), text = String(body.size ?? "").trim(), size = contextSize(text);
+        if (!m) return new Response("Load a model file first.", { status: 400 });
+        if (text && (!size || size < LEAST)) return new Response(`The context has to be at least ${LEAST / 1024}k.`, { status: 400 });
+        await resize(m.model, size ?? undefined);
       }
       else if (url.pathname === "/launcher/copy") {
         try {
@@ -548,7 +574,8 @@ export function startGui(ui: WebUI, d: Deps): string {
     } finally { running = false; loading = null; ui.send("done"); save(); }
   }
 
-  async function load(engine: string, model: string) {
+  /** false when it failed, null when it was stopped. */
+  async function load(engine: string, model: string): Promise<boolean | null> {
     running = true;
     loading = new AbortController();
     stopReading();
@@ -563,14 +590,16 @@ export function startGui(ui: WebUI, d: Deps): string {
         await studio.load(maker, loading.signal);
         ui.note(maker.kind === "video" ? `Ready: ${maker.name}. Describe a clip, or attach a picture to bring it to life. Say "vertical" or "5 seconds" for another shape or length. To write code again, choose a chat model.`
           : `Ready: ${maker.name}. Describe a picture, or attach one and say what to change. Say "portrait", "wide" or "1280x720" for another shape. To write code again, choose a chat model.`);
-        return;
+        return true;
       }
       if (engine === "local") await quickEngine(model, loading.signal);
       await selectModel(d.cfg, engine, model || undefined, { own: true, signal: loading.signal, status: (t) => (/^(Starting|Still loading) /.test(t) ? undefined : ui.note(t)) });
       good = true;
       ui.note(`Ready: ${d.cfg.model} on ${d.cfg.engine}.`);
+      return true;
     } catch (e: any) {
       ui.error(e.message);
+      return loading?.signal.aborted ? null : false;
     } finally {
       running = false;
       loading = null;

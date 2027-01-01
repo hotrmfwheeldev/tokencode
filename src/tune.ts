@@ -58,7 +58,9 @@ const KEPT = 0.25 * GiB;
 const lockable = (free: Free) => Math.min(free.memory, (free.ram ?? os.totalmem()) / 2 - 0.75 * GiB);
 const MiB = 1024 ** 2;
 /** Bytes on the card besides experts. Until they were seen there, half a GiB covers CUDA and what the file does not tell. */
-const besides = (l: Layout, context: number, batch: number) => (l.card ?? l.resident - l.experts - (l.words ?? 0) + GiB / 2) + l.window + l.perToken * context + batch * 0.25 * MiB;
+const besides = (l: Layout, context: number, batch: number) => (l.card ?? l.resident - l.experts - (l.words ?? 0) + GiB / 2) + l.window + l.perToken * context + working(l, context, batch);
+/** Working memory on the card. Seen with Qwen4: 460 MiB for 32k and batches of 2048, 909 for 96k, 1920 for 240k. While it writes, llama.cpp keeps experts there. */
+const working = (l: Layout, context: number, batch: number) => batch * (l.scores ? 0.115 * MiB + 3.51 * context : 0.25 * MiB);
 /**
  * What an NVIDIA card does for a model whose experts do not fit on it: every layer runs there, as many experts as can be
  * locked stay in memory, and all that is left of the card is one cache for the busy ones. Replaying which experts Qwen4
@@ -75,10 +77,11 @@ export function usual(l: Layout, whole: boolean, free: Free, cuda: boolean, cont
     let away = layers, held = l.experts;
     while (away && held > limit) held -= each[--away]!;
     const cache = Math.floor(Math.min(held, room(batch) - (l.experts - held)) / MiB / 64) * 64;
-    return cache < least ? null : { batch, away, cache, held };
+    const lent = working(l, context, batch) / MiB; // it holds experts too, but for a few layers only, so it should not be most of it
+    return cache < lent * 0.75 || cache + lent < least ? null : { batch, away, cache, held };
   };
-  const batches = [...new Set([want.batch ?? 2048, 512])];
-  const locked = batches.map((b) => plan(b, lockable(free), 1024)).find(Boolean), p = locked ?? batches.map((b) => plan(b, Infinity, 512)).find(Boolean);
+  const batches = [2048, 1024, 512].filter((b) => b <= (want.batch ?? 2048));
+  const locked = batches.map((b) => plan(b, lockable(free), 1280)).find(Boolean), p = locked ?? batches.map((b) => plan(b, Infinity, 640)).find(Boolean);
   if (!p) return []; // too tight for this: llama.cpp works it out
   const over = free.memory - (locked ? p.held : 0), tier = locked ? 0 : Math.floor((Math.min(over, l.experts) / MiB - 512) / 512) * 512;
   return [...ON_CARD, "-ncmoe", String(p.away), "--moe-cache-mib", String(p.cache), "--moe-cache-cpu-share", "0", ...(p.batch === 512 ? [] : ["-ub", String(p.batch)]), ...(locked ? ["-lm", "none"] : []),
@@ -97,7 +100,10 @@ function missing(l: Layout, free: Free, context: number, spare: number): number 
  * the cache. From 3.2 GB on a larger cache hardly helps. Short memory does not count: a smaller context would not free any.
  */
 function wide(l: Layout, free: Free, limit: number, spare: number): number | null {
-  const top = Math.min(l.context, CACHED * 2, limit), fits = (c: number) => free.vram + GiB - KEPT - besides(l, c, 2048) - spare >= (c > 65536 ? 3.2 : c > USUAL ? 2 : 1) * GiB;
+  return largest(Math.min(l.context, CACHED * 2, limit), (c) => free.vram + GiB - KEPT - besides(l, c, 512) - spare >= (c > 65536 ? 3.2 : c > USUAL ? 2 : 1) * GiB);
+}
+/** The largest context up to `top` that `fits`. */
+function largest(top: number, fits: (c: number) => boolean): number | null {
   for (let c = top; c >= Math.min(SMALL, top); c = Math.ceil(c / STEP) * STEP - STEP) if (fits(c)) return c;
   return null;
 }
@@ -150,7 +156,7 @@ const spare = (args: string[], l: Layout, context: number) => (args.includes("-m
 function refit(args: string[], r: Ready, l: Layout): string[] {
   const drop = (a: string[], flag: string) => { const i = after(a, flag); if (i) a.splice(i - 1, 2); };
   const off = args.includes("--no-mmproj-offload") ? r.image ?? 0 : 0, free = { ...r.free, vram: r.free.vram + off, memory: r.free.memory - off };
-  const now = usual(l, false, free, true, r.context, { batch: after(args, "-ub") ? Number(args[after(args, "-ub")]) : 512, spare: spare(args, l, r.context) });
+  const now = usual(l, false, free, true, r.context, { batch: batchOf(args), spare: spare(args, l, r.context) });
   if (!now.length) return r.args;
   const out = [...args];
   for (const flag of ["-ncmoe", "--moe-cache-mib"]) out[after(out, flag)] = now[after(now, flag)]!;
@@ -163,7 +169,7 @@ const adding = (more: string[], r: Ready) => (from: string[]) => (from.includes(
 function learn(m: LocalModel, r: Ready, args: string[], left?: number): Ready {
   const l = r.layout, n = Number(args[after(args, "-ncmoe")]), cache = Number(args[after(args, "--moe-cache-mib")]);
   if (left === undefined || !l?.each || !after(args, "-ncmoe") || !after(args, "--moe-cache-mib") || spare(args, l, r.context)) return r;
-  const batch = after(args, "-ub") ? Number(args[after(args, "-ub")]) : 512, own = l.resident - l.experts - (l.words ?? 0);
+  const batch = batchOf(args), own = l.resident - l.experts - (l.words ?? 0);
   const card = r.free.vram + GiB - left - cache * MiB - l.each.slice(n).reduce((a, b) => a + b, 0) - (besides({ ...l, card: 0 }, r.context, batch));
   if (card < own || card > own + 2 * GiB) return r; // another program started or ended meanwhile
   const shape = modelSettings()[m.file]?.shape;
@@ -175,33 +181,106 @@ function learn(m: LocalModel, r: Ready, args: string[], left?: number): Ready {
 export interface Ready { context: number; note: string; whole: boolean; layout: Layout | null; args: string[]; free: Free; /** how the context is stored */ kv: string[]; /** bytes for the part that reads pictures */ image?: number }
 /** Call this while no model is loaded, or its memory counts as taken. */
 export async function fit(server: string, m: LocalModel, limit = Infinity, free?: Free): Promise<Ready> {
+  const wish = modelSettings()[m.file]?.wish;
   try {
-    let l = await shape(server, m);
-    const f = { ...(free ?? (await freeNow(server))) };
-    const image = m.mmproj ? fs.statSync(m.mmproj).size * 1.2 : 0;
-    if (f.vram > image) f.vram -= image; else f.memory -= image;
-    let { context, tight } = chooseContext(l, f, limit), kv: string[] = [];
-    if (f.vram && l.experts && l.perTokenSmall && estimate(l, f, context).needs > f.vram) { l = { ...l, perToken: l.perTokenSmall, perTokenSmall: undefined }; kv = SMALL_CONTEXT; ({ context, tight } = chooseContext(l, f, limit, CACHED * 2)); } // room for experts
-    if (l.perTokenSmall && context < Math.min(l.context, MOST, limit)) {
-      // Half the memory per token buys more context, not just more free memory.
-      const small = { ...l, perToken: l.perTokenSmall }, more = chooseContext(small, f, limit, CACHED * 2);
-      if (more.context >= context * 1.25 || (tight && !more.tight)) { ({ context, tight } = more); l = small; kv = SMALL_CONTEXT; }
-    }
-    const extra = helper.suits(l) ? helper.ROOM : 0, small = l.perTokenSmall ? { ...l, perToken: l.perTokenSmall, perTokenSmall: undefined } : l;
-    const own = server === cudaServer() && l.experts && l.layers && f.vram && estimate(l, f, Math.min(USUAL, limit)).needs > f.vram ? wide(small, f, limit, extra) : null;
-    if (own) {
-      const args = usual(small, false, f, true, own), more = args.includes("-lm") ? 0 : missing(small, f, own, extra) + 0.1 * GiB, k = `${Math.round(own / 1024)}k`;
-      const note = more ? `Context: ${k}. Memory is short, so the less used parts of this model are read from disk. It would be quicker with ${(more / GiB).toFixed(1)} GB more free: close other programs, or press Free up memory.` : `Context: ${k}, from ${(f.vram / GiB).toFixed(1)} GB of graphics memory and ${(f.memory / GiB).toFixed(1)} GB of memory free for the model.`;
-      return { context: own, layout: small, whole: false, args, free: f, kv: small === l ? kv : SMALL_CONTEXT, image, note };
-    }
-    const size = (n: number) => `${(Math.max(0, n) / GiB).toFixed(1)} GB`;
-    const had = `${f.vram ? `${size(f.vram)} of graphics memory and ` : ""}${size(f.memory)} of memory`;
-    const need = estimate(l, f, context).needs, whole = need + (l.experts ? 0 : SPARED) <= f.vram, smaller = l.resident + l.lazy - (need - f.vram - f.memory);
-    const slow = `This model needs about ${size(need)} of memory and ${size(f.vram + f.memory)} is free, so parts of it are read from disk again and again, which is slow. Close other programs${smaller > l.lazy + GiB ? `, or choose a variant of at most ${size(smaller)} under Find models` : ""}. Context: ${Math.round(context / 1024)}k.`;
-    return { context, layout: l, whole, args: usual(l, whole, f, server === cudaServer(), context), free: f, kv, image, note: tight ? slow : `Context: ${Math.round(context / 1024)}k, from ${had} free for the model.` };
+    const l = await shape(server, m), f = free ?? (await freeNow(server));
+    before.set(m.file, f);
+    return place(l, f, pictures(m), server === cudaServer(), limit, wish);
   } catch {
-    return { context: Math.min(modelSettings()[m.file]?.context ?? USUAL, limit), note: "", whole: false, layout: null, args: [], free: { vram: 0, memory: 0 }, kv: [], image: 0 }; // an unusual file: llama.cpp may still read it
+    return { context: Math.min(wish ?? modelSettings()[m.file]?.context ?? USUAL, limit), note: "", whole: false, layout: null, args: [], free: { vram: 0, memory: 0 }, kv: [], image: 0 }; // an unusual file: llama.cpp may still read it
   }
+}
+const pictures = (m: LocalModel) => (m.mmproj ? fs.statSync(m.mmproj).size * 1.2 : 0);
+/** What was free before each model was last loaded, as a loaded model counts as taken. */
+const before = new Map<string, Free>();
+
+/** `wish` is a context that the user chose. The largest that fits is used when it is too much. */
+function place(l: Layout, now: Free, image: number, nvidia: boolean, limit: number, wish?: number): Ready {
+  const f = { ...now }, asked = wish ? Math.min(wish, l.context, limit) : 0;
+  if (f.vram > image) f.vram -= image; else f.memory -= image;
+  let { context, tight } = chooseContext(l, f, limit), kv: string[] = [], aside: string[] = [];
+  const exact = l, small = l.perTokenSmall ? { ...l, perToken: l.perTokenSmall, perTokenSmall: undefined } : l;
+  if (f.vram && l.experts && l.perTokenSmall && estimate(l, f, context).needs > f.vram) { l = { ...l, perToken: l.perTokenSmall, perTokenSmall: undefined }; kv = SMALL_CONTEXT; ({ context, tight } = chooseContext(l, f, limit, CACHED * 2)); } // room for experts
+  if (l.perTokenSmall && context < Math.min(l.context, MOST, limit)) {
+    // Half the memory per token buys more context, not just more free memory.
+    const more = chooseContext(small, f, limit, CACHED * 2);
+    if (more.context >= context * 1.25 || (tight && !more.tight)) { ({ context, tight } = more); l = small; kv = SMALL_CONTEXT; }
+  }
+  const extra = helper.suits(l) ? helper.ROOM : 0;
+  let own: number | null = null;
+  if (nvidia && l.experts && l.layers && f.vram && estimate(l, f, Math.min(USUAL, limit)).needs > f.vram) {
+    const most = (vram: number) => largest(asked, (c) => vram - KEPT - besides(small, c, 512) - extra >= 0); // 1 GiB for the cache
+    own = asked ? most(f.vram) : wide(small, f, limit, extra);
+    if (asked && image && f.vram < now.vram && (own ?? 0) < asked && (most(now.vram) ?? 0) > (own ?? 0)) { own = most(now.vram); f.vram = now.vram; f.memory -= image; image = 0; aside = ["--no-mmproj-offload"]; }
+  } else if (asked) {
+    // 16 bits while the model is on the card whole with it, or there is no card. Else 8, which leaves more of it there.
+    const needs = (x: Layout, c: number) => estimate(x, f, c).needs;
+    context = largest(asked, (c) => needs(small, c) <= f.vram + f.memory) ?? Math.min(SMALL, asked);
+    tight = needs(small, context) > f.vram + f.memory;
+    const full = small === exact || needs(exact, context) + (f.vram && !l.experts ? SPARED : 0) <= (f.vram || f.memory);
+    [l, kv] = full ? [exact, []] : [small, SMALL_CONTEXT];
+  }
+  const chose = asked ? (size: number) => (size < asked ? `, the most that fits right now of the ${k(wish!)} you chose` : ", as you chose") : () => "";
+  if (own) {
+    const args = usual(small, false, f, true, own), more = args.includes("-lm") ? 0 : missing(small, f, own, extra) + 0.1 * GiB;
+    const note = (more ? `Context: ${k(own)}${chose(own)}. Memory is short, so the less used parts of this model are read from disk. It would be quicker with ${(more / GiB).toFixed(1)} GB more free: close other programs, or press Free up memory.` : `Context: ${k(own)}${chose(own)}, from ${(f.vram / GiB).toFixed(1)} GB of graphics memory and ${(f.memory / GiB).toFixed(1)} GB of memory free for the model.`) + (aside.length ? " Pictures are read by the processor to make room, which is slower." : "");
+    return { context: own, layout: small, whole: false, args, free: f, kv: [...(small === l ? kv : SMALL_CONTEXT), ...aside], image, note };
+  }
+  const size = (n: number) => `${(Math.max(0, n) / GiB).toFixed(1)} GB`;
+  const had = `${f.vram ? `${size(f.vram)} of graphics memory and ` : ""}${size(f.memory)} of memory`;
+  const need = estimate(l, f, context).needs, whole = need + (l.experts ? 0 : SPARED) <= f.vram, smaller = l.resident + l.lazy - (need - f.vram - f.memory);
+  const slow = `This model needs about ${size(need)} of memory and ${size(f.vram + f.memory)} is free, so parts of it are read from disk again and again, which is slow. Close other programs${smaller > l.lazy + GiB ? `, or choose a variant of at most ${size(smaller)} under Find models` : ""}. Context: ${k(context)}${chose(context)}.`;
+  return { context, layout: l, whole, args: usual(l, whole, f, nvidia, context), free: f, kv, image, note: tight ? slow : `Context: ${k(context)}${chose(context)}, from ${had} free for the model.` };
+}
+const k = (tokens: number) => `${Math.round(tokens / 1024)}k`;
+
+// ---- a context chosen by hand
+
+/** "240k", "240", "240000" or "1m" in tokens, in steps of 1024. null: not a size. */
+export function contextSize(text: string): number | null {
+  const m = text.trim().toLowerCase().match(/^(\d{1,8}(?:[.,]\d{1,3})?)\s*(k|m)?(?:\s*tokens?)?$/), n = Number(m?.[1]!.replace(",", ".")); // 0.5m, 0,5m
+  if (!m || !n) return null;
+  return Math.floor(m[2] === "m" ? n * 1024 : m[2] === "k" || n <= 2048 ? n : n / 1024) * 1024 || null;
+}
+/** What a context chosen by hand would mean. A `context` of 0 cannot be used. `most`: the largest that fits now. `auto`: what tokencode would take. */
+export interface Verdict { context: number; fits: boolean; level: "good" | "slow" | "bad"; text: string }
+export interface Choice { top: number; most: number; auto: number; chosen: number | null; verdict?: Verdict }
+export const LEAST = 8192;
+export async function weigh(server: string, m: LocalModel, limit = Infinity, size?: number, free?: Free): Promise<Choice> {
+  const l = await shape(server, m), f = free ?? before.get(m.file) ?? (await freeNow(server)), known = modelSettings()[m.file];
+  const at = (wish?: number) => place(l, f, pictures(m), server === cudaServer(), limit, wish), auto = at(), top = Math.min(l.context, limit), most = at(top).context;
+  const choice: Choice = { top, most, auto: auto.context, chosen: known?.wish ?? null };
+  if (!size) return choice;
+  if (size > top) return { ...choice, verdict: { context: size, fits: false, level: "bad", text: `${limit < l.context ? `maxContextTokens in your config ends at ${k(top)}` : `This model goes up to ${k(top)}`}, so that is used${top > most ? ` as far as it fits. The most that fits now is ${k(most)}` : ""}.` } };
+  if (size < LEAST) return { ...choice, verdict: { context: 0, fits: false, level: "bad", text: `Too small: tokencode's instructions and one file already take most of it. Use at least ${k(LEAST)}.` } };
+  const it = at(size), fits = it.context >= size && !it.note.startsWith("This model needs"), read = (known?.speed?.after.read ?? 0) * Math.sqrt(batchOf(it.args) / batchOf(auto.args)); // 512 instead of 2048 took twice as long in a published test
+  // Time per token: what the card does anyway, and bringing in what is not there. The first follows from the timed speed if there is one.
+  const base = auto.args.includes("--moe-cache-mib") ? Math.max(0.004, (known?.speed ? 1 / known.speed.after.fresh : 0.016) - fetching(auto)) : 0;
+  const drop = 1 - (base + fetching(auto)) / (base + fetching(it)), percent = Math.round(drop * 20) * 5, takes = (it.layout!.perToken * it.context + it.layout!.window) / GiB;
+  const say: string[] = [];
+  if (!fits) say.push(it.context < size ? `Does not fit. The most that fits right now is ${k(it.context)}, and that is used if you go on.` : "Does not fit: parts of the model would be read from disk again and again, which is very slow.");
+  else say.push(`Fits, and takes ${takes.toFixed(1)} GB.`);
+  const than = `than with ${k(auto.context)}, the automatic size`;
+  if (size !== auto.context) say.push(percent >= 30 ? `It would ruin the speed: writing would be about ${percent}% slower ${than}.` : percent >= 5 ? `Writing would be about ${percent}% slower ${than}.` : percent <= -5 ? `Writing would be about ${-percent}% quicker ${than}.` : `Writing would stay about as quick as with ${k(auto.context)}, the automatic size.`);
+  else say.push("This is the automatic size.");
+  if (it.kv.includes("--no-mmproj-offload") && !auto.kv.includes("--no-mmproj-offload")) say.push("Pictures would be read by the processor, which is slower.");
+  if (it.context > 100_000) say.push(`Answers get worse once a chat really fills more than about 100k, as models overlook more in long texts. Short chats stay as good.${read ? ` Reading a full one takes about ${Math.max(1, Math.round(it.context / read / 60))} min the first time.` : ""}`);
+  else if (size < SMALL) say.push("That is little: longer chats have to be summarised often, and details get lost.");
+  return { ...choice, verdict: { context: size, fits, level: !fits || percent >= 30 ? "bad" : percent >= 5 || it.context > 100_000 || size < SMALL ? "slow" : "good", text: say.join(" ") } };
+}
+const batchOf = (a: string[]) => (after(a, "-ub") ? Number(a[after(a, "-ub")]) : 512);
+/**
+ * Seconds per token that the size of the context decides. Replaying what Qwen4 picked, 2 bits and two file sizes, with room for
+ * a share s of the experts on the card: 0.032 * e^(-6.8 s) of all of them are copied for each token. A published test on an
+ * 8 GB laptop (pepitedata.com) agrees: 2,000 instead of 3,800 MiB of cache cost 1 ms per token.
+ */
+function fetching(r: Ready): number {
+  const l = r.layout!, a = r.args, n = Number(a[after(a, "-ncmoe")]);
+  if (!after(a, "--moe-cache-mib")) return 1 / estimate(l, r.free, r.context).speed;
+  const held = sizes(l).slice(0, n).reduce((x, y) => x + y, 0), batch = batchOf(a);
+  const room = Number(a[after(a, "--moe-cache-mib")]) * MiB + working(l, r.context, batch), copied = room >= held ? 0 : held * 0.032 * Math.exp((-6.8 * room) / held);
+  const short = a.includes("-lm") ? 0 : Math.max(0, 1 - r.free.memory / held);
+  return copied / 12e9 + (copied * short) / 3e9; // PCIe 4.0 with 8 lanes, and a usual SSD
 }
 
 // ---- speed

@@ -29,7 +29,7 @@ struct Hit { string id; Box box; Fn run; wstring tip; };
 struct Pick { Text *t; Box box; };
 struct Row { Text t; wstring note; bool box = false, on = false; };
 struct Card { string name, by, about; vector<string> repos; J plan; string fault; int state = 0; bool open = false; };
-enum Modal { NONE, ASK, HUB, BENCH, MENU, CHECK };
+enum Modal { NONE, ASK, HUB, BENCH, MENU, CHECK, CTX };
 
 static Canvas C; static Net N; static HWND win, msg, field; static HINSTANCE app;
 static vector<std::unique_ptr<Item>> items; static int stream = -1, tools = -1;
@@ -45,6 +45,7 @@ static int tab = 0; static std::set<string> openDirs, openJobs, benchOpen, bench
 static string shown; static vector<Text> lines; static Picture shownPic; static string viewNote; static float viewX = 0; static int viewTurn = 0;
 static Modal modal = NONE; static string askTitle, askDo; static vector<Row> askRows; static std::function<void()> askRun;
 static vector<Card> cards; static int hubTurn = 0; static string goal = "balanced", hubNote; static bool hubBusy = false, hubLazy = false; static unsigned hubFind = 0;
+static J sizes; static Text sizeAbout, sizeSay; static int sizeTurn = 0; static unsigned sizeFind = 0; static bool sizeOk = false;
 static vector<std::pair<string, Picture>> attached; static string fieldUse; static std::map<string, wstring> fieldText; static Box msgBox, fieldBox; static bool msgShow, fieldShow; static HBRUSH editBrush; static HFONT editFont; static float editScale = 0; static wstring hint;
 
 static void redraw() { InvalidateRect(win, nullptr, FALSE); }
@@ -404,6 +405,23 @@ static void openTune() {
     openAsk("Optimize " + tune["model"].s + " for speed?", r, "Optimize", [] { bool all = false; for (auto &x : askRows) all |= x.box && x.on; N.send("/optimize", body({{"all", all ? "true" : "false"}}), orFault()); });
   });
 }
+/** What the size in the field would mean for the loaded model. */
+static void weigh() {
+  const string t = trim(U(fieldText["size"])); const int turn = ++sizeTurn; sizeOk = false; sizeFind = 0;
+  N.get(t.empty() ? "/context" : "/context?size=" + enc(t), [turn, t](int code, const string &s) {
+    if (turn != sizeTurn || code != 200) return;
+    sizes = J::parse(s); const J &v = sizes["verdict"]; sizeOk = sizes.has() && (t.empty() || v["context"].n > 0);
+    sizeSay = Text(t.empty() ? L"tokencode picks the largest size that stays quick: " + kctx(sizes["auto"].n) + L" with the memory that was free at the last load." : W(v["text"].s), Small); redraw();
+  });
+}
+static void openSize() {
+  if (running) return;
+  N.get("/context", [](int code, const string &s) {
+    const J a = code == 200 ? J::parse(s) : J(); if (!a.has() || running) return;
+    sizes = a; sizeAbout = Text(L"How much text " + W(a["model"].s) + L" can keep in mind: its instructions, files and the chat. Type any size. The model is loaded again with it, and your chat stays.", Small); sizeSay = Text(L"", Small);
+    fieldText["size"] = a["chosen"].n ? kctx(a["chosen"].n) : L""; fieldUse.clear(); modal = CTX; kbd.clear(); weigh(); redraw();
+  });
+}
 static void openBoost() {
   N.get("/boost", [](int code, const string &s) {
     if (code != 200) return fault(s);
@@ -464,9 +482,9 @@ static void drawModal(float W0, float H0) {
     for (auto &g : engines["get"].a) { const J v = g; if (!v["runs"]) { icon(I_DOWN, b.x + 20, y + 22, c.dim); C.label(W(v["label"].s) + L": needs a newer llama.cpp", {b.x + 44, y + 14, b.w - 60, 34}, c.dim, Small); y += 34; continue; } button("get" + v["name"].s, {b.x + 8, y + 14, b.w - 20, 34}, L"Download " + W(v["label"].s) + L" (" + gb(v["bytes"].n) + L")", I_DOWN, PLAIN, [v] { close(); openHub(); download(v); }, L"One click: it downloads, loads and finds its quickest settings."); y += 34; } button("copyrun", {b.x + 8, y + 14, b.w - 20, 34}, L"Copy settings from running llama.cpp", I_COPY, PLAIN, [] { close(); N.send("/launcher/copy", "{}", useStart); }, L"Start your own launcher first. tokencode keeps its exact command and runs it from then on."); button("addbat", {b.x + 8, y + 50, b.w - 20, 34}, L"Add your own start file (.bat)", I_PLUS, PLAIN, addStart, L"Choose a file that starts llama-server. It runs exactly as you wrote it.");
     C.unclip(); scrollArea(menuS, b, all); return; }
   const float w = std::min(modal == HUB ? 860.f : modal == BENCH ? 760.f : 620.f, W0 - 40); const bool big = modal == HUB || modal == BENCH; float ask = 0;
-  if (modal == ASK) { ask = 140; for (auto &r : askRows) ask += r.box ? 34 : C.fit(r.t, w - 56).h + 12; } if (modal == CHECK) ask = 210;
+  if (modal == ASK) { ask = 140; for (auto &r : askRows) ask += r.box ? 34 : C.fit(r.t, w - 56).h + 12; } if (modal == CHECK) ask = 210; if (modal == CTX) ask = 64 + C.fit(sizeAbout, w - 56).h + 196 + std::max(64.f, C.fit(sizeSay, w - 76).h);
   static float benchH = 400; const float h = std::min(modal == BENCH ? std::max(360.f, benchH) : modal == HUB ? H0 - 60 : ask, H0 - (big ? 60 : 40)); const Box b{(W0 - w) / 2, (H0 - h) / 2, w, h}; C.fill(b, c.page, 16); C.edge(b, c.line, 16); const float x = b.x + 28, iw = w - 56;
-  C.label(modal == HUB ? L"Models" : modal == BENCH ? L"Benchmark" : modal == CHECK ? L"Check after edits" : W(askTitle), {x, b.y + 20, iw - 40, 32}, c.ink, Head);
+  C.label(modal == HUB ? L"Models" : modal == BENCH ? L"Benchmark" : modal == CHECK ? L"Check after edits" : modal == CTX ? L"Context size" : W(askTitle), {x, b.y + 20, iw - 40, 32}, c.ink, Head);
   button("close", {b.x + w - 52, b.y + 18, 34, 34}, L"", I_X, PLAIN, close, L"Close (Esc)");
   if (modal == ASK) {
     const Box in{b.x, b.y + 64, w, h - 64 - 70}; C.clip(in); float y = in.y - modalS.pos, y0 = y;
@@ -476,6 +494,12 @@ static void drawModal(float W0, float H0) {
   } else if (modal == CHECK) {
     C.label(L"tokencode runs this command after it edits files, and fixes what it reports.", {x, b.y + 62, iw, 22}, c.dim, Small); fieldBox = {x, b.y + 94, iw, 38}; fieldShow = true;
     button("save", {b.x + w - 28 - 84, b.y + h - 56, 84, 36}, L"Save", nullptr, GO, [] { const string v = trim(U(textOf(field))); N.send("/verify", body({{"command", q(v)}}), [](int code, const string &s) { if (code != 200) fault(s); fetch("/verify", check); }); close(); });
+  } else if (modal == CTX) {
+    float y = b.y + 62; C.text(sizeAbout, x, y, iw, c.dim); y += sizeAbout.h + 12; fieldBox = {x, y, iw, 38}; fieldShow = true; y += 48; float cx = x;
+    const auto chip = [&](const char *id, const wstring &t, const wstring &v) { const float cw = buttonW(t, false); if (cx + cw > x + iw) return; button(id, {cx, y, cw, 30}, t, nullptr, LINE, [v] { fieldText["size"] = v; setText(field, v); SetFocus(field); weigh(); }); cx += cw + 8; };
+    chip("size0", L"Automatic", L""); for (int n : {32, 64, 128, 240}) if (n * 1024 <= sizes["top"].n) chip(("size" + std::to_string(n)).c_str(), std::to_wstring(n) + L"k", std::to_wstring(n) + L"k"); chip("sizemax", L"Most that fits, " + kctx(sizes["most"].n), kctx(sizes["most"].n)); y += 44;
+    const string &level = sizes["verdict"]["level"].s; C.fill({x, y + 5, 9, 9}, level == "bad" ? c.bad : level == "slow" ? c.amber : c.accent, 2.5f); C.text(sizeSay, x + 20, y, iw - 20, c.ink);
+    button("save", {b.x + w - 28 - 120, b.y + h - 56, 120, 36}, L"Use this size", nullptr, GO, [] { const string v = trim(U(textOf(field))); close(); N.send("/context", body({{"size", q(v)}}), orFault()); }, L"", !sizeOk);
   } else if (modal == HUB) {
     float y = b.y + 62; const J &m = hubInfo["machine"];
     if (m.has()) { wstring g; double mem = 0; for (auto &k : m["gpus"].a) { g += (g.empty() ? L"" : L", ") + W(k["name"].s); mem += k["bytes"].n; } C.label((g.empty() ? L"No graphics card found" : g + (m["unified"] ? L"" : L", " + gib(mem))) + L"   " + W(m["cpu"].s) + L"   " + gib(m["ram"].n) + L" memory   " + gb(m["disk"].n) + L" free disk", {x, y, iw, 20}, c.dim, Small); y += 22; C.label(W(m["why"].s), {x, y, iw, 20}, c.dim, Small); y += 30; }
@@ -525,7 +549,7 @@ static void sidebar(Box b) {
 }
 static void header(Box b) {
   const Theme &c = C.c; C.fill({b.x, b.y + b.h - 1, b.w, 1}, c.line); float r = b.x + b.w - 46; button("panel", {r, b.y + 11, 34, 34}, L"", I_PANEL, PLAIN, [] { panelOn = !panelOn; }, L"Show or hide files (Ctrl+B)");
-  const double size = engines["context"].n; if (size) { const double part = std::min(1.0, used / size); const wstring t = num(part * 100, 0) + L"% of " + kctx(size); const float w = C.width(t, Small); r -= w + 12; C.label(t, {r, b.y, w + 1, b.h}, c.dim, Small); r -= 72; bricks({r, b.y + b.h / 2 - 4, 62, 8}, 10, part, part > 0.85 ? c.bad : c.accent); r -= 18; }
+  const double size = engines["context"].n; if (size) { const double part = std::min(1.0, used / size); const wstring t = num(part * 100, 0) + L"% of " + kctx(size); const float w = C.width(t, Small); r -= w + 12; const Box m{r - 82, b.y + 11, w + 92, 34}; if (engines["sized"] && hit("ctx", m, openSize, L"Context in use. Click to change its size")) C.fill(m, c.hover, 8); C.label(t, {r, b.y, w + 1, b.h}, c.dim, Small); r -= 72; bricks({r, b.y + b.h / 2 - 4, 62, 8}, 10, part, part > 0.85 ? c.bad : c.accent); r -= 18; }
   if (!speed.empty() || running) { // tokens as they arrive, a quarter of a second per bar
     if (!speed.empty()) { const wstring t = W(speed) + L" tok/s"; const float w = C.width(t, SmallBold); r -= w; C.label(t, {r, b.y, w + 1, b.h}, c.ink, SmallBold); r -= 12; }
     float most = 4; for (float v : rate) most = std::max(most, v); const int n = 32; if (b.w > 640) { r -= n * 4; for (int i = 0; i < n; i++) { const float h = 3 + 21 * rate[i] / most; C.fill({r + i * 4, b.y + b.h / 2 + 12 - h, 3, h}, rate[i] > 0 ? (running ? c.amber : c.accent) : c.line, 1); } r -= 16; }
@@ -616,9 +640,9 @@ static void paint(HDC dc, int pw, int ph) {
     const string was = hot; const float px = mx; if (modal != NONE) { hot.clear(); mx = -1; } // nothing under a dialog reacts
     sidebar({0, 0, side, h}); header({m.x, 0, m.w, 56}); const float d = dock(m, false); conversation({m.x, 56, m.w, h - 56 - d}); dock(m, true); if (shows) sidePanel({w - pane, 0, pane, h});
     hot = was; mx = px; if (modal != NONE) { fieldShow = false; drawModal(w, h); msgShow = false; }
-    const string use = !fieldShow ? "" : modal == HUB ? "hub" : modal == CHECK ? "check" : "files";
+    const string use = !fieldShow ? "" : modal == HUB ? "hub" : modal == CHECK ? "check" : modal == CTX ? "size" : "files";
     if (fieldShow) { C.fill(fieldBox, c.raise, 9); C.edge(fieldBox, GetFocus() == field ? c.accent : c.line, 9); }
-    if (!use.empty() && use != fieldUse) { fieldUse = use; hint = use == "hub" ? L"Search Hugging Face" : use == "files" ? L"Filter files" : check["suggestion"] ? L"For example " + W(check["suggestion"].s) : L"A test or build command"; setText(field, fieldText[use]); if (use != "files") PostMessageW(win, WM_APP + 3, 0, 0); }
+    if (!use.empty() && use != fieldUse) { fieldUse = use; hint = use == "hub" ? L"Search Hugging Face" : use == "files" ? L"Filter files" : use == "size" ? L"Automatic, " + kctx(sizes["auto"].n) + L" now" : check["suggestion"] ? L"For example " + W(check["suggestion"].s) : L"A test or build command"; setText(field, fieldText[use]); if (use != "files") PostMessageW(win, WM_APP + 3, 0, 0); }
   }
   if (tipOn) for (auto &k : hits) if (k.id == hot && !k.tip.empty()) { const float tw = C.width(k.tip, Small) + 20; Box b{std::min(std::max(6.f, k.box.x + k.box.w / 2 - tw / 2), w - tw - 6), k.box.y + k.box.h + 36 > h ? k.box.y - 34 : k.box.y + k.box.h + 6, tw, 28}; for (auto &f : {std::make_pair(msgShow, msgBox), std::make_pair(fieldShow, fieldBox)}) if (f.first && b.cut(f.second).w > 0 && b.cut(f.second).h > 0) { b.y = k.box.y + 3; b.x = k.box.x - tw - 6; } /* fields are always on top */ C.fill(b, c.ink, 7); C.label(k.tip, {b.x, b.y, b.w, b.h}, c.page, Small, 1); break; }
   C.end(dc);
@@ -629,7 +653,7 @@ static void paint(HDC dc, int pw, int ph) {
 static LRESULT CALLBACK onEdit(HWND h, UINT m, WPARAM a, LPARAM b, UINT_PTR, DWORD_PTR) {
   const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
   if (m == WM_KEYDOWN) {
-    if (a == VK_RETURN && !shift) { if (h == msg) sendMsg(); else if (modal == CHECK) for (auto &k : hits) if (k.id == "save") { Fn f = k.run; f(); break; } return 0; }
+    if (a == VK_RETURN && !shift) { if (h == msg) sendMsg(); else if (modal == CHECK || (modal == CTX && sizeOk)) for (auto &k : hits) if (k.id == "save") { Fn f = k.run; f(); break; } return 0; }
     if (a == VK_ESCAPE || (ctrl && (a == 'N' || a == 'B')) || a == VK_TAB) return SendMessageW(win, m, a, b);
     if (ctrl && a == 'A') { SendMessageW(h, EM_SETSEL, 0, -1); return 0; }
     if (h == msg && (a == VK_PRIOR || a == VK_NEXT)) return SendMessageW(win, m, a, b);
@@ -659,6 +683,7 @@ static void tick() {
   if (running) { memmove(rate, rate + 1, sizeof rate - sizeof *rate); rate[31] = (float)arrived; if (!away) redraw(); } else if (arrived) arrived = 0; arrived = 0;
   if (refreshAt && ticks >= refreshAt) { refreshAt = 0; refresh(); }
   if (hubFind && ticks >= hubFind) { hubFind = 0; if (modal == HUB) findHub(); }
+  if (sizeFind && ticks >= sizeFind) { sizeFind = 0; if (modal == CTX) weigh(); }
   if (ticks >= updateAt) { updateAt = ticks + (update["busy"] ? 3 : updateAsked ? 8 : 240); loadUpdate(); }
   if (!hot.empty() && !tipOn && GetTickCount() - hotSince > 500) { tipOn = true; redraw(); }
   if (away) return;
@@ -691,7 +716,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     case WM_DPICHANGED: { setScale(HIWORD(a) / 96.f); const RECT *r = (RECT *)b; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); redraw(); return 0; }
     case WM_SETTINGCHANGE: if (b && !wcscmp((wchar_t *)b, L"ImmersiveColorSet")) setLook(); return 0;
     case WM_CTLCOLOREDIT: { const UINT i = C.c.ink, r = C.c.raise; SetTextColor((HDC)a, RGB(i >> 16, i >> 8 & 255, i & 255)); SetBkColor((HDC)a, RGB(r >> 16, r >> 8 & 255, r & 255)); return (LRESULT)editBrush; }
-    case WM_COMMAND: if (HIWORD(a) == EN_CHANGE) { if ((HWND)b == field) { const wstring t = textOf(field); if (fieldText[fieldUse] != t) { fieldText[fieldUse] = t; if (fieldUse == "hub") hubFind = ticks + 2; } } redraw(); } return 0;
+    case WM_COMMAND: if (HIWORD(a) == EN_CHANGE) { if ((HWND)b == field) { const wstring t = textOf(field); if (fieldText[fieldUse] != t) { fieldText[fieldUse] = t; if (fieldUse == "hub") hubFind = ticks + 2; if (fieldUse == "size") { sizeFind = ticks + 2; sizeOk = false; } } } redraw(); } return 0;
     case WM_CALL: { std::unique_ptr<Fn> f((Fn *)a ? (Fn *)a : (Fn *)b); (*f)(); return 0; }
     case WM_LINES: { picks.clear(); for (auto &l : N.take()) event(J::parse(l)); if (sel.t) { bool has = false; for (auto &i : items) { has |= sel.t == &i->t; for (auto &k : i->blocks) { has |= sel.t == &k.t; for (auto &r : k.rows) for (auto &t : r) has |= sel.t == &t; } for (auto &k : i->tools) has |= sel.t == &k.out; } for (auto &l : lines) has |= sel.t == &l; if (!has) sel.t = nullptr; } static DWORD last = 0; if (GetTickCount() - last > 40) { last = GetTickCount(); redraw(); } else SetTimer(h, 3, 40, nullptr); return 0; } // at most 25 times a second: the processor is for the model
     case WM_APP + 3: SetFocus(field); return 0;

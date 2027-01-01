@@ -135,6 +135,13 @@ parts you name, and writes a timeline that Premiere Pro or DaVinci Resolve impor
 sequence. It can also render an .mp4. It needs [ffmpeg](https://ffmpeg.org) (`winget install Gyan.FFmpeg`),
 and the footage must be in the open project folder. It cannot judge which take is best.
 
+## When a model repeats itself
+
+Small models, above all in 1 or 2 bits, can get stuck writing the same lines. tokencode notices this, stops the model and
+tries again with a penalty on repeating, then once more without thinking. What was repeated does not enter the
+conversation. The temperature is the one the model file recommends, unless you set `temperature` yourself. This does not stop
+a model from being wrong: a larger variant helps most with that, and so does a check after edits.
+
 ## Undo
 
 **Undo edits** (or `/undo` in the terminal) puts files back to how they were before the last task that
@@ -279,10 +286,15 @@ Start files (`.bat`, `.cmd`) that run llama-server appear in the model menu unde
 your models and llama.cpp, in your home folder, and on the desktop, in Documents and Downloads and one folder below. **Add
 your own start file** in the menu takes one from anywhere. A file that only calls another `.bat` or `.ps1` works too.
 
+**Copy settings from running llama.cpp**, in the same menu, is the way for launchers that do more, such as opening OpenCode
+or asking questions. Start yours as usual, wait for the model, and press it. tokencode keeps the exact command of the
+server that runs, uses that server now, and starts the same command itself from then on. Variables that the launcher set
+only in its environment are not copied. Copies are in `~/.tokencode/launchers`, including an `--api-key` if there is one.
+
 Choosing one runs it exactly as written, in its own folder. tokencode adds no settings, reads the context size from the
 server, and finds the port from the file or from the llama-server that appears. If the file also opens a coding tool such
-as OpenCode, only its llama-server line is run, with the same settings; when that line cannot be read, the whole file
-runs. After that, choosing the same model file under `local` runs your start file as well; the cross beside it in the menu
+as OpenCode, only its llama-server line is run, with the same settings; when that line cannot be read,
+tokencode says so and runs nothing. Menus made with `choice` get their own default answer. After that, choosing the same model file under `local` runs your start file as well; the cross beside it in the menu
 turns this off. Nothing runs before you choose it. If the server already runs, it is used as it is.
 
 ### Auto-start with your settings

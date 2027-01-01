@@ -212,12 +212,13 @@ async function runOwn(cfg: Config, e: Engine, l: Launcher, profile: string, comm
   const ours = active()?.engine === e.name, there = ours ? null : await listModels(e);
   if (there?.some(is) && new URL(active()?.base ?? "http://x:1").port !== String(l.port)) opts.status?.(`${l.name} is already running, so tokencode uses it as it is.`);
   else {
-    if (l.only) opts.status?.(`${l.name} also opens another program, so tokencode runs just its llama-server line, with the same settings.`);
+    if (l.closed) throw new Error(`${l.name} also opens another program, and its llama.cpp settings cannot be read from it. Start it yourself, wait until the model has loaded, then choose "Copy settings from running llama.cpp" in the model menu.`);
+    if (l.only && !l.copied) opts.status?.(`${l.name} also opens another program, so tokencode runs just its llama-server line, with the same settings.`);
     if (!ours) await stopServer();
     const before = servers();
     // The file may use another port than the one tokencode could read from it, so the running server is asked.
     const find = () => { const s = [...servers()].find(([pid]) => !before.has(pid)); return s && { pid: s[0], base: `http://127.0.0.1:${s[1]}/v1` }; };
-    await startServer({ engine: e.name, profile, base: e.base, apiKey: e.apiKey, command, cwd: l.only?.cwd ?? path.dirname(l.file), env: l.only?.env, find, signal: opts.signal, status: opts.status });
+    await startServer({ engine: e.name, profile, base: e.base, apiKey: e.apiKey, command, cwd: l.only?.cwd ?? path.dirname(l.file), env: l.only?.env, keys: l.only ? undefined : l.keys, find, signal: opts.signal, status: opts.status });
     const port = Number(new URL(active()?.base ?? e.base).port);
     if (port !== l.port) usedPort(l.file, port);
   }

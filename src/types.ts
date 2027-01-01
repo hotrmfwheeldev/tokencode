@@ -56,7 +56,8 @@ export interface Config {
   endpoint: string;
   model: string;
   apiKey: string;
-  temperature: number;
+  /** null: what the model file or the server recommends */
+  temperature: number | null;
   maxTokens: number;
   /** Engine-side soft budget used for compaction decisions (not sent to server). */
   maxContextTokens: number;
@@ -266,7 +267,7 @@ export class PathError extends Error {
 }
 
 export class InferError extends Error {
-  kind: "http" | "network" | "timeout" | "aborted" | "parse";
+  kind: "http" | "network" | "timeout" | "aborted" | "parse" | "loop";
   status?: number;
   detail?: string;
   constructor(kind: InferError["kind"], message: string, opts?: { status?: number; detail?: string }) {

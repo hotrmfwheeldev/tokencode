@@ -13,7 +13,7 @@ import { load as usage } from "./hardware";
 import { optimize, summary, upToDate } from "./tune";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
-import { addLauncher, KINDS, pickLauncher, useFor } from "./launchers";
+import { addLauncher, copyRunning, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
 import { addProject, deleteChat, listChats, loadChat, newId, projects, saveChat } from "./chats";
 import { pickFolder } from "./app";
@@ -403,6 +403,12 @@ export function startGui(ui: WebUI, d: Deps): string {
         // Only names from your config are accepted here, never a URL or command from the page.
         await load(String(body.engine), String(body.model ?? ""));
       }
+      else if (url.pathname === "/launcher/copy") {
+        try {
+          const run = active(), l = copyRunning(run ? Number(new URL(run.base).port) : undefined);
+          return Response.json({ ok: true, engine: l.name, model: l.label });
+        } catch (e: any) { return new Response(e.message, { status: 400 }); }
+      }
       else if (url.pathname === "/launcher/add") {
         try {
           const file = String(body.path ?? "").trim() || pickLauncher();
@@ -462,7 +468,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     ui.send("busy");
     ui.now(`Loading ${model || engine}`);
     try {
-      if (["local", "basalt"].includes(engine) || KINDS.test(engine)) { const t = await boost.auto(); if (t) ui.note(t); }
+      if (["local", "basalt"].includes(engine) || launchers().some((l) => l.name === engine)) { const t = await boost.auto(); if (t) ui.note(t); }
       await selectModel(d.cfg, engine, model || undefined, { own: true, signal: loading.signal, status: (t) => (/^(Starting|Still loading) /.test(t) ? undefined : ui.note(t)) });
       good = true;
       ui.note(`Ready: ${d.cfg.model} on ${d.cfg.engine}.`);

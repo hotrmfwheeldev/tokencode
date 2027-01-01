@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../src/config";
 import { choices, selectModel } from "../src/engines";
-import { addLauncher, launcherFor, readLauncher, useFor } from "../src/launchers";
+import { addLauncher, copyRunning, launcherFor, parts, readLauncher, useFor } from "../src/launchers";
 import { active, stopServer } from "../src/launcher";
 
 const from = (files: Record<string, string>) => (f: string) => files[f] ?? null;
@@ -24,6 +24,12 @@ test("follows a file that only calls another one", () => {
   expect(script).toMatchObject({ server: true, label: "a", port: 8080 });
   expect(script.only).toBeUndefined();
   expect(readLauncher("C:\\d\\x.bat", from({ "C:\\d\\x.bat": `call x.bat\necho llama-server` })).server).toBe(false); // calls itself, and only talks about it
+});
+
+test("a menu gets its default key, and a script that opens OpenCode is not run blindly", () => {
+  const files = { "C:\\d\\a.bat": `cd /d "%~dp0"\nchoice /c PSN /n /t 6 /d N /m "Choose: "\nif errorlevel 255 exit /b 1\npowershell.exe -NoProfile -File "%~dp0Start-It.ps1" %opts%\n`, "C:\\d\\Start-It.ps1": "$server = Join-Path $root 'llama-server.exe'\n$p = Start-Process $server -ArgumentList $list\n& $openCode --model x\n$x = Get-Command opencode\n" };
+  expect(readLauncher("C:\\d\\a.bat", from(files))).toMatchObject({ server: true, closed: true, keys: "N\r\n" });
+  expect(parts(`"C:\\a b\\llama-server.exe" -m "D:\\x y.gguf" --port=90 --kw "{\\"a\\": 1}"`)).toEqual(["C:\\a b\\llama-server.exe", "-m", "D:\\x y.gguf", "--port=90", "--kw", '{"a": 1}']);
 });
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tokencode-own-")), old = process.env.TOKENCODE_HOME;
@@ -50,6 +56,20 @@ Bun.serve({ port, fetch(r) { const p = new URL(r.url).pathname; return p === "/p
   expect(launcherFor(l.model!)).toBeNull();
   await stopServer();
   expect(await fetch(`http://127.0.0.1:${port}/`).then(() => "up", () => "down")).toBe("down");
+}, 30_000);
+test.skipIf(process.platform === "win32")("copies the command of a server that runs, uses it, and can start it again", async () => {
+  const free = Bun.serve({ port: 0, fetch: () => new Response() }), port = free.port!;
+  free.stop(true);
+  expect(() => copyRunning()).toThrow("No llama.cpp server");
+  const own = Bun.spawn([path.join(dir, "llama-server"), "-m", path.join(dir, "q.gguf"), "--port", String(port)]), cfg = loadConfig(dir, {}).config;
+  await Bun.sleep(700);
+  const l = copyRunning();
+  expect(l).toMatchObject({ name: "q (your settings)", port, copied: true });
+  await selectModel(cfg, l.name, l.label, { own: true });
+  expect(active()).toBeNull(); // the user's server is used, not replaced
+  own.kill(); await own.exited;
+  expect(await selectModel(cfg, l.name, l.label, { own: true })).toEqual({ model: "q.gguf", context: 65536 });
+  expect(active()?.engine).toBe(l.name);
 }, 30_000);
 test("only start files can be added", () => {
   expect(() => addLauncher("/etc/passwd")).toThrow("bat");

@@ -70,7 +70,7 @@ export function locked(l: Layout, free: Free, context: number, ram = os.totalmem
 /** Locked memory must really be free. When it is not, the usual settings are safer than the saved ones. */
 export function safe(args: string[], r: Ready): string[] {
   if (!args.includes("-lm") || !r.layout) return args;
-  const n = Number(args[args.indexOf("-ncmoe") + 1]), share = args.includes("-ncmoe") && r.layout.layers ? n / r.layout.layers : 1;
+  const n = Number(args[args.indexOf("-ncmoe") + 1]), share = args.includes("-ncmoe") && r.layout.layers ? Math.min(1, n / r.layout.layers) : 1;
   return r.layout.experts * share <= r.free.memory + GiB / 2 ? args : r.args;
 }
 
@@ -104,7 +104,7 @@ export async function fit(server: string, m: LocalModel, limit = Infinity, free?
 export interface Speed { read: number; fresh: number; edit: number }
 export interface Tuned { args: string[]; before: Speed; after: Speed; at: number; /** the llama.cpp that won, and all that were compared */ server?: string; servers?: string[]; /** which set of trials was run */ trials?: number }
 /** Raise this when `rounds` gains trials worth repeating the work for. */
-const TRIALS = 2;
+const TRIALS = 3;
 export const upToDate = (m: LocalModel, server: string) => !!settled(m, server) && modelSettings()[m.file]!.speed!.trials === TRIALS;
 /** `needs` and `unless` name a setting that must or must not be in use already. */
 export interface Trial { name: string; args: string[]; server?: string; needs?: string; unless?: string }
@@ -121,6 +121,9 @@ export const seconds = (s: Speed) => 1500 / s.read + 200 / s.fresh + 100 / s.edi
 
 const quicker = (a: Speed, b: Speed): Speed => ({ read: Math.max(a.read, b.read), fresh: Math.max(a.fresh, b.fresh), edit: Math.max(a.edit, b.edit) });
 
+/** What a user with Qwen4 on an 8 GB card had found by hand, three times as quick as the standard settings there. */
+const FIXED = ["-ngl", "99", "-ncmoe", "999", "--moe-cache-mib", "1536", "--moe-cache-cpu-share", "0", "-lm", "none", "-ot", "per_layer_token_embd=CPU"];
+
 /** Rounds of alternatives. The winner of one round is the starting point of the next. */
 export function rounds(l: Layout | null, whole: boolean, threads = os.availableParallelism(), cuda?: string, more: { locked?: string[] | null; image?: boolean } = {}): Trial[][] {
   const guess: Trial[] = [{ name: "reusing text from the conversation", args: ["--spec-type", "ngram-map-k"] }, { name: "reusing longer text", args: ["--spec-default"] }];
@@ -129,7 +132,7 @@ export function rounds(l: Layout | null, whole: boolean, threads = os.availableP
   const out: Trial[][] = [guess];
   if (l?.mtp) out.push([{ name: "shorter guesses", args: ["--spec-draft-n-max", "1"], needs: "draft-mtp" }, { name: "longer guesses", args: ["--spec-draft-n-max", "6"], needs: "draft-mtp" }]);
   out.push([{ name: "larger batches", args: ["-ub", "1024"], unless: cache }, { name: "the largest batches", args: ["-ub", "2048"], unless: cache }]);
-  if (experts) out.unshift([{ name: "keeping busy experts on the graphics card", args: [cache], unless: cache }], [{ name: "sharing the experts with the processor", args: ["--moe-cache-cpu-share", "0.5"], needs: cache }]);
+  if (experts) out.unshift([{ name: "keeping busy experts on the graphics card", args: [cache], unless: cache }, { name: "all layers on the graphics card, with a fixed expert cache", args: FIXED, unless: cache }], [{ name: "sharing the experts with the processor", args: ["--moe-cache-cpu-share", "0.5"], needs: cache }]);
   if (experts && cuda && more.locked) out.splice(1, 0, [{ name: "locking the experts in memory", args: more.locked, needs: cache }]);
   if (!whole && more.image) out.push([{ name: "reading pictures on the processor", args: ["--no-mmproj-offload"] }]);
   if (!whole) out.push([{ name: "using more of the graphics memory", args: ["--fit-target", "512"] }]);

@@ -294,3 +294,12 @@ describe("tool-call parsing units", () => {
     expect(objs[0].arguments.command).toContain('"hi"');
   });
 });
+
+test("the speed shown is that of writing, without the wait before it", async () => {
+  const late = createMockServer(() => [{ delayMs: 400 }, { content: "a" }, { delayMs: 50 }, { content: "b" }, { finish: "stop" }]);
+  const own = createMockServer(() => [{ content: "a" }, { raw: `data: ${JSON.stringify({ choices: [], timings: { predicted_ms: 1234 } })}\n\n` }, { finish: "stop" }]);
+  try {
+    expect((await clientFor(late.url).client.chat({ messages: [{ role: "user", content: "x" }] })).genMs).toBeLessThan(300);
+    expect((await clientFor(own.url).client.chat({ messages: [{ role: "user", content: "x" }] })).genMs).toBe(1234);
+  } finally { await late.close(); await own.close(); }
+});

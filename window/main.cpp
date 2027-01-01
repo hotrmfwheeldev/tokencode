@@ -424,21 +424,22 @@ static void drawCard(size_t i, float x, float &y, float w) {
   }
   y += 36; C.edge({x, y0, w, y - y0}, c.line, 12); y += 12;
 }
+static void useStart(int code, const string &s) { if (code != 200) return fault(code ? s : "tokencode does not answer."); const J a = J::parse(s); if (a["engine"].has()) N.send("/model", body({{"engine", q(a["engine"].s)}, {"model", q(a["model"].s)}}), orFault()); }
 static void addStart() {
   wchar_t f[2048] = L""; OPENFILENAMEW o{}; o.lStructSize = sizeof o; o.hwndOwner = win; o.lpstrFilter = L"Start files\0*.bat;*.cmd\0"; o.lpstrFile = f; o.nMaxFile = 2048; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetOpenFileNameW(&o)) return; close();
-  N.send("/launcher/add", body({{"path", q(U(f))}}), [](int code, const string &s) { if (code != 200) return fault(s); const J a = J::parse(s); N.send("/model", body({{"engine", q(a["engine"].s)}, {"model", q(a["model"].s)}}), orFault()); });
+  N.send("/launcher/add", body({{"path", q(U(f))}}), useStart);
 }
 static void drawModal(float W0, float H0) {
   const Theme &c = C.c; hits.clear(); scrolls.clear(); picks.clear(); C.fill({0, 0, W0, H0}, 0x05070d, 0, 0.6f);
-  if (modal == MENU) { hit("shade", {0, 0, W0, H0}, close); float all = 64; for (auto &e : engines["list"].a) all += 30 + 34 * e["models"].a.size();
+  if (modal == MENU) { hit("shade", {0, 0, W0, H0}, close); float all = 100; for (auto &e : engines["list"].a) all += 30 + 34 * e["models"].a.size();
     const float h = std::min(all, H0 - 160); const Box b{std::max(20.f, msgBox.x + msgBox.w - 420), H0 - 76 - h, 440, h}; C.fill(b, c.raise, 12); C.edge(b, c.line, 12); C.clip(b.pad(2)); float y = b.y + 6 - menuS.pos;
     for (auto &e : engines["list"].a) { const string en = e["name"].s; C.label(W(en + (e["models"].has() ? "" : " (not running)")), {b.x + 16, y, 400, 30}, c.dim, SmallBold); y += 30;
       for (auto &m : e["models"].a) { const string mn = m.s; const bool on = en == engines["engine"].s && mn == engines["model"].s; const Box r{b.x + 8, y, b.w - 20, 34}; if (hit("m" + en + mn, r, [en, mn] { close(); N.send("/model", body({{"engine", q(en)}, {"model", q(mn)}}), orFault()); })) C.fill(r, c.hover, 8); if (on) C.fill({b.x + 16, y + 13, 9, 9}, c.accent, 2.5f); const string by = e["uses"][mn.c_str()].s; const wstring tag = by.empty() ? L"" : L"runs " + W(by); const float tw = by.empty() ? 0 : std::min(170.f, C.width(tag, Small) + 2);
         C.label(W(mn), {b.x + 36, y, r.w - 40 - (tw ? tw + 40 : 0), 34}, c.ink, on ? SmallBold : Small);
         if (tw) { C.label(tag, {r.x + r.w - tw - 34, y, tw, 34}, c.dim, Small); button("off" + mn, {r.x + r.w - 32, y + 4, 28, 26}, L"", I_X, PLAIN, [mn] { N.send("/launcher/off", body({{"model", q(mn)}}), [](int, const string &) { loadModels(); }); }, L"Use tokencode's own settings for this model"); }
         y += 34; } }
-    C.fill({b.x + 12, y + 7, b.w - 24, 1}, c.line); button("addbat", {b.x + 8, y + 14, b.w - 20, 34}, L"Add your own start file (.bat)", I_PLUS, PLAIN, addStart, L"Choose a file that starts llama-server. It runs exactly as you wrote it.");
+    C.fill({b.x + 12, y + 7, b.w - 24, 1}, c.line); button("copyrun", {b.x + 8, y + 14, b.w - 20, 34}, L"Copy settings from running llama.cpp", I_COPY, PLAIN, [] { close(); N.send("/launcher/copy", "{}", useStart); }, L"Start your own launcher first. tokencode keeps its exact command and runs it from then on."); button("addbat", {b.x + 8, y + 50, b.w - 20, 34}, L"Add your own start file (.bat)", I_PLUS, PLAIN, addStart, L"Choose a file that starts llama-server. It runs exactly as you wrote it.");
     C.unclip(); scrollArea(menuS, b, all); return; }
   const float w = std::min(modal == HUB ? 860.f : modal == BENCH ? 760.f : 620.f, W0 - 40); const bool big = modal == HUB || modal == BENCH; float ask = 0;
   if (modal == ASK) { ask = 140; for (auto &r : askRows) ask += r.box ? 34 : C.fit(r.t, w - 56).h + 12; } if (modal == CHECK) ask = 210;

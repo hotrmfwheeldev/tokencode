@@ -47,7 +47,7 @@ async function probe(base: string, apiKey?: string): Promise<"ready" | "loading"
 }
 
 export interface StartOptions {
-  engine: string; profile: string; base: string; command: string | string[]; apiKey?: string; /** folder to run it in, and more variables */ cwd?: string; env?: Record<string, string>;
+  engine: string; profile: string; base: string; command: string | string[]; apiKey?: string; /** folder to run it in, and more variables */ cwd?: string; env?: Record<string, string>; /** typed into the command, for menus */ keys?: string;
   /** looks for the server when it is not at `base` */ find?: () => { pid: number; base: string } | undefined;
   timeoutMs?: number; signal?: AbortSignal; status?: (text: string) => void;
 }
@@ -69,7 +69,7 @@ export async function startServer(o: StartOptions): Promise<void> {
   fs.mkdirSync(dir, { recursive: true });
   const log = path.join(dir, `engine-${o.engine.replace(/[^\w-]/g, "_")}.log`);
   const fd = fs.openSync(log, "w", 0o600);
-  const opts = { detached: !isWindows, stdio: ["ignore", fd, fd] as ["ignore", number, number], windowsHide: true, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.env ? { env: { ...process.env, ...o.env } } : {}) };
+  const opts = { detached: !isWindows, stdio: [o.keys ? "pipe" : "ignore", fd, fd] as ["pipe" | "ignore", number, number], windowsHide: true, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.env ? { env: { ...process.env, ...o.env } } : {}) };
   let child: ChildProcess;
   if (Array.isArray(o.command)) child = spawn(o.command[0]!, o.command.slice(1), opts);
   else {
@@ -77,6 +77,8 @@ export async function startServer(o: StartOptions): Promise<void> {
     const sh = shellArgs(shell, o.command);
     child = spawn(shell, sh.args, { ...opts, windowsVerbatimArguments: sh.verbatim });
   }
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(o.keys);
   let spawnError = "";
   child.on("error", (e) => (spawnError = e.message));
   fs.closeSync(fd);

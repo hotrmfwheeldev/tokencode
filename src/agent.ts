@@ -8,6 +8,7 @@
  * The loop continues WITHOUT user input after tool results. Cancellation,
  * repeated-call loop guards and compaction happen at safe points.
  */
+import { LOOSER } from "./inference/loops";
 import fs from "node:fs";
 import type { ChatMessage, Config, Logger, ToolCall, ToolContext, TurnResult } from "./types";
 import { InferError } from "./types";
@@ -151,6 +152,7 @@ export class Agent {
     let finalText = "";
     let error: string | undefined;
     let overflowRetries = 0;
+    let loops = 0;
 
     const root = ctxOverrides?.root ?? repo.current?.root ?? process.cwd();
     const edits = new EditLog(root);
@@ -203,12 +205,22 @@ export class Agent {
             messages: ctxMgr.messages(),
             tools: registry.toOpenAI(),
             signal: controller.signal,
+            sampling: loops ? LOOSER[loops - 1] : undefined,
             onContent: (d) => { this.ui.now?.("Writing the reply"); this.ui.streamDelta(d); },
             onReasoning: (d) => { this.ui.now?.("Thinking"); this.ui.reasoningDelta(d); },
             onRead: (done, total) => this.ui.now?.(`Reading the conversation, ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} tokens`, done / total),
             onCall: (name, args) => this.ui.now?.(writingCall(name, args)),
           });
         } catch (err: any) {
+          if (err instanceof InferError && err.kind === "loop") {
+            log.event("agent.loop", { step, loops });
+            if (loops >= LOOSER.length) throw new Error("the model kept repeating itself, also with other settings. Start a new chat, describe the task in smaller parts, or use a larger variant of the model.");
+            loops += 1;
+            this.ui.warn(loops === 1 ? "The model got stuck repeating itself. tokencode stopped it and tries again with settings against repeating." : "Stuck again. Trying once more without thinking.");
+            this.ui.streamEnd({ ttftMs: null, tokensOut: 0, tokensPerSec: 0, finishReason: "loop", contextTokens: ctxTokens, steps: step });
+            step -= 1; // nothing of it enters the conversation
+            continue;
+          }
           // Context overflow (llama.cpp answers HTTP 400 when the prompt
           // exceeds the server window). Recover: force-compact — including
           // old complete step-groups of this turn — and retry once. If the

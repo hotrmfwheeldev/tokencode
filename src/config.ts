@@ -16,7 +16,7 @@ export const DEFAULT_CONFIG: Config = {
   endpoint: "http://localhost:8080/v1/chat/completions",
   model: "Qwen4-35B-A3B",
   apiKey: "",
-  temperature: 0.2,
+  temperature: null, // a low one makes small models repeat themselves; Qwen4 files ask for 1.0
   maxTokens: 4096,
   maxContextTokens: 16384, // fallback when the server does not say
   autoContext: true,

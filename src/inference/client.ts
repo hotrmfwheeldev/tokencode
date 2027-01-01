@@ -10,6 +10,7 @@
  */
 import type { ChatMessage, ChatResponse, Config, Logger, OpenAIToolSpec, ToolCall, ToolMetrics } from "../types";
 import { InferError } from "../types";
+import { LoopWatch } from "./loops";
 import { consumeSSE } from "./sse";
 import { parseTextCalls } from "./strictcalls";
 import { assembleToolCalls, extractTextToolCalls, type RawToolDelta } from "./toolparse";
@@ -21,6 +22,8 @@ export interface ChatParams {
   signal?: AbortSignal;
   onContent?: (delta: string) => void;
   onReasoning?: (delta: string) => void;
+  /** settings for this request only */
+  sampling?: Record<string, unknown>;
   /** tokens of the prompt read so far, as llama.cpp reports them */
   onRead?: (done: number, total: number) => void;
   /** a tool call is being written: its name and the arguments so far */
@@ -129,7 +132,7 @@ export class InferenceClient {
         model: this.cfg.model,
         messages: toWire(params.messages),
         stream: true,
-        temperature: this.cfg.temperature,
+        ...(this.cfg.temperature === null ? {} : { temperature: this.cfg.temperature }),
         max_tokens: most,
       };
       if (params.tools && params.tools.length > 0) {
@@ -141,6 +144,10 @@ export class InferenceClient {
         body.return_progress = true;
         body.chat_template_kwargs = { preserve_thinking: true };
         if (this.cfg.streamOptionsUsage) body.stream_options = { include_usage: true };
+      }
+      if (params.sampling) {
+        const { chat_template_kwargs, ...plain } = params.sampling;
+        Object.assign(body, plain, chat_template_kwargs && body.chat_template_kwargs ? { chat_template_kwargs } : {});
       }
     } catch (err: any) {
       throw new InferError("parse", `failed to build request: ${err?.message ?? err}`);
@@ -207,22 +214,30 @@ export class InferenceClient {
     const toolDeltas: RawToolDelta[] = [];
     const think: ThinkSplitterState = { decided: false, inThink: false, pending: "" };
     let firstTokenSeen = false;
-    const genStart = () => Math.max(performance.now() - t0, 1);
+    let writingSince = 0, writingMs = 0;
+    /** Time spent writing. Reading the prompt is not part of it, or a quick model looks slow after a long wait. */
+    const genTime = () => writingMs || (writingSince ? Math.max(performance.now() - writingSince, 1) : 0);
 
+    const watch = { thought: new LoopWatch(), reply: new LoopWatch(true), call: new LoopWatch(true) };
+    let looping = false;
+    const look = (w: LoopWatch, piece: string) => { if (!looping && w.add(piece)) { looping = true; ctrl.abort(); } }; // also stops the server
     const emitContent = (delta: string) => {
       if (!delta) return;
       if (!firstTokenSeen) {
         firstTokenSeen = true;
+        writingSince = performance.now();
         hooks.onFirstToken();
       }
       hooks.onDelta();
       // <think> tag handling
       const routed = routeThink(think, delta, this.cfg.thinkTags);
       if (routed.reasoning) {
+        look(watch.thought, routed.reasoning);
         reasoning += routed.reasoning;
         hooks.onReasoning?.(routed.reasoning);
       }
       if (routed.content) {
+        look(watch.reply, routed.content);
         content += routed.content;
         hooks.onContent?.(routed.content);
       }
@@ -247,6 +262,7 @@ export class InferenceClient {
             return;
           }
           if (chunk?.usage) hooks.onUsage(chunk.usage);
+          if (chunk?.timings?.predicted_ms > 0) writingMs = chunk.timings.predicted_ms; // measured by llama.cpp itself
           const read = chunk?.prompt_progress;
           if (read?.total > 0) params.onRead?.(read.processed ?? 0, read.total);
           const choice = chunk?.choices?.[0];
@@ -256,9 +272,11 @@ export class InferenceClient {
           if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
             if (!firstTokenSeen) {
               firstTokenSeen = true;
+        writingSince = performance.now();
               hooks.onFirstToken();
             }
             hooks.onDelta();
+            look(watch.thought, delta.reasoning_content);
             reasoning += delta.reasoning_content;
             hooks.onReasoning?.(delta.reasoning_content);
           }
@@ -272,10 +290,12 @@ export class InferenceClient {
               else toolDeltas.push({ index: idx, name: tc.function?.name, argsFragment: tc.function?.arguments ?? undefined });
               if (tc.function?.name) writing = { name: tc.function.name, args: "" };
               writing.args += tc.function?.arguments ?? "";
+              look(watch.call, tc.function?.arguments ?? "");
               if (writing.name) params.onCall?.(writing.name, writing.args);
             }
             if (!firstTokenSeen) {
               firstTokenSeen = true;
+        writingSince = performance.now();
               hooks.onFirstToken();
             }
             hooks.onDelta();
@@ -289,6 +309,7 @@ export class InferenceClient {
       } catch (streamErr: any) {
         // Normalize transport-level aborts into InferError("aborted").
         if (timedOut) throw new InferError("timeout", timedOut);
+        if (looping && !userAborted()) throw new InferError("loop", "the model kept repeating itself");
         if (userAborted()) {
           throw new InferError("aborted", "stream aborted by user");
         }
@@ -297,6 +318,7 @@ export class InferenceClient {
       if (parser.parseErrors > 0) this.log.event("inference.sse_parse_errors", { n: parser.parseErrors });
       if (userAborted()) throw new InferError("aborted", "stream aborted by user");
       if (timedOut) throw new InferError("timeout", timedOut);
+      if (looping) throw new InferError("loop", "the model kept repeating itself");
 
       // Flush any pending think-tag tail.
       const flushed = flushThink(think);
@@ -333,7 +355,7 @@ export class InferenceClient {
         }
       }
 
-      hooks.onDone(genStart(), estimateTokens(content) + toolCalls.reduce((a, c) => a + estimateTokens(c.args) + 8, 0));
+      hooks.onDone(genTime(), estimateTokens(content) + toolCalls.reduce((a, c) => a + estimateTokens(c.args) + 8, 0));
       return { content: finalContent, reasoning, toolCalls, finishReason: finishReason || "stop", aborted: false };
     } finally {
       if (idleTimer) clearTimeout(idleTimer);

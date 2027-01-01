@@ -112,7 +112,7 @@ test("both engines are compared, and the winner is used from then on", async () 
 test("settings of the expert cache build on it, and it replaces batch and thread trials", () => {
   const all = rounds({ ...moe, mtp: true }, false, 16, "/c").flat();
   expect(all[0]!.server).toBe("/c");
-  expect(all.find((t) => t.args.includes("--moe-cache-cpu-share"))!.needs).toBe("--moe-cache-fit");
+  expect(all.find((t) => t.args[0] === "--moe-cache-cpu-share")!.needs).toBe("--moe-cache-fit");
   expect(all.filter((t) => t.args[0] === "-t" || t.args[0] === "-ub").every((t) => t.unless === "--moe-cache-fit")).toBe(true);
 });
 test("the NVIDIA engine counts only after its setup finished", async () => {

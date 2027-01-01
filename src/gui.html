@@ -545,6 +545,7 @@ async function loadModels() {
   }));
   const more = document.createElement("optgroup"), item = (text, value) => { const o = el("option", "", text); o.value = value; more.append(o); };
   more.label = "Your own start files";
+  item("Copy settings from running llama.cpp", "copy");
   item("Add a .bat that starts llama-server…", "add");
   for (const e of data.list) for (const [m, f] of Object.entries(e.uses || {})) item("Stop using " + f + " for " + m, "off" + m);
   select.append(more);
@@ -1057,7 +1058,12 @@ $("model").onchange = async () => {
   if (!$("model").value) return;
   const choice = $("model").value;
   if (choice.startsWith("off")) { await post("/launcher/off", { model: choice.slice(3) }); return loadModels(); }
-  let [engine, model] = choice === "add" ? [] : JSON.parse(choice);
+  let [engine, model] = choice === "add" || choice === "copy" ? [] : JSON.parse(choice);
+  if (choice === "copy") {
+    const res = await post("/launcher/copy");
+    if (!res.ok) { on.error({ text: await res.text() }); return loadModels(); }
+    ({ engine, model } = await res.json());
+  }
   if (choice === "add") {
     const path = onWindows ? "" : prompt("Path of the file that starts llama-server") || "", added = onWindows || path ? await post("/launcher/add", { path }) : null;
     if (added && !added.ok) on.error({ text: await added.text() });

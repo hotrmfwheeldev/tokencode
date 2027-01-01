@@ -1,6 +1,6 @@
 {
   "name": "tokencode-engine",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "updates": "hotrmfwheeldev/tokencode",
   "description": "tokencode — a high-performance local coding agent engine for llama.cpp (OpenAI-compatible) inference",
   "private": true,

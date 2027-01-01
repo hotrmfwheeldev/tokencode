@@ -39,19 +39,20 @@ See README.md for features.
 - Optimizer: run with a real 1.5B model on Linux without a card (edits 21 → 88 tokens/s). Never with a graphics card,
   so `--moe-cache-fit` has never done anything here. Qwen4 UD-IQ1_S accepts every setting tried (9.9 → 13.0 tokens/s with
   `draft-mtp`, no card); free graphics memory has only been read from sample output.
+- The loop guard (`inference/loops.ts`) is tested with made-up text, never with a real model that got stuck.
 - Strata was considered as a bundled engine (December 2026 reports: 15-50% quicker on 8 GB cards). Left out: it locks the
   model in memory, and nobody reported it on 16 GB. It still works as the `strata` engine when installed by hand.
 - CUDA build of llama.cpp: download and unpacking run on a Windows machine without a card before each release. It has never
   run a model or found a card here. That it is quicker on 8 GB cards comes from other people's reports.
-- Start files: the owner's own file only calls another one, which was not available. Reading is tested with made-up files.
+- Start files: the owner's own one shows a `choice` menu, then runs a PowerShell script that opens OpenCode. That script was
+  not available; a made-up chain like it runs on GitHub's Windows machine before each release.
 - Benchmark: run with scripted models only, never a real one.
 - Updates: download and checksum tested with the real v0.2.1 release, install and reopen in Wine. Never on Windows.
 - No speed or success-rate comparison with OpenCode.
 
 ## Next, in order
 1. Run it on the real PC with one small task; fix what breaks.
-2. Settings screen for launch commands, model folders and context size. Decide on temperature: tokencode sends 0.2,
-   while the model files recommend 1.0 (`general.sampling.temp`).
+2. Settings screen for launch commands, model folders and context size.
 3. Per-project `.tokencode.json` and job lists when switching projects.
 
 ## Keep

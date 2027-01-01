@@ -2,7 +2,6 @@
   "endpoint": "http://localhost:8080/v1/chat/completions",
   "model": "Qwen4-35B-A3B",
   "apiKey": "",
-  "temperature": 0.2,
   "maxTokens": 4096,
   "maxContextTokens": 16384,
   "compactTrigger": 0.85,

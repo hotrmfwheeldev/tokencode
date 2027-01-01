@@ -23,6 +23,8 @@ test("the browser, tokencode, model servers and terminals are never offered", ()
   const r = pick([p("chrome", `${P}\\c.exe`, "tokencode control", 900), ...["tokencode", "llama-server", "WindowsTerminal", "node"].map((x) => p(x, `${P}\\x.exe`, "window"))], W);
   expect(r.apps).toEqual([]);
   expect(r.browser).toBe(900e6);
+  const own = pick([p("chrome", `${P}\\c.exe`, "News", 900), p("msedgewebview2", `${P}\\w.exe`, "x")], W, true); // tokencode has its own window
+  expect(own.apps.map((a) => [a.label, a.safe])).toEqual([["Chrome, with all its tabs", false]]);
 });
 test("launchers stay while a game runs", () => {
   const steam = p("steam", `${P}\\Steam\\steam.exe`), wall = p("wallpaper64", `${P}\\Steam\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe`);

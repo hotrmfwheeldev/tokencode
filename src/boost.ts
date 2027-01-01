@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { inWindow } from "./app";
 import { run } from "./hardware";
 
 export interface Proc { id: number; name: string; bytes: number; path: string; title: string }
@@ -21,26 +22,27 @@ const HELPERS: Record<string, string> = {
   widgets: "Windows widgets", phoneexperiencehost: "Phone Link", yourphone: "Phone Link", wallpaper32: "Wallpaper Engine", wallpaper64: "Wallpaper Engine",
   ccxprocess: "Adobe Creative Cloud helper", adobenotificationclient: "Adobe notifications", jusched: "Java updater", ituneshelper: "iTunes helper", skype: "Skype",
 };
-/** The tokencode page is open in one of these. */
+/** Unless tokencode has its own window, its page is open in one of these. */
 const BROWSER = /^(chrome|msedge|firefox|brave|opera|opera_gx|vivaldi|arc|zen|librewolf|waterfox|thorium|chromium|iexplore)$/;
+const NAMES: Record<string, string> = { chrome: "Chrome", msedge: "Edge", firefox: "Firefox", brave: "Brave", opera: "Opera", opera_gx: "Opera GX", vivaldi: "Vivaldi" };
 /** tokencode itself, model servers, and the window it may have been started from. */
-const OURS = /^(tokencode|forge|llama-server|basalt|strata|bun|node|windowsterminal|openconsole|conhost|cmd|powershell|pwsh|wezterm-gui|alacritty|mintty|explorer)$/;
+const OURS = /^(tokencode|tokencode-window|msedgewebview2|forge|llama-server|basalt|strata|bun|node|windowsterminal|openconsole|conhost|cmd|powershell|pwsh|wezterm-gui|alacritty|mintty|explorer)$/;
 const GAME = /\\(steamapps\\common|epic games|ea games|riot games|xboxgames)\\/i;
 
 /** Everything here is from one user's session: see `SCAN`. */
-export function pick(list: Proc[], windows = process.env.SystemRoot ?? "C:\\Windows"): { apps: App[]; browser: number; game: boolean } {
+export function pick(list: Proc[], windows = process.env.SystemRoot ?? "C:\\Windows", closable = inWindow): { apps: App[]; browser: number; game: boolean } {
   const low = (s: string) => s.toLowerCase(), known = (p: Proc) => LAUNCHERS[low(p.name)] ?? HELPERS[low(p.name)];
   const game = list.some((p) => GAME.test(p.path) && !known(p) && !/wallpaper_engine/i.test(p.path));
   const apps = new Map<string, App>();
   let browser = 0;
   for (const p of list) {
     const name = low(p.name);
-    if (BROWSER.test(name)) { browser += p.bytes; continue; }
+    if (!closable && BROWSER.test(name)) { browser += p.bytes; continue; }
     if (!p.path || low(p.path).startsWith(`${low(windows)}\\`) || OURS.test(name) || p.id === process.pid) continue;
     const safe = known(p);
     if (safe && game && LAUNCHERS[name]) continue; // closing its launcher can close the game
     if (!safe && !list.some((x) => low(x.name) === name && x.title)) continue;
-    const label = safe ?? p.name, key = safe ? label : name, a = apps.get(key) ?? { name: key, label, bytes: 0, safe: !!safe, ids: [] };
+    const label = safe ?? (BROWSER.test(name) ? `${NAMES[name] ?? p.name}, with all its tabs` : p.name), key = safe ? label : name, a = apps.get(key) ?? { name: key, label, bytes: 0, safe: !!safe, ids: [] };
     a.bytes += p.bytes;
     a.ids.push(p.id);
     apps.set(key, a);

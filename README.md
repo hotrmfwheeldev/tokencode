@@ -92,9 +92,10 @@ single response**; the scheduler executes them concurrently.
 
 ## Windows: one-click install
 
-Run `tokencode-setup.exe`, then use the desktop shortcut. It asks for a project folder, opens the
-browser and loads an installed model. Close the console window to stop everything.
-`--app` runs when started from the shortcut; double-clicking `tokencode.exe` itself gives the terminal.
+Run `tokencode-setup.exe`, then use the desktop shortcut. It asks for a project folder, opens in
+its own window and loads an installed model. No browser is needed: the page is drawn by WebView2, a part of Windows, on
+the processor, so graphics memory stays free for the model. Close the window to stop everything. On a PC without
+WebView2 the page opens in the browser. `tokencode.exe` in the install folder is the terminal version.
 
 Models are found in `~/models`, Downloads, LM Studio, Ollama, Hugging Face and llama.cpp caches, Jan and
 Atomic Chat folders. Add others with `"modelDirs": ["D:/models"]`. A llama.cpp Vulkan build is included;
@@ -156,7 +157,8 @@ tokencode --gui --port 7777 --root ~/projects/app
 ```
 
 The sidebar holds projects and chats. The right panel has files, a preview and background jobs, and
-can be hidden. The bar at the top shows how much of the context is used. Colours follow your system's
+can be hidden. Memory in use, and graphics memory on NVIDIA cards, is shown at the bottom left.
+Ctrl+N starts a chat, Ctrl+B shows or hides the files, Esc stops a task. The bar at the top shows how much of the context is used. Colours follow your system's
 light or dark setting. Risky commands ask for approval in the conversation. The preview shows code and
 images (png, jpg, gif, webp, svg). Paste, drop or attach images. The model only sees them if
 llama-server runs with `--mmproj`; otherwise they are only shown to you. The server listens on this
@@ -214,7 +216,7 @@ context is kept in 8 bits instead of 16, which takes about half the memory and c
 
 **Free up memory** (Windows, in the sidebar) lists programs that use memory. Launchers and helpers without work to lose
 (Steam, Epic Games, widgets, updaters) are ticked and get closed. Other programs with a window can be ticked too, but are
-only asked to close, so they can offer to save. Your browser, Windows itself, drivers and security software are never
+only asked to close, so they can offer to save. Your browser is listed too, as tokencode does not need it. Windows itself, drivers and security software are never
 touched, and launchers stay open while a game runs. It can repeat your choice every time a model loads.
 
 **The lightning button** beside the model menu finds the quickest llama.cpp settings for the loaded model. It runs by

@@ -59,6 +59,19 @@ export async function freeNow(server: string): Promise<Free> {
   return judgeFree(devices.out, smi.code === 0 ? smi.out : "", available);
 }
 
+export interface Use { used: number; total: number }
+let card: Use | null | undefined, asked = 0;
+/** For the meter in the page. Without NVIDIA's tool the card is left out, and not asked about again. */
+export async function load(): Promise<{ memory: Use; graphics: Use | null }> {
+  if (card !== null && Date.now() - asked > 4000) {
+    asked = Date.now();
+    const r = await run("nvidia-smi", ["--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"], 5000);
+    const rows = r.code === 0 ? [...r.out.matchAll(/^(\d+), (\d+)\s*$/gm)] : [];
+    card = rows.length ? rows.reduce((n, m) => ({ used: n.used + Number(m[1]) * 1024 ** 2, total: n.total + Number(m[2]) * 1024 ** 2 }), { used: 0, total: 0 }) : null;
+  }
+  return { memory: { used: os.totalmem() - os.freemem(), total: os.totalmem() }, graphics: card ?? null };
+}
+
 export interface Raw { devices: Gpu[]; nvidia: Gpu[]; ram: number; disk: number; cpu: string; cores: number; platform: string; cpuArch: string }
 
 /** `vram` and `memory` are what a model may use, after room for the system, a browser and the screen. */

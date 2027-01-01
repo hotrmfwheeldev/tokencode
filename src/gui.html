@@ -43,7 +43,8 @@ nav{background:var(--side);border-right:1px solid var(--line);display:flex;flex-
 .row:hover .x,.row .x:focus-visible,.row.head .x{opacity:1}.row .x:hover{color:var(--ink)}
 .none{padding:2px 10px;color:var(--dim);font-size:13px}
 .foot{padding:8px 12px 12px;border-top:1px solid var(--line)}
-#add,#benchbtn{width:100%;color:var(--dim)}#addform{margin-top:6px}
+#load{padding:10px 20px 12px;border-top:1px solid var(--line);color:var(--dim);font-size:12.5px;font-variant-numeric:tabular-nums}#load div{display:flex;justify-content:space-between;margin-top:4px}#load i{display:block;height:4px;border-radius:2px;background:var(--check);overflow:hidden}#load i::after{content:"";display:block;height:100%;width:var(--used);background:var(--accent);border-radius:2px}#load .full::after{background:var(--bad)}
+#add,#benchbtn,#boostbtn{width:100%;color:var(--dim)}#addform{margin-top:6px}
 
 main{display:flex;flex-direction:column;position:relative;background:var(--panel)}
 header{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 20px;min-height:52px;border-bottom:1px solid var(--line)}
@@ -220,8 +221,9 @@ dialog .acts{margin-top:20px}
 </defs></svg>
 <nav id="nav" aria-label="Projects and chats">
   <div class="brand"><svg aria-hidden="true"><use href="#logo"/></svg>tokencode</div>
-  <button id="clear" class="line"><svg class="i"><use href="#plus"/></svg>New chat</button>
+  <button id="clear" class="line" title="New chat (Ctrl+N)"><svg class="i"><use href="#plus"/></svg>New chat</button>
   <div id="chats"></div>
+  <div id="load" hidden></div>
   <div class="foot"><button id="benchbtn"><svg class="i"><use href="#gauge"/></svg>Benchmark</button><button id="boostbtn" hidden><svg class="i"><use href="#bolt"/></svg>Free up memory</button><button id="add"><svg class="i"><use href="#folder"/></svg>Add project</button><button id="updatebtn" aria-live="polite" hidden></button><form id="addform" hidden><input id="addpath" placeholder="Folder path, then Enter" aria-label="Folder path"></form></div>
 </nav>
 <main>
@@ -230,7 +232,7 @@ dialog .acts{margin-top:20px}
     <div id="title"><b id="project">tokencode</b><span id="where">Connecting</span></div>
     <span id="stats"></span>
     <div id="ctx" hidden><i></i><span></span></div>
-    <button class="icon" id="panelbtn" aria-label="Show or hide files" title="Show or hide files"><svg class="i"><use href="#panel"/></svg></button>
+    <button class="icon" id="panelbtn" aria-label="Show or hide files" title="Show or hide files (Ctrl+B)"><svg class="i"><use href="#panel"/></svg></button>
   </header>
   <div id="heat"></div>
   <div id="log" role="log" aria-live="polite" tabindex="-1"></div>
@@ -250,7 +252,7 @@ dialog .acts{margin-top:20px}
         <button type="button" class="icon" id="hubbtn" aria-label="Get models" title="Get models from Hugging Face" hidden><svg class="i"><use href="#cube"/></svg></button>
         <select id="model" aria-label="Engine and model"></select>
         <button class="go" id="send" aria-label="Send" title="Send (Enter)"><svg class="i"><use href="#up"/></svg></button>
-        <button type="button" id="stop" aria-label="Stop" title="Stop" hidden><svg class="i"><use href="#square"/></svg></button>
+        <button type="button" id="stop" aria-label="Stop" title="Stop (Esc)" hidden><svg class="i"><use href="#square"/></svg></button>
       </div>
       <div id="checkbox" hidden><label for="verify">Run this command after edits. tokencode fixes what it reports.</label><input id="verify" spellcheck="false" autocomplete="off"></div>
     </form>
@@ -334,8 +336,8 @@ $("panelbtn").onclick = () => panel(document.body.classList.contains("nopanel"))
 $("closepanel").onclick = () => panel(false);
 $("menubtn").onclick = () => document.body.classList.add("menu");
 $("shade").onclick = () => { document.body.classList.remove("menu"); if (narrow.matches) panel(false); };
-narrow.onchange = () => panel(!narrow.matches);
-panel(!narrow.matches);
+narrow.onchange = () => { if (narrow.matches) panel(false); };
+panel(innerWidth >= 1500); // on smaller windows the chat gets the room until there is something to show
 function noPreview() { shown = null; previewing++; $("name").parentNode.hidden = true; $("zoom").hidden = true; $("view").replaceChildren(el("div", "empty", "Choose a file to read it here. Images the agent looks at open here too.")); }
 
 const WORDS = "abstract as async await break case catch class const continue def default del do elif else enum except export extends extern false False finally fn for from func function go if impl implements import in interface is lambda let match mod mut new nil None not null package pass private protected pub public raise readonly return self static struct super switch this throw trait true True try type typeof undefined use using var void while with yield".split(" ").join("|");
@@ -476,9 +478,36 @@ function markdown(box, source) {
   box.replaceChildren(...out);
 }
 let painting = null;
-function paint(node) { // at most once per frame, however fast text arrives
-  if (painting && painting !== node) markdown(painting, painting.source);
-  if (painting !== node) requestAnimationFrame(() => { if (painting) { markdown(painting, painting.source); painting = null; if (follow) toEnd(); } });
+/* Where the last finished block ends. Only a plain line after an empty one starts anew whatever came before. */
+function settledEnd(text, from) {
+  let at = from, cut = from, fence = false, empty = false;
+  for (const line of text.slice(from).split("\n")) {
+    if (!fence && empty && /^(?![-*+]( |$)|\d+([.)]( |$)|$)|\||\s)./.test(line)) cut = at;
+    if (/^\s*```/.test(line)) fence = !fence;
+    empty = !line.trim();
+    at += line.length + 1;
+  }
+  return cut;
+}
+/* Finished blocks are drawn once; only the end of a reply is drawn again as it grows. */
+function draw(node) {
+  const from = node.settled || 0, cut = settledEnd(node.source, from), box = el("div");
+  for (const n of node.tail || []) n.remove();
+  if (cut > from) { markdown(box, node.source.slice(from, cut)); node.append(...box.childNodes); node.settled = cut; }
+  markdown(box, node.source.slice(cut));
+  node.tail = [...box.childNodes];
+  node.append(...node.tail);
+}
+let wait = 0; // long blocks are drawn less often, so that drawing never takes much time from the model
+function paint(node) {
+  if (painting && painting !== node) draw(painting);
+  if (painting !== node) setTimeout(() => requestAnimationFrame(() => {
+    if (!painting) return;
+    const start = performance.now();
+    draw(painting); painting = null;
+    if (follow) toEnd();
+    wait = Math.min(500, (performance.now() - start) * 8);
+  }), wait);
   painting = node;
 }
 
@@ -779,6 +808,38 @@ $("tunebtn").onclick = async () => {
   if (!res.ok) on.error({ text: await res.text() });
 };
 
+/* In its own window on Windows, which cannot open links and asks before closing during a task */
+if (window.tokencodeState) {
+  const tell = () => tokencodeState(document.body.classList.contains("busy"));
+  new MutationObserver(tell).observe(document.body, { attributeFilter: ["class"] }); tell();
+  document.addEventListener("click", e => { const a = e.target.closest("a[target=_blank]"); if (a) { e.preventDefault(); tokencodeOpen(a.href); } });
+}
+
+/* Memory in use, as it decides how fast a model runs */
+async function showLoad() {
+  if (!document.hidden) {
+    const l = await get("/load").catch(() => null), box = $("load");
+    if (l) {
+      box.hidden = false;
+      box.replaceChildren(...[["Memory", l.memory], ["Graphics", l.graphics]].filter(x => x[1]).flatMap(([name, m]) => {
+        const row = el("div"), bar = el("i", m.used / m.total > 0.94 ? "full" : ""); bar.style.setProperty("--used", Math.min(100, m.used / m.total * 100) + "%");
+        row.append(el("span", "", name), el("span", "", (m.used / 2 ** 30).toFixed(1) + " of " + gib(m.total)));
+        return [row, bar];
+      }));
+    }
+  }
+  setTimeout(showLoad, 5000);
+}
+showLoad();
+
+/* Shortcuts */
+document.addEventListener("keydown", e => {
+  if (document.querySelector("dialog[open]")) return;
+  if (e.key === "Escape" && running) { e.preventDefault(); $("stop").click(); }
+  else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") { e.preventDefault(); $("clear").click(); $("text").focus(); }
+  else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") { e.preventDefault(); $("panelbtn").click(); }
+});
+
 /* Closing other programs */
 get("/boost?quick").then(b => { $("boostbtn").hidden = !b; }).catch(() => {});
 $("boostbtn").onclick = async () => {
@@ -873,16 +934,18 @@ $("updatebtn").onclick = async () => {
     updateAsked = true;
     return loadUpdate();
   }
-  if (!await ask("Update tokencode now?", [el("p", "", "It closes, installs the new version and opens again in a new tab. Your chats and models stay.")], "Update")) return;
+  if (!await ask("Update tokencode now?", [el("p", "", "It closes, installs the new version and opens again by itself. Your chats and models stay.")], "Update")) return;
   const res = await post("/update");
   if (!res.ok) return on.error({ text: await res.text() });
-  events.close(); clearTimeout(updateTimer); $("where").textContent = "Updating. You can close this tab.";
+  events.close(); clearTimeout(updateTimer); $("where").textContent = "Updating. tokencode opens again by itself.";
 };
 loadUpdate();
 
 const events = new EventSource(q("/events"));
 events.onopen = () => on.reset();
-events.onmessage = m => { const e = JSON.parse(m.data); if (on[e.type]) on[e.type](e); if (follow) toEnd(); };
+let ending = false;
+const endSoon = () => { if (!ending) { ending = true; requestAnimationFrame(() => { ending = false; if (follow) toEnd(); }); } };
+events.onmessage = m => { const e = JSON.parse(m.data); if (on[e.type]) on[e.type](e); if (e.type !== "text") endSoon(); };
 events.onerror = () => { $("where").textContent = "Disconnected. Is tokencode still running?"; };
 
 /* Composer */

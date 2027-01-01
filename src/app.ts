@@ -4,12 +4,15 @@ import os from "node:os";
 
 export function pickFolder(): string {
   if (process.platform !== "win32") return process.cwd();
-  const script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose the project folder for tokencode'; if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $d.SelectedPath }";
+  const script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose the project folder for tokencode'; if ($d.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost = $true})) -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $d.SelectedPath }";
   const r = spawnSync("powershell.exe", ["-NoProfile", "-STA", "-Command", script], { encoding: "utf8" });
   const chosen = r.stdout?.trim();
   if (!chosen) throw new Error("no project folder was chosen");
   return chosen;
 }
+
+/** Started by tokencode-window.exe, which shows the page itself. */
+export const inWindow = process.env.TOKENCODE_WINDOW === "1";
 
 export function openBrowser(url: string): void {
   const [cmd, args] = process.platform === "win32" ? ["rundll32", ["url.dll,FileProtocolHandler", url]]

@@ -9,6 +9,7 @@ import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, l
 import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
 import { bundledServer, cudaServer, modelSettings } from "./models";
 import * as boost from "./boost";
+import { load as usage } from "./hardware";
 import { optimize, summary, upToDate } from "./tune";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
@@ -272,6 +273,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         const all = localModels(d.cfg);
         return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !upToDate(x, all.server)).map((x) => x.name), download: (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
       }
+      if (url.pathname === "/load") return Response.json(await usage());
       if (url.pathname === "/boost" && req.method === "GET") {
         if (!boost.available) return Response.json(null);
         if (url.searchParams.has("quick")) return Response.json({});

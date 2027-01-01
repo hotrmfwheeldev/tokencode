@@ -36,7 +36,7 @@ import { currentEngine, detectContext, engines, listModels, selectModel } from "
 import { findLlamaServer, findModels, lastModel, pickModel } from "./models";
 import { savedVerify } from "./speed";
 import { projects } from "./chats";
-import { noModelsHelp, openBrowser, pickFolder } from "./app";
+import { inWindow, noModelsHelp, openBrowser, pickFolder } from "./app";
 import { handleCommand } from "./commands";
 import type { Config } from "./types";
 import { fmtMs, fmtTokens } from "./util";
@@ -91,7 +91,7 @@ usage:
 flags:
   -p, --print <task>   run one task non-interactively and exit
   --gui [--port N]     browser interface with image preview (this machine only)
-  --app                pick a folder, open the browser, load an installed model
+  --app                pick a folder, open the page in the browser, load an installed model
   --verify "<cmd>"     run this after the model edits files, e.g. "npm test"
   --allow-risky        run destructive commands without asking
   --root <dir>         workspace root (default: current directory)
@@ -241,7 +241,7 @@ async function main(): Promise<number> {
       setInterval(() => void updater.check(), 6 * 3_600_000);
     }
     const url = startGui(gui, { updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, root: rootArg, port: Number(args.port ?? 0), autoload, notice, screen, hub: new Hub(() => findLlamaServer(cfg.llamaServer)) });
-    if (args.app === true) openBrowser(url);
+    if (args.app === true && !inWindow) openBrowser(url);
     process.stdout.write(`tokencode is running at ${url}\nPress Ctrl+C to stop.\n`);
     const stop = () => {
       agent.cancel();
@@ -251,6 +251,7 @@ async function main(): Promise<number> {
     };
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
+    if (inWindow) process.stdin.on("end", stop).on("error", stop).resume(); // the window closed
     await new Promise<never>(() => {});
   }
 
@@ -370,5 +371,5 @@ try {
   process.stderr.write(`tokencode: ${err?.message ?? err}\n`);
 }
 // A double-clicked window closes instantly: keep errors readable.
-if (code !== 0 && process.argv.includes("--app")) prompt("Press Enter to close.");
+if (code !== 0 && process.argv.includes("--app") && !inWindow) prompt("Press Enter to close.");
 process.exit(code);

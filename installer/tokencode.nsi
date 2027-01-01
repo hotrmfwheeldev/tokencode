@@ -10,7 +10,7 @@ AutoCloseWindow true
 !define MUI_ICON "..\assets\tokencode.ico"
 !define MUI_UNICON "..\assets\tokencode.ico"
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\tokencode.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\tokencode-window.exe"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
@@ -30,6 +30,7 @@ Section
   wait:
     StrCpy $2 0
     !insertmacro Running "$INSTDIR\tokencode.exe"
+    !insertmacro Running "$INSTDIR\tokencode-window.exe"
     !insertmacro Running "$INSTDIR\llama\llama-server.exe"
     !insertmacro Running "$LOCALAPPDATA\Programs\forge\forge.exe"
     !insertmacro Running "$LOCALAPPDATA\Programs\forge\llama\llama-server.exe"
@@ -51,6 +52,7 @@ Section
 
   ; Remove the old version, so that no file of it is left. Chats, settings and models are elsewhere.
   Delete "$INSTDIR\tokencode.exe"
+  Delete "$INSTDIR\tokencode-window.exe"
   RMDir /r "$INSTDIR\llama"
   ; tokencode was called forge before December 2026. The key shows that the folder is ours.
   ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\forge" "UninstallString"
@@ -66,19 +68,20 @@ Section
 
   SetOutPath "$INSTDIR"
   File "..\dist\tokencode.exe"
+  File "..\dist\tokencode-window.exe"
   File "..\assets\tokencode.ico"
   SetOutPath "$INSTDIR\llama"
   File /r "..\dist\llama\*.*"
   SetOutPath "$INSTDIR"
-  CreateShortcut "$DESKTOP\tokencode.lnk" "$INSTDIR\tokencode.exe" "--app" "$INSTDIR\tokencode.ico"
-  CreateShortcut "$SMPROGRAMS\tokencode.lnk" "$INSTDIR\tokencode.exe" "--app" "$INSTDIR\tokencode.ico"
+  CreateShortcut "$DESKTOP\tokencode.lnk" "$INSTDIR\tokencode-window.exe"
+  CreateShortcut "$SMPROGRAMS\tokencode.lnk" "$INSTDIR\tokencode-window.exe"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\tokencode" "DisplayName" "tokencode"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\tokencode" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\tokencode" "DisplayIcon" "$INSTDIR\tokencode.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\tokencode" "UninstallString" '"$INSTDIR\uninstall.exe"'
   IfSilent +2
-  Exec '"$INSTDIR\tokencode.exe" --app'
+  Exec '"$INSTDIR\tokencode-window.exe"'
 SectionEnd
 
 Section "Uninstall"
@@ -86,8 +89,11 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\tokencode.lnk"
   RMDir /r "$INSTDIR\llama"
   Delete "$INSTDIR\tokencode.exe"
+  Delete "$INSTDIR\tokencode-window.exe"
   Delete "$INSTDIR\tokencode.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
+  Delete "$LOCALAPPDATA\tokencode-window.dat"
+  RMDir /r "$APPDATA\tokencode-window.exe" ; what the window kept: caches
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\tokencode"
 SectionEnd

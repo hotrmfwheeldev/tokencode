@@ -159,6 +159,11 @@ Token counts use a chars/3.5 estimator locally; when the server returns
 - Benchmark (`bench.ts`): one throwaway agent per task. `grade()` runs the checks in a separate process with
   `BUN_BE_BUN=1`, which makes the compiled program act as Bun. Each task needs a reference solution in
   `test/bench.test.ts`. Changing a task makes old results incomparable.
+- App window (`installer/window.cpp`, built by `installer/window.sh`): starts `tokencode.exe --app` with
+  `TOKENCODE_WINDOW=1`, reads the page's address from its output, and shows it in WebView2. Closing the window closes
+  tokencode's input, which makes it stop. The page finds the window by `tokencodeState` and `tokencodeOpen`.
+- Drawing replies (`gui.html`): `settledEnd()` finds the finished blocks, which are drawn once. It must never cut inside
+  a list, table or code block, or the result differs from drawing the whole text.
 - Updates (`update.ts`): trust rests on the GitHub repository; the installer is not signed. One automatic attempt per
   version, so a failing installer cannot loop. `tokencode.nsi` waits until the old program has closed.
 - `search_code`: ripgrep (`-m`, `-g`, `-i`, `-F`, `--max-columns`) with a

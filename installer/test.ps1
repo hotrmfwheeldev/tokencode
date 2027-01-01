@@ -48,6 +48,23 @@ for ($i = 0; $i -lt 30 -and -not ((Get-Content $log -Raw) -match 'http\S+'); $i+
 Check ((Get-Content $log -Raw) -match 'http\S+') 'it starts'
 Check ((Invoke-WebRequest $Matches[0] -UseBasicParsing).Content -match 'tokencode control') 'the page opens'
 Stop-Process $gui
+
+# Its own window
+$win = Start-Process "$app\tokencode-window.exe" -PassThru
+for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $win.Refresh(); if ($win.HasExited -or $win.MainWindowTitle -eq 'tokencode control') { break } }
+Start-Sleep 3
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $s.Width, $s.Height
+[Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$PWD\window.png")
+Check (-not $win.HasExited -and $win.MainWindowTitle -eq 'tokencode control') 'the window shows the page'
+function Tree($id) { $id; Get-CimInstance Win32_Process -Filter "ParentProcessId=$id" | ForEach-Object { Tree $_.ProcessId } }
+$tree = @(Tree $win.Id); $own = @(Get-Process -Id $tree | Where-Object Name -ne 'tokencode')
+Write-Host ("ok: the window uses {0:n0} MB of memory of its own" -f (($own | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB))
+Start-Process "$app\tokencode-window.exe" -Wait
+Check (@(Get-Process tokencode-window).Count -eq 1) 'a second start shows the same window'
+[void]$win.CloseMainWindow(); [void]$win.WaitForExit(25000); Start-Sleep 1
+Check ($win.HasExited -and -not (Get-Process tokencode -ErrorAction SilentlyContinue)) 'closing the window stops everything'
+
 'console.log("graded")' | Set-Content "$project\x.mjs"
 $env:BUN_BE_BUN = '1'; $said = & "$app\tokencode.exe" "$project\x.mjs"; Remove-Item Env:BUN_BE_BUN
 Check ($said -eq 'graded') 'the benchmark can run code'

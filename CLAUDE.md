@@ -77,6 +77,8 @@ See README.md for features.
   earlier text. Raise `TRIED` when something new should be timed for everybody.
 - Thinking (`src/thinking.ts`): the levels come from `chat_template_caps` in `/props`. Qwen4's template refuses an effort together with
   `enable_thinking: false`. Other engines do not say what they can, so there is no menu with them.
+- Persistent mode (`src/persistent.ts`, `src/versions.ts`): `persist()` knows nothing of the page and is tested with made-up rounds. The goal
+  and what was done stand in every round's message, as shortening drops old rounds. `AREAS` take turns, or a small model polishes one corner.
 - `src/recall.ts` saves and loads the engine's state of a chat (`--slot-save-path`). Checked with the real Qwen4, its helper and another
   context size: 724 tokens, 0.2 s each way, the next answer right. llama.cpp does not check that it is the same model file, so the
   name holds a hash of it. Qwen4 saves 63 MB at each checkpoint, up to 32 by default (2 GB), hence `--ctx-checkpoints 6`.

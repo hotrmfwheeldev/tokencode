@@ -115,7 +115,10 @@ export class Agent {
 
   /** Wire the context manager (kept separate to ease testing). */
   /** The user's own check, run after edits so it costs no extra model request. */
-  private async verify(ctx: ToolContext, ctxMgr: ContextManager): Promise<void> {
+  /** Files changed outside a turn. */
+  changed(): void { this.deps.repo.markDirty(); }
+  /** Runs the user's check. */
+  async check(ctx: Pick<ToolContext, "jobs" | "root" | "cfg" | "signal">): Promise<{ ok: boolean; output: string }> {
     const command = ctx.cfg.verify;
     this.ui.toolStart("verify", command);
     this.ui.now?.(doing("verify", command));
@@ -132,8 +135,12 @@ export class Agent {
       output = String(err?.message ?? err);
     }
     this.ui.toolEnd("verify", command, Date.now() - started, ok, ok ? "passed" : "failed");
+    return { ok, output };
+  }
+  private async verify(ctx: ToolContext, ctxMgr: ContextManager): Promise<void> {
+    const { ok, output } = await this.check(ctx);
     ctx.markRepoDirty();
-    if (!ctx.signal.aborted) ctxMgr.addNote(`ran \`${command}\` after your edits: ${ok ? "PASSED. Do not run it again." : "FAILED. Fix the cause."}\n${output}`);
+    if (!ctx.signal.aborted) ctxMgr.addNote(`ran \`${ctx.cfg.verify}\` after your edits: ${ok ? "PASSED. Do not run it again." : "FAILED. Fix the cause."}\n${output}`);
   }
 
   /** Reads the conversation ahead while the user is still typing. Only for a server on this computer, where it is free. */
@@ -147,7 +154,7 @@ export class Agent {
     } catch { return false; /* only a head start */ } finally { if (!signal.aborted) this.ui.now?.(""); }
   }
 
-  async runTurn(userText: string, ctxMgr: ContextManager, ctxOverrides?: Partial<ToolContext>, images?: string[]): Promise<TurnResult> {
+  async runTurn(userText: string, ctxMgr: ContextManager, ctxOverrides?: Partial<ToolContext>, images?: string[], own = false): Promise<TurnResult> {
     const { cfg, client, registry, scheduler, jobs, locks, metrics, repo, log } = this.deps;
     const wallStart = Date.now();
     const controller = new AbortController();
@@ -197,15 +204,15 @@ export class Agent {
       shorten(); // the chat may come from a model with a larger context
       if (scan) ctxMgr.describe(buildEnvMessage(cfg, scan));
       ctxMgr.addUser(userText, cfg.vision ? images : undefined);
-      const attached = attachment(toolCtx.root, userText);
+      const attached = own ? null : attachment(toolCtx.root, userText); // `own`: tokencode wrote the text, not the user
       if (attached) ctxMgr.addNote(attached);
-      const slips = typos(userText, repo.current?.mapText);
+      const slips = own ? [] : typos(userText, repo.current?.mapText);
       if (slips.length) {
         ctxMgr.addNote(typoNote(slips));
         this.ui.note(`Read ${slips.map((t) => `"${t.typed}" as ${t.meant}`).join(", ")}.`);
       }
 
-      const talk = !images?.length && !attached && justTalk(userText);
+      const talk = !own && !images?.length && !attached && justTalk(userText);
       if (talk) ctxMgr.addNote(TALK);
 
       const system = systemMessage(cfg, cfg.fallbackToolParse);
@@ -369,6 +376,7 @@ export class Agent {
       if (steps >= cfg.maxSteps && controller.signal.aborted === false) {
         const lastKind = ctxMgr.all()[ctxMgr.all().length - 1]?.kind;
         if (lastKind === "tool") {
+          truncated = true;
           ctxMgr.addNote(`reached max steps (${cfg.maxSteps}) for this turn; continue in the next message if needed`);
           this.ui.warn(`turn stopped at max steps (${cfg.maxSteps})`);
         }

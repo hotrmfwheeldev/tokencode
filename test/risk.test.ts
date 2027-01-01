@@ -3,6 +3,7 @@ import { riskOf } from "../src/tools/risk";
 
 const root = "/home/u/game";
 const SAFE = [
+  `sed -n '/<script>/,/<\\/script>/p' game.html | sed '1d;$d' > /tmp/g.js && node --check /tmp/g.js && echo OK; which node`, `awk '$3 > /x/' data.txt`, // Qwen4 wrote the first one
   'git commit -m "clean up the push button"', "git commit -am 'Add push notifications'", "git stash push -m wip", "git pull --rebase", "git clean -n",
   "git push --dry-run", 'grep -rn "rm -rf" src', "grep -rn shutdown src", "npm test -- shutdown.test.ts", "rg truncate", 'echo "run git push later"',
   "cat > game.html <<'EOF'\n<script>\nfunction hit(e){ if(e.hp<0) kill(e); format(score); }\nEOF", "rm -rf node_modules && npm install",
@@ -11,6 +12,7 @@ const SAFE = [
   "node -e \"console.log(1)\" > /dev/null", "python -m http.server 8000", "npm run format", "ls /usr/bin", "type game.html > NUL",
 ];
 const RISKY = [
+  `sed '1d' a.txt > "/etc/hosts"`, `sed -n '/<a>/p' b.html > ../b.txt`, `node -e "$(cat x > /etc/x)"`,
   "rm -rf src", "rm -rf .", "rm -rf node_modules ../x", "rm -rf node_modules/../src", "rm -rf node_modules src", "rm -fr *", "cd .. && rm -rf game",
   "git push", "git push origin main --force", "git -C /x push", "git reset --hard", "git clean -fdx", "git checkout -- .", "git rebase -i HEAD~3",
   "git branch -D x", "git stash drop", "sudo apt install x", "ls\nsudo rm x", 'bash -c "rm -rf src"', 'echo "rm -rf src" | sh',

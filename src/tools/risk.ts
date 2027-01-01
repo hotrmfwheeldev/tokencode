@@ -37,6 +37,9 @@ const PRINTS = /^\s*(?:echo|printf|grep|rg|findstr|Select-String|ls|dir|cat|type
 const RUNS = /(?<![\w.-])(?:[\w.:-]*[\\/])*(?:(?:ba|z|da|fi)?sh|xargs|eval|source|cmd|pwsh|powershell)(?:\.exe)?(?![\w.-])|\|\s*(?:node|bun|python3?|perl|ruby|php)\b/i;
 const QUOTED = /"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g, CALLS = /\$\(|`|<\(/;
 
+/** In quotes, > writes nothing: sed -n '/<script>/,/<\/script>/p' */
+const arrows = (q: string) => (q[0] === "'" || !CALLS.test(q) ? q.replaceAll(">", " ") : q);
+
 /** The command without the parts that cannot do harm. */
 function bare(command: string, root?: string): string {
   let c = command.replace(/(?:\d?>&\d|(?:\d|&)?>{1,2}\s*(?:\/dev\/null|nul)\b)/gi, " ");
@@ -52,7 +55,7 @@ function bare(command: string, root?: string): string {
   c = c.replace(/^([^\n]*\b(?:cat|tee)\b[^\n]*?)<<-?\s*(['"]?)(\w+)\2([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/gm, (all, before, quote, _end, after, text) => (!quote && CALLS.test(text) ? all : before + after));
   const parts = c.match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^;&|\n"'\\])+|[;&|\n]+/g) ?? [];
   if (parts.join("") !== c) return c; // quotes that do not close
-  return parts.map((p) => (PRINTS.test(p) && !CALLS.test(p.replace(/'[^']*'/g, "")) && !/>|--pre\b|--output\b/.test(p.replace(QUOTED, "")) ? " ok " : p)).join("");
+  return parts.map((p) => (PRINTS.test(p) && !CALLS.test(p.replace(/'[^']*'/g, "")) && !/>|--pre\b|--output\b/.test(p.replace(QUOTED, "")) ? " ok " : p.replace(QUOTED, arrows))).join("");
 }
 
 /** Why the user should be asked first, or null. `root` is the project's folder: full paths into it are fine. */

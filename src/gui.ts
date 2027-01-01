@@ -28,6 +28,10 @@ import { riskOf } from "./tools/risk";
 import type { Config } from "./types";
 import { IMAGE_TYPES, listProject } from "./tools/extra";
 import { safeResolve } from "./util";
+import { persist } from "./persistent";
+import { RepoScanner } from "./repo";
+import { Versions } from "./versions";
+import { createLogger } from "./log";
 import page from "./gui.html" with { type: "text" };
 
 export class WebUI implements AgentUI {
@@ -62,6 +66,10 @@ export class WebUI implements AgentUI {
     if (this.history.length > 3000) this.history.shift();
     for (const client of this.clients) client(line);
     if (type === "done") this.now("");
+  }
+  /** For the pages that are open now. Not part of the chat. */
+  tell(type: string, data: object): void {
+    for (const client of this.clients) client(JSON.stringify({ type, ...data }));
   }
   subscribe(client: (data: string) => void): () => void {
     for (const line of this.history) client(line);
@@ -129,6 +137,8 @@ interface Deps { agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Confi
 export function startGui(ui: WebUI, d: Deps): string {
   const token = crypto.randomUUID().replaceAll("-", "");
   let running = false;
+  /** set while persistent mode runs */
+  let lasting: { stop: AbortController; wishes: string[] } | null = null;
   let chatId = newId();
   let title = "";
   try { d.root = addProject(d.root); } catch { /* unusual folder: chats still work */ }
@@ -331,7 +341,7 @@ export function startGui(ui: WebUI, d: Deps): string {
           start(c) {
             const enc = new TextEncoder();
             off = ui.subscribe((line) => c.enqueue(enc.encode(`data: ${line}\n\n`)));
-            c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "hello", model: d.cfg.model, root: d.root, vision: d.cfg.vision, running })}\n\n`));
+            c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "hello", model: d.cfg.model, root: d.root, vision: d.cfg.vision, running, persistent: !!lasting })}\n\n`));
           },
           cancel() { off(); },
         }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
@@ -414,6 +424,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (!body) return new Response("bad request", { status: 400 });
       if (url.pathname === "/approve") ui.answer(Number(body.id), body.ok === true);
       else if (url.pathname === "/cancel") {
+        lasting?.stop.abort();
         loading?.abort();
         d.agent.cancel();
       }
@@ -557,8 +568,14 @@ export function startGui(ui: WebUI, d: Deps): string {
       } else if (url.pathname === "/send") {
         const text = String(body.text ?? "").trim();
         const images = (Array.isArray(body.images) ? body.images : []).filter((s: unknown) => typeof s === "string" && /^data:image\/(png|jpeg|gif|webp);base64,/.test(s)).slice(0, 4);
-        if (running) return new Response("busy", { status: 409 });
         if (!text) return new Response("empty", { status: 400 });
+        if (lasting && !lasting.stop.signal.aborted) {
+          lasting.wishes.push(text);
+          ui.send("user", { text, images: [] });
+          ui.note("This comes first in the next round.");
+          return Response.json({ ok: true });
+        }
+        if (running) return new Response("busy", { status: 409 });
         running = true;
         stopReading();
         title ||= text.replace(/\s+/g, " ").slice(0, 60);
@@ -566,6 +583,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         const m = drawing();
         if (m) { void draw(m, text, images); return Response.json({ ok: true }); }
         if (images.length && !d.cfg.vision) ui.note("The model server has no vision support, so the image is shown here but not sent. Start llama-server with --mmproj.");
+        if (body.persistent === true) { void last24(text, images); return Response.json({ ok: true }); }
         const chat = chatId;
         let shortened = false;
         hasRead(chat, 0);
@@ -573,6 +591,9 @@ export function startGui(ui: WebUI, d: Deps): string {
           .then((r) => { shortened = r.shortened; })
           .catch((e) => ui.error(String(e?.message ?? e)))
           .finally(() => { hasRead(chat, d.ctx.tokens()); running = false; ui.send("done"); save(); if (shortened) void readAhead(); });
+      } else if (url.pathname === "/version") {
+        if (running) return new Response("Press Stop first. Files cannot go back while the model works on them.", { status: 409 });
+        try { await goBack(String(body.id)); save(); } catch (e: any) { return new Response(e.message, { status: 404 }); }
       } else return new Response("not found", { status: 404 });
       return Response.json({ ok: true });
     },
@@ -580,6 +601,53 @@ export function startGui(ui: WebUI, d: Deps): string {
   if (d.notice) ui.note(d.notice);
   if (d.autoload) void load(d.autoload.engine, d.autoload.model);
   return `http://127.0.0.1:${server.port}/?t=${token}`;
+
+  /** Every text file of the project, as it is now. */
+  async function names() { return (await new RepoScanner(d.root, createLogger(null, "versions")).scan()).files.map((f) => f.path); }
+  async function goBack(id: string) {
+    const r = new Versions(d.root).restore(id, await names()), n = (k: number) => `${k} ${k === 1 ? "file" : "files"}`;
+    d.agent.changed();
+    d.ctx.addNote(`The project went back to an earlier version ("${r.version.text}"). Read files again before you change them.`);
+    ui.note(r.written.length + r.removed.length ? `Back at "${r.version.text}": ${n(r.written.length)} restored, ${r.removed.length} removed.${r.failed.length ? ` Not possible for ${r.failed.join(", ")}.` : ""}` : "The files are like that already.");
+    if (r.before) ui.send("saved", { id: r.before.id, text: "The state before going back is saved too" });
+  }
+  /** Persistent mode: rounds until Stop. */
+  async function last24(goal: string, images: string[]) {
+    const me = (lasting = { stop: new AbortController(), wishes: [] as string[] }), signal = me.stop.signal, started = Date.now();
+    const versions = new Versions(d.root), engine = active()?.engine ?? "", model = active()?.profile ?? "";
+    ui.tell("persistent", { on: true });
+    ui.note(`Persistent mode: tokencode keeps improving this project until you press Stop. Each round is saved, and you can go back to any of them. What you write meanwhile comes first in the next round.${d.cfg.verify ? "" : ' With a command under "Check after edits", each round is tested as well.'}`);
+    // Nobody may be there to answer, so a question does not hold up the night.
+    const approve = (command: string, reason: string) => ui.approve(command, reason, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
+    let rounds = 0;
+    try {
+      rounds = await persist({
+        goal, signal,
+        turn: async (text, first) => {
+          hasRead(chatId, 0);
+          const r = await d.agent.runTurn(text, d.ctx, { approve }, first ? images : undefined, !first);
+          hasRead(chatId, d.ctx.tokens());
+          save();
+          return r;
+        },
+        check: async () => (d.cfg.verify ? d.agent.check({ jobs: d.jobs, root: d.root, cfg: d.cfg, signal }) : null),
+        save: async (text, ok) => versions.save(await names(), text, ok),
+        back: (v) => goBack(v.id),
+        wishes: () => me.wishes.splice(0),
+        revive: async () => { if (engine && !active()) { ui.note("The engine ended. Starting it again."); await load(engine, model); } },
+        onRound: (r) => ui.send("round", { text: `Round ${r.n}: ${r.area}` }),
+        onSaved: (r, v) => { ui.send("saved", { id: v.id, text: `Round ${r.n} saved${v.ok ? "" : ", but the check failed"}: ${r.text}` }); save(); },
+        note: (t) => ui.note(t),
+      });
+    } catch (e: any) { ui.error(String(e?.message ?? e)); }
+    lasting = null;
+    running = false;
+    const min = Math.round((Date.now() - started) / 60_000);
+    ui.tell("persistent", { on: false });
+    ui.note(`Persistent mode ended after ${rounds} ${rounds === 1 ? "round" : "rounds"} and ${min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`}.`);
+    ui.send("done");
+    save();
+  }
 
   /** One message to a picture or video model. */
   async function draw(m: studio.Maker, text: string, images: string[]) {
@@ -626,10 +694,10 @@ export function startGui(ui: WebUI, d: Deps): string {
       ui.error(e.message);
       return loading?.signal.aborted ? null : false;
     } finally {
-      running = false;
+      running = !!lasting;
       loading = null;
-      ui.send("done");
-      if (good) void readAhead();
+      ui.send(lasting ? "busy" : "done");
+      if (good && !lasting) void readAhead();
     }
   }
 }

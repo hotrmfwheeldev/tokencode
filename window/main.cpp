@@ -21,7 +21,7 @@ struct Tool { string name, target, note; int state = 0; /* 0 runs, 1 done, 2 fai
 struct Picture { Ref<IWICBitmapSource> src; Ref<ID2D1Bitmap> bmp; };
 struct Clip { string data; vector<std::pair<size_t, size_t>> frames; double wait = 62.5; ULONGLONG began = 0; int shown = -1; };
 struct Item {
-  enum K { User, Reply, Think, Tools, Diff, Note, Error, Ask, Image } k = Note;
+  enum K { User, Reply, Think, Tools, Diff, Note, Error, Ask, Image, Round, Saved } k = Note;
   string src, path; Text t; vector<Block> blocks; size_t settled = 0, keep = 0; vector<Tool> tools; vector<Picture> pics; vector<char> marks;
   bool open = false, live = false, fresh = true; int id = 0, plus = 0, minus = 0; float w = 0, h = 0; std::shared_ptr<Clip> clip;
 };
@@ -37,7 +37,7 @@ static vector<Hit> hits; static vector<Pick> picks; static vector<std::pair<Box,
 static string hot, kbd; static float mx = -1, my = -1; static bool tipOn = false; static DWORD hotSince = 0;
 static Scroll logS, sideS, fileS, viewS, jobS, modalS, menuS; static bool follow = true; static Scroll *drag = nullptr; static float dragOff = 0; static Box dragBox;
 static struct { Text *t = nullptr; UINT32 a = 0, b = 0; bool on = false; } sel;
-static bool running = false, ready = false, panelOn = false; static string root, project, whereNote, speed;
+static bool running = false, persistent = false, lasting = false, ready = false, panelOn = false; static string root, project, whereNote, speed;
 static J chats, engines, files, jobs, load, undo, screenState, check, update, bench, hubInfo, hubProg, tune; static bool canTune = false, canBoost = false, canHub = false, updateAsked = false, updating = false;
 static string nowText, nowVerb; static double nowPart = -1; static ULONGLONG nowSince = 0;
 static double used = 0; static float rate[32]; static int arrived = 0; static unsigned ticks = 0, updateAt = 0;
@@ -143,7 +143,7 @@ static void event(const J &e) {
   } else if (t == "reset") { items.clear(); hits.clear(); stream = tools = -1; follow = true; logS = {}; }
   else if (t == "chat" || t == "hello") {
     if (t == "chat") { openDirs.clear(); used = 0; speed.clear(); noPreview(); tab = 0; running = false; }
-    else running = (bool)e["running"];
+    else { running = (bool)e["running"]; lasting = (bool)e["persistent"]; if (lasting) persistent = true; }
     where(e["root"].s, e["vision"] ? ", image input on" : ""); soon();
   } else if (t == "user") { stream = tools = -1; follow = true; running = true; Item &i = add(Item::User, e["text"].s); i.t = Text(W(i.src)); for (auto &u : e["images"].a) { const size_t c = u.s.find(','); Picture p; p.src = C.decode(un64(u.s.substr(c + 1))); if (p.src) i.pics.push_back(p); } }
   else if (t == "batch") { stream = -1; add(Item::Tools); tools = (int)items.size() - 1; }
@@ -182,10 +182,14 @@ static void event(const J &e) {
   else if (t == "answered") { for (auto &x : items) if (x->k == Item::Ask && x->id == (int)e["id"].n) { x->k = Item::Note; x->src = (e["ok"] ? "Allowed: " : "Denied: ") + x->src; x->t = Text(W(x->src), Small); x->fresh = true; } }
   else if (t == "screen") fetch("/screen", screenState);
   else if (t == "busy") running = true;
+  else if (t == "persistent") { lasting = (bool)e["on"]; if (lasting) persistent = true; }
+  else if (t == "round") { stream = tools = -1; Item &i = add(Item::Round, e["text"].s); i.t = Text(W(i.src), SmallBold); }
+  else if (t == "saved") { Item &i = add(Item::Saved, e["text"].s); i.path = e["id"].s; i.t = Text(W(i.src), Small); }
   else if (t == "done") { if (cur) cur->live = false; if (running && GetForegroundWindow() != win) FlashWindow(win, TRUE); running = false; stream = tools = -1; soon(); }
   else if (t == "now") setNow(e["text"].s, e["part"].has() ? e["part"].n : -1);
   else if (t == "gone") { setNow(""); if (!updating) whereNote = ". Disconnected. Is tokencode still running?"; }
   if (t == "user" || t == "busy") undo = J();
+  static bool awake = false; if (awake != running) { awake = running; SetThreadExecutionState(ES_CONTINUOUS | (awake ? ES_SYSTEM_REQUIRED : 0)); } // the computer does not go to sleep in the middle of a task
   if (t == "user" || t == "busy" || t == "done" || t == "hello" || t == "chat") setNow("");
 }
 
@@ -193,7 +197,7 @@ static void event(const J &e) {
 
 static const char *I_PLUS = "M10 4v12M4 10h12", *I_X = "M5 5l10 10M15 5L5 15", *I_TRASH = "M4 6h12M8 6V4h4v2M6 6l.6 10h6.8L14 6", *I_CHEV = "M8 5l5 5-5 5", *I_OPEN = "M5 8l5 5 5-5", *I_OK = "M4 10.5l4 4 8-9", *I_UP = "M10 16V4M5 9l5-5 5 5", *I_DOWN = "M10 4v12M5 11l5 5 5-5",
   *I_STOP = "M5 5h10v10h-10z", *I_CLIP = "M5 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM4 14l4-4 3 3 2-2 3 3", *I_UNDO = "M7 4L3 8l4 4M3 8h9a4.5 4.5 0 0 1 0 9H8", *I_FOLDER = "M3 5.5A1.5 1.5 0 0 1 4.5 4H8l2 2h5.5A1.5 1.5 0 0 1 17 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z",
-  *I_DOC = "M5 3h6l4 4v10H5zM11 3v4h4", *I_PANEL = "M5 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 4v12", *I_GAUGE = "M3.5 15a7.5 7.5 0 1 1 13 0M10 11.5l3.5-4", *I_BOLT = "M11 2.5L4.5 11.5H10l-1 6 6.5-9H10z", *I_SHIELD = "M10 3L4 5v5c0 4 3 6 6 7 3-1 6-3 6-7V5zM7.5 10l2 2 3.5-4",
+  *I_DOC = "M5 3h6l4 4v10H5zM11 3v4h4", *I_PANEL = "M5 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 4v12", *I_ENDLESS = "M10 10C8.5 8 7.3 7 5.7 7a3 3 0 0 0 0 6c1.6 0 2.8-1 4.3-3c1.5-2 2.7-3 4.3-3a3 3 0 0 1 0 6c-1.6 0-2.8-1-4.3-3z", *I_GAUGE = "M3.5 15a7.5 7.5 0 1 1 13 0M10 11.5l3.5-4", *I_BOLT = "M11 2.5L4.5 11.5H10l-1 6 6.5-9H10z", *I_SHIELD = "M10 3L4 5v5c0 4 3 6 6 7 3-1 6-3 6-7V5zM7.5 10l2 2 3.5-4",
   *I_CUBE = "M10 3l6 3.5v7L10 17l-6-3.5v-7zM4 6.5l6 3.5 6-3.5M10 10v7", *I_SCREEN = "M4 3.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V5A1.5 1.5 0 0 1 4 3.5zM7 17h6M10 13.5V17", *I_COPY = "M7 7h9v10H7zM13 7V3H4v10h3", *I_FIND = "M14.5 9a5.5 5.5 0 1 1-11 0a5.5 5.5 0 0 1 11 0M13 13l4 4", *I_FIX = "M12.5 3.5a4 4 0 0 0-4 5.2L3 14.2 5.8 17l5.5-5.5a4 4 0 0 0 5.2-5L14 9l-3-3z";
 
 static void icon(const char *d, float x, float y, UINT color, float s = 18) { C.shape(d, x, y, s, 20, color); }
@@ -272,6 +276,8 @@ static float block(Block &b, const string &id, float x, float y, float w) {
     default: return words(b.t, x, y, w, c.ink);
   }
 }
+static Row para(const wstring &s);
+static void openAsk(string title, vector<Row> rows, string act, Fn run);
 static float item(Item &i, int at, float x, float y, float w) {
   const Theme &c = C.c; const string id = std::to_string(at) + "-"; Item *me = &i; const auto flip = [me] { me->open = !me->open; me->fresh = true; follow = false; };
   switch (i.k) {
@@ -324,6 +330,11 @@ static float item(Item &i, int at, float x, float y, float w) {
       return all;
     }
     case Item::Error: { C.fit(i.t, w - 48); C.fill({x, y, w, i.t.h + 22}, c.badbg, 10); C.fill({x + 14, y + 18, 9, 9}, c.bad, 2.5f); words(i.t, x + 36, y + 11, w - 48, c.ink); return i.t.h + 22; }
+    case Item::Round: { C.fit(i.t, w - 60); const float tw = std::min(w - 60, C.width(W(i.src), SmallBold)); words(i.t, x, y + 10, w - 60, c.dim); C.fill({x + tw + 14, y + 20, std::max(1.f, w - tw - 14), 1}, c.line); return i.t.h + 12; }
+    case Item::Saved: {
+      const float bw = buttonW(L"Go back to this", false) + 8; C.fit(i.t, w - bw - 16); const float h = std::max(34.f, i.t.h); words(i.t, x, y + (h - i.t.h) / 2, w - bw - 16, c.dim); const string v = i.path;
+      button(id + "back", {x + w - bw, y + (h - 32) / 2, bw, 32}, L"Go back to this", nullptr, LINE, [v] { openAsk("Go back to this version?", {para(L"The project's files become what they were then. How they are now is saved first, so you can return. Pictures and files over 1 MB stay as they are.")}, "Go back", [v] { N.send("/version", body({{"id", q(v)}}), orFault()); }); }, L"", running); return h;
+    }
     case Item::Ask: {
       C.fit(i.t, w - 60); const float h = i.t.h + 152; C.fill({x, y, w, h}, c.raise, 12); C.edge({x, y, w, h}, c.amber, 12, 1.5f);
       C.label(L"Allow this command?", {x + 18, y + 12, w - 36, 28}, c.ink, Bold); C.label(W("It was flagged: " + i.path), {x + 18, y + 38, w - 36, 22}, c.dim, Small);
@@ -581,10 +592,10 @@ static bool pasteImage() {
   CloseClipboard(); return did;
 }
 static void sendMsg() {
-  const string t = trim(U(textOf(msg))); if (t.empty() || running) return; string l; for (auto &a : attached) l += (l.empty() ? "" : ",") + q(a.first);
-  N.send("/send", "{\"text\":" + q(t) + ",\"images\":[" + l + "]}", [](int code, const string &s) { if (code == 200) { setText(msg, L""); attached.clear(); redraw(); } else fault(code == 409 ? "Wait for the current task to finish." : s); });
+  const string t = trim(U(textOf(msg))); if (t.empty() || (running && !lasting)) return; string l; for (auto &a : attached) l += (l.empty() ? "" : ",") + q(a.first);
+  N.send("/send", "{\"text\":" + q(t) + ",\"images\":[" + l + "],\"persistent\":" + (persistent ? "true" : "false") + "}", [](int code, const string &s) { if (code == 200) { setText(msg, L""); attached.clear(); redraw(); } else fault(code == 409 ? "Wait for the current task to finish." : s); });
 }
-static void stopTask() { N.send("/cancel"); }
+static void stopTask() { persistent = false; N.send("/cancel"); }
 static float dock(Box b, bool draw) { // from the bottom up; returns its height
   const Theme &c = C.c; const float w = std::min(820.f, b.w - 32), x = b.x + (b.w - w) / 2; const int n = std::max(2, std::min(9, (int)SendMessageW(msg, EM_GETLINECOUNT, 0, 0)));
   const float text = n * 24.f, pics = attached.empty() ? 0 : 76, h = text + pics + 72, strip = nowText.empty() ? 0 : 32, top = (undo.has() && !running ? 42 : 0) + strip; if (!draw) return h + top + 16;
@@ -605,6 +616,7 @@ static float dock(Box b, bool draw) { // from the bottom up; returns its height
   const wstring v = W(check["command"].s); const float cw = std::min(220.f, buttonW(v.empty() ? L"Check after edits" : v, true)); button("check", {l, by, cw, 34}, v.empty() ? L"Check after edits" : v, I_SHIELD, PLAIN, [] { modal = CHECK; fieldText["check"] = W(check["command"].s); kbd.clear(); redraw(); }, L"Run a command after edits", false, !v.empty()); l += cw + 4;
   if (screenState["available"]) { const bool on = (bool)screenState["on"]; button("screen", {l, by, 100, 34}, L"Screen", I_SCREEN, PLAIN, [on] { const auto flip = [on] { N.send("/screen", body({{"on", on ? "false" : "true"}}), orFault()); }; if (on) return flip();
       vector<Row> t{para(L"tokencode can see everything on your screen, and click and type in other programs, until you turn it off. Screenshots stay on this computer.")}; if (!screenState["vision"]) t.push_back(para(L"The model that is loaded cannot read images, so it works from the names of buttons and fields only.")); openAsk("Let tokencode control the screen?", t, "Turn on", flip); }, L"Let tokencode see and control your screen", false, on); l += 104; }
+  { const bool wide = w > 760; const float pw = wide ? buttonW(L"Persistent", true) : 34; button("persistent", {l, by, pw, 34}, wide ? L"Persistent" : L"", I_ENDLESS, PLAIN, [] { if (!lasting) persistent = !persistent; focusMsg(); }, L"Keeps improving the project, round after round, until you press Stop", false, persistent); l += pw + 4; }
   if (running) button("stop", {r, by, 36, 36}, L"", I_STOP, GO, stopTask, L"Stop (Esc)"); else button("send", {r, by, 36, 36}, L"", I_UP, GO, sendMsg, L"Send (Enter)");
   const string m = engines["model"].s; bool found = false; for (auto &e : engines["list"].a) if (e["name"].s == engines["engine"].s) for (auto &k2 : e["models"].a) found |= k2.s == m;
   const string level = engines["think"]["level"].s; const wstring tt = level.empty() ? L"" : w > 760 ? L"Thinking: " + W(level) : capital(level); const float tw = level.empty() ? 0 : C.width(tt, Small) + 34;
@@ -676,7 +688,7 @@ static LRESULT CALLBACK onEdit(HWND h, UINT m, WPARAM a, LPARAM b, UINT_PTR, DWO
   if (m == WM_MOUSEWHEEL) return SendMessageW(win, m, a, b);
   if (m == WM_SETFOCUS || m == WM_KILLFOCUS) { if (m == WM_SETFOCUS) kbd.clear(); redraw(); }
   const LRESULT r = DefSubclassProc(h, m, a, b);
-  if (m == WM_PAINT && !GetWindowTextLengthW(h)) { HDC dc = GetDC(h); HGDIOBJ f = SelectObject(dc, editFont); SetBkMode(dc, TRANSPARENT); const UINT d = C.c.dim; SetTextColor(dc, RGB(d >> 16, d >> 8 & 255, d & 255)); RECT t; GetClientRect(h, &t); DrawTextW(dc, h == msg ? (engines["makes"].s == "video" ? L"Describe a short clip" : engines["makes"].has() ? L"Describe a picture" : L"Describe a change, or ask about the code") : hint.c_str(), -1, &t, DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE); SelectObject(dc, f); ReleaseDC(h, dc); }
+  if (m == WM_PAINT && !GetWindowTextLengthW(h)) { HDC dc = GetDC(h); HGDIOBJ f = SelectObject(dc, editFont); SetBkMode(dc, TRANSPARENT); const UINT d = C.c.dim; SetTextColor(dc, RGB(d >> 16, d >> 8 & 255, d & 255)); RECT t; GetClientRect(h, &t); DrawTextW(dc, h == msg ? (lasting ? L"Write something for the next round" : engines["makes"].s == "video" ? L"Describe a short clip" : engines["makes"].has() ? L"Describe a picture" : L"Describe a change, or ask about the code") : hint.c_str(), -1, &t, DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE); SelectObject(dc, f); ReleaseDC(h, dc); }
   return r;
 }
 static void setLook() {

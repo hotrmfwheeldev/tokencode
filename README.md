@@ -148,6 +148,20 @@ tries again with a penalty on repeating, then once more without thinking. What w
 conversation. The temperature is the one the model file recommends, unless you set `temperature` yourself. This does not stop
 a model from being wrong: a larger variant helps most with that, and so does a check after edits.
 
+## Persistent mode
+
+Press **Persistent** under the message box, describe what you want and send it. tokencode builds a first version and then goes on by itself,
+round after round, until you press Stop: a missing feature, bugs, look and feel, the first minute of a new user, speed and order, tests,
+and then from the start again.
+
+- **Every round is saved.** "Go back to this" beside a round puts the project's files back to that state. The state before is saved too, so
+  you can return. The first state and the latest 40 are kept in `~/.tokencode/versions`, apart from git. Pictures and files over 1 MB are not part of it.
+- **What you write meanwhile** comes first in the next round.
+- **Check after edits**, if set, runs after each round. If it fails, the next rounds repair it. After three failures in a row the project
+  goes back to the last version that passed. Without a check, only the model itself judges whether a round was good.
+- **Nobody has to be there.** A risky command waits 90 seconds for your answer and is then refused. If the engine ends, it is started again.
+  The app keeps Windows from going to sleep while a task runs. The computer and its fans do work all the time, so use a laptop on its charger.
+
 ## Undo
 
 **Undo edits** (or `/undo` in the terminal) puts files back to how they were before the last task that

@@ -51,7 +51,7 @@ export async function install(signal: AbortSignal, status?: (text: string) => vo
 // ---- NVIDIA cards
 
 /** ggml-cuda.dll for the engine above. What it needs from NVIDIA is the same as for the usual CUDA build. */
-const CUDA: HubFile = { path: "llama-dory-c7a200958-win-cuda-12.4-x64.zip", bytes: 0, sha256: "" }; // not built yet: 0 bytes keeps it out of use
+const CUDA: HubFile = { path: "llama-dory-c7a200958-win-cuda-12.4-x64.zip", bytes: 162_912_578, sha256: "6ea736545b83a84aa4360866680241ba37d2d1fefdb2abbe394e780fc0868b2a" };
 export const cudaBuilt = CUDA.bytes > 0;
 const runtime = () => PARTS.find((p) => p.path.startsWith("cudart"))!;
 const isRuntime = (f: string) => /^(cudart|cublas|cublasLt)64_.+\.dll$/i.test(f);

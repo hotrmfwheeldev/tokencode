@@ -68,7 +68,7 @@ export const toFetch = async (m: Maker) => missing(m) + (engine() ? 0 : ((await 
 
 // ---- fetching
 
-export async function unpack(cuda: boolean, kit: string, p: Progress, signal: AbortSignal, needsCard = true): Promise<void> {
+export async function unpack(cuda: boolean, kit: string, p: Progress, signal: AbortSignal, start = true): Promise<void> {
   const parts = cuda ? CUDA : VULKAN;
   const dir = engineDir(cuda);
   for (const f of parts) await fetchFile(SITE + f.path, f, path.join(kit, f.path), p, signal);
@@ -80,8 +80,10 @@ export async function unpack(cuda: boolean, kit: string, p: Progress, signal: Ab
       const r = await run(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-xf", path.join(kit, f.path), "-C", dir], 300_000);
       if (r.code !== 0) throw new Error(`The engine for pictures could not be unpacked. ${r.out.trim().slice(-300)}`);
     }
-    const r = await run(path.join(dir, "sd-server.exe"), ["--list-devices"], 120_000);
-    if (r.code !== 0 || (cuda && needsCard && !/^CUDA\d+\t/m.test(r.out))) throw new Error(`The engine for pictures does not start. ${r.out.trim().slice(-300)}`);
+    if (start) { // without NVIDIA's driver the CUDA build ends at once and says nothing
+      const r = await run(path.join(dir, "sd-server.exe"), ["--list-devices"], 120_000);
+      if (r.code !== 0 || (cuda && !/^CUDA\d+\t/m.test(r.out))) throw new Error(`The engine for pictures does not start. ${r.out.trim().slice(-300) || "Microsoft's Visual C++ runtime may be missing: https://aka.ms/vs/17/release/vc_redist.x64.exe"}`);
+    }
     if (signal.aborted) throw new Error("cancelled");
     fs.writeFileSync(path.join(dir, ".tokencode-ready"), VERSION);
   } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e; }

@@ -59,6 +59,8 @@ See README.md for features.
 - Plain writing: Dory 4B opened `basket.ts` to write a story about a dragon. `src/talk.ts` recognises writing and small talk, and
   such a message gets a note and `tool_choice: "none"`. The tools are still sent, or the server would read everything again.
   When in doubt it is project work. General questions are covered by the system prompt alone. Both checked with Dory 4B.
+- The CUDA part of the Dory engine was never run: it has every function and library it asks for except the driver. `race()` times
+  it against Vulkan on the user's card at the first load, as nobody knows which is quicker there.
 - A user measured 50 tokens/s with Dory 4B on an RTX 4060 with 0.9.4 (10 before).
 - Typos: `src/typos.ts` tells the model what a misspelled tool name means. `WORDS` holds the English words that are one slip
   from a name; after adding a name, compare it with a word list again. Dory 4B still took "fabrioc" for an unknown tool with

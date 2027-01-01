@@ -218,6 +218,8 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
 - Dory 2.0 runs in its own llama.cpp, as no llama.cpp release supports it yet. tokencode downloads that build once, with the
   first Dory model, and uses it for Dory 2.0 only. It is built by this repository from the
   [source NVIDIA's model card names](https://github.com/shan18/llama.cpp/tree/c7a2009584dce855eb7dece379010e89f1ceb521).
+- On an NVIDIA card Dory gets a second engine made for these cards (163 MB). tokencode times both once, which takes about a
+  minute, and keeps the quicker.
 - The model menu has an uncensored Dory 2.0 4B in 4 bits (2.7 GB, made by a community member, not by NVIDIA) as a one-click
   download.
 - On an NVIDIA card from the GTX 900 to the RTX 40 series, tokencode downloads the llama.cpp made for NVIDIA cards (785 MB)

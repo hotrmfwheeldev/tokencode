@@ -8,7 +8,7 @@ import { launchArgs, modelSettings, saveSettings } from "../src/models";
 import { parseNvidia } from "../src/hardware";
 import { missing, suits } from "../src/cuda";
 import { cudaDir, cudaReady, cudaServer, findLlamaServer } from "../src/models";
-import { chooseContext, fit, layouts, locked, optimize, rounds, safe, settled, summary, upToDate, usual, type Speed } from "../src/tune";
+import { chooseContext, fit, layouts, locked, optimize, race, rounds, safe, settled, summary, upToDate, usual, type Speed } from "../src/tune";
 
 const GiB = 1024 ** 3;
 const moe: Layout = { arch: "x", context: 262144, resident: 11 * GiB, experts: 9.5 * GiB, active: 1 / 16, lazy: 0, bits: 2.5, perToken: 60_000, window: 0, passes: 1 };
@@ -140,6 +140,15 @@ test("ways to share an NVIDIA card are timed whole, and refitted when less of it
   for (const a of [...seen, r.args]) for (const flag of ["-ncmoe", "--moe-cache-mib", "-ngl"]) expect(a.filter((x) => x === flag).length).toBeLessThan(2);
   expect(seen.length).toBeGreaterThan(6);
   expect(r).toMatchObject({ server: cuda, args: all[0]!.args });
+});
+test("two engines are raced once, and the quicker is used from then on", async () => {
+  const quick = path.join(home, "quick-server"), old = path.join(home, "old-server"), m = { ...model, file: "/nowhere/race.gguf" };
+  fs.writeFileSync(quick, ""); fs.writeFileSync(old, "");
+  const run = (gain: number) => race(old, quick, m, { signal: new AbortController().signal, trial: async (_a, _s, server) => { if (!gain && server === quick) throw new Error("does not start"); return server === quick ? { read: 300 * gain, fresh: 20 * gain, edit: 20 * gain } : base; } });
+  expect((await run(2)).server).toBe(quick);
+  expect(settled(m, quick)?.server).toBe(quick);
+  for (const gain of [0.9, 0]) { await run(gain); expect(settled(m, quick)?.server).toBe(old); }
+  expect(upToDate(m, quick)).toBe(false); // the full search is still offered
 });
 test("nothing better keeps the settings it started with", async () => {
   const m = { ...model, file: "/nowhere/whole.gguf" };

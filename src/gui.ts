@@ -10,7 +10,7 @@ import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } fro
 import { bundledServer, cudaServer, doryCudaServer, doryServer, findLlamaServer, isDory, modelSettings } from "./models";
 import * as boost from "./boost";
 import { load as usage } from "./hardware";
-import { optimize, summary, upToDate } from "./tune";
+import { optimize, race, settled, summary, upToDate } from "./tune";
 import * as dory from "./dory";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
@@ -208,10 +208,17 @@ export function startGui(ui: WebUI, d: Deps): string {
       const own = isDory(m.model.file), usual = localModels(d.cfg)!.server;
       if (own && dory.missing(usual)) await dory.install(signal, (t) => ui.now(t));
       const size = own ? await dory.cudaSize(dory.serverFor(usual, m.model.file)) : (await cudaMissing(usual)) ? CUDA_SIZE : 0;
-      if (!size) return;
-      ui.note(`Downloading the engine made for NVIDIA cards (${Math.round(size / 1e6)} MB), once. It is much quicker.`);
-      await (own ? dory.installCuda : installCuda)(signal, (t) => ui.now(t));
-      rescan(d.cfg);
+      if (size) {
+        ui.note(`Downloading the engine made for NVIDIA cards (${Math.round(size / 1e6)} MB), once. ${own ? "It is then timed against the one you have, and the quicker is kept." : "It is much quicker."}`);
+        await (own ? dory.installCuda : installCuda)(signal, (t) => ui.now(t));
+        rescan(d.cfg);
+      }
+      const plain = doryServer(), quick = doryCudaServer();
+      if (own && plain && quick && dory.serverFor(usual, m.model.file) === quick && !settled(m.model, quick)) {
+        ui.now("Timing both engines for Dory");
+        const t = await race(plain, quick, m.model, { signal, limit: contextLimit() }).catch((e) => { if (signal.aborted) throw e; return null; }), one = (n: number) => n.toFixed(1);
+        if (t) ui.note(t.server === quick ? `The NVIDIA engine is used for Dory: ${one(t.after.fresh)} tokens/s for new text, ${one(t.before.fresh)} with the other.` : `Dory keeps the engine it had, which is the quicker here: ${one(t.before.fresh)} tokens/s for new text.`);
+      } else if (!size) return;
       ui.now(`Loading ${name}`);
     } catch (e: any) {
       if (signal.aborted) throw e;

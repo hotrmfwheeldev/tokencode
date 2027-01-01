@@ -245,17 +245,31 @@ async function time(signal: AbortSignal): Promise<Speed> {
 
 export interface TuneOptions { signal: AbortSignal; progress?: (text: string) => void; limit?: number; budgetMs?: number; /** compare with this build too */ cuda?: string; /** for tests */ free?: Free; trial?: (args: string[], signal: AbortSignal, server: string) => Promise<Speed> }
 
+const trials = (m: LocalModel, ready: Ready, stop: AbortSignal) => async (args: string[], signal: AbortSignal, server: string) => {
+  const command = launchArgs(server, m, ready.context, [...ready.kv, ...args]).full;
+  try {
+    await startServer({ engine: "local", profile: m.name, base: `http://127.0.0.1:${LOCAL_PORT}/v1`, command, signal: stop });
+    return await time(signal);
+  } finally { await stopServer(); }
+};
+
+/** Times one model on two engines with the same settings and remembers the quicker. Under a minute for a small model. */
+export async function race(first: string, second: string, m: LocalModel, o: TuneOptions): Promise<Tuned> {
+  await stopServer();
+  const ready = await fit(first, m, o.limit, o.free), trial = o.trial ?? trials(m, ready, o.signal), known = modelSettings()[m.file]?.speed?.args;
+  const args = known ? safe(known, ready) : ready.args, limited = () => AbortSignal.any([o.signal, AbortSignal.timeout(180_000)]);
+  const before = await trial(args, limited(), first), after = await trial(args, limited(), second).catch(() => null);
+  if (o.signal.aborted) throw new Error("Stopped. The settings were not changed.");
+  const won = !!after && seconds(after) < seconds(before);
+  const result: Tuned = { args, before, after: won ? after : before, at: Date.now(), server: won ? second : first, servers: [first, second] };
+  saveSettings(m.file, { speed: result });
+  return result;
+}
+
 /** Takes some minutes. Leaves no server running. Throws when stopped; nothing is saved then. */
 export async function optimize(server: string, m: LocalModel, o: TuneOptions): Promise<Tuned> {
   await stopServer();
-  const ready = await fit(server, m, o.limit, o.free);
-  const trial = o.trial ?? (async (args: string[], signal: AbortSignal, server: string) => {
-    const command = launchArgs(server, m, ready.context, [...ready.kv, ...args]).full;
-    try {
-      await startServer({ engine: "local", profile: m.name, base: `http://127.0.0.1:${LOCAL_PORT}/v1`, command, signal: o.signal });
-      return await time(signal);
-    } finally { await stopServer(); }
-  });
+  const ready = await fit(server, m, o.limit, o.free), trial = o.trial ?? trials(m, ready, o.signal);
   const until = Date.now() + (o.budgetMs ?? 20 * 60_000), plan = rounds(ready.layout, ready.whole, undefined, o.cuda, { locked: ready.layout && locked(ready.layout, ready.free, ready.context), image: !!m.mmproj, layouts: ready.layout?.experts && !ready.whole && ready.free.vram && (o.cuda || server === cudaServer()) ? layouts(ready.layout, ready.free, ready.context) : undefined }), total = plan.flat().length + 2;
   let step = 1;
   const say = (text: string) => o.progress?.(`Optimizing ${m.name}, test ${step} of ${total}: ${text}`);

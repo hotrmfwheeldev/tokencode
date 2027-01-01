@@ -148,6 +148,9 @@ test("two engines are raced once, and the quicker is used from then on", async (
   expect((await run(2)).server).toBe(quick);
   expect(settled(m, quick)?.server).toBe(quick);
   for (const gain of [0.9, 0]) { await run(gain); expect(settled(m, quick)?.server).toBe(old); }
+  const broken = (bad: string[]) => race(old, quick, m, { signal: new AbortController().signal, trial: async (_a, _s, server) => { if (bad.includes(server)) throw new Error("does not start"); return base; } });
+  expect((await broken([old])).server).toBe(quick);
+  await expect(broken([old, quick])).rejects.toThrow("Neither");
   expect(upToDate(m, quick)).toBe(false); // the full search is still offered
 });
 test("nothing better keeps the settings it started with", async () => {

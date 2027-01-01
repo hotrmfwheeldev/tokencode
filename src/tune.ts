@@ -258,10 +258,11 @@ export async function race(first: string, second: string, m: LocalModel, o: Tune
   await stopServer();
   const ready = await fit(first, m, o.limit, o.free), trial = o.trial ?? trials(m, ready, o.signal), known = modelSettings()[m.file]?.speed?.args;
   const args = known ? safe(known, ready) : ready.args, limited = () => AbortSignal.any([o.signal, AbortSignal.timeout(180_000)]);
-  const before = await trial(args, limited(), first), after = await trial(args, limited(), second).catch(() => null);
+  const go = (server: string) => trial(args, limited(), server).catch(() => null), a = await go(first), b = o.signal.aborted ? null : await go(second);
   if (o.signal.aborted) throw new Error("Stopped. The settings were not changed.");
-  const won = !!after && seconds(after) < seconds(before);
-  const result: Tuned = { args, before, after: won ? after : before, at: Date.now(), server: won ? second : first, servers: [first, second] };
+  const after = a && b ? (seconds(b) < seconds(a) ? b : a) : a ?? b;
+  if (!after) throw new Error("Neither engine could be timed.");
+  const result: Tuned = { args, before: a ?? after, after, at: Date.now(), server: after === b ? second : first, servers: [first, second] };
   saveSettings(m.file, { speed: result });
   return result;
 }

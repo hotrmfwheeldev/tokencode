@@ -1,0 +1,124 @@
+/**
+ * Swarm: several agents build one project at the same time, each its own files. Only for models that fit on the graphics card
+ * whole: there the card works on several texts at once nearly as quickly as on one. They share one context (`--kv-unified`), and
+ * llama.cpp reads the start that is the same for all of them only once.
+ */
+import type { Agent, AgentUI } from "./agent";
+import type { Config, ToolContext, TurnResult } from "./types";
+
+/** Least context for one agent: the instructions and tools, which are shared, and room for its own files. */
+const EACH = 12 * 1024, MOST = 8;
+/** Graphics memory that is left free beside a model, for what each agent needs of its own. */
+const SPARE = 1024 ** 3 / 2;
+/** How many agents can work at once. `state`: bytes each conversation takes whatever its length, in models that have such a state. Below 2 there is no swarm. */
+export const seatsFor = (context: number, whole: boolean, state = 0) => (whole ? Math.min(MOST, Math.floor(context / EACH), 1 + Math.floor(SPARE / Math.max(1, state))) : 0);
+
+export interface Part { title: string; files: string[]; task: string }
+export interface Plan { agreement: string; parts: Part[] }
+
+const schema = (most: number) => ({
+  type: "object", required: ["agreement", "parts"], additionalProperties: false,
+  properties: {
+    agreement: { type: "string", maxLength: 2000 }, // llama.cpp refuses more
+    parts: { type: "array", minItems: 1, maxItems: most, items: { type: "object", required: ["title", "files", "task"], additionalProperties: false, properties: { title: { type: "string", maxLength: 60 }, files: { type: "array", items: { type: "string", maxLength: 120 }, minItems: 1, maxItems: 12 }, task: { type: "string", maxLength: 1000 } } } },
+  },
+});
+export const planFormat = (most: number) => ({ response_format: { type: "json_schema", json_schema: { name: "plan", schema: schema(most) } } });
+export const planText = (goal: string, most: number) => `${goal}
+
+(Before the work begins, split it up for at most ${most} agents who work at the same time and cannot talk to each other. They do not see this conversation, only the request above and your answer, so write down everything they need to know from it. Use as many as there are independent parts. Every file belongs to one part only, so prefer several files over one large file. Answer with JSON:
+"agreement": what all parts must keep to so that they fit together: which files there are, how they load each other, the exact names and arguments of shared functions, the shape of shared data, the style. Be exact.
+"parts": for each agent a short "title", the "files" it writes, and its "task" in a few sentences.
+If the request is small or only touches one file, give a single part.)`;
+
+/** null: there is nothing to split. Every file ends up in one part only. */
+export function readPlan(text: string, most: number): Plan | null {
+  let raw: any;
+  try { raw = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch { return null; }
+  const taken = new Set<string>(), parts: Part[] = [];
+  for (const p of Array.isArray(raw?.parts) ? raw.parts.slice(0, most) : []) {
+    const files = (Array.isArray(p?.files) ? p.files : []).filter((f: unknown): f is string => typeof f === "string").map(tidy).filter((f: string) => f && !taken.has(key(f)) && !!taken.add(key(f)));
+    if (files.length && typeof p.task === "string") parts.push({ title: String(p.title ?? "").trim().slice(0, 60) || files[0]!, files, task: p.task.trim() });
+  }
+  return parts.length > 1 ? { agreement: String(raw.agreement ?? "").trim(), parts } : null;
+}
+const tidy = (f: string) => f.trim().replaceAll("\\", "/").replace(/^(\.?\/)+/, "");
+const key = (f: string) => tidy(f).toLowerCase(); // Windows does not tell Car.js from car.js
+
+/** The beginning is the same for all agents, so it is read once. */
+export function partText(goal: string, plan: Plan, i: number): string {
+  const p = plan.parts[i]!;
+  return `${plan.parts.length} agents build this together, at the same time, and cannot talk to each other. The request, in the user's words:
+"""${goal}"""
+
+What all of them keep to:
+${plan.agreement || "Nothing was agreed on."}
+
+The parts:
+${plan.parts.map((q, k) => `${k + 1}. ${q.title}: ${q.files.join(", ")}`).join("\n")}
+
+You do part ${i + 1}, "${p.title}", and nothing else: ${p.task}
+Write only ${p.files.join(", ")}. The other files are being written right now, so they may be missing or unfinished. Do not wait for them and do not create them: trust what was agreed on. Nobody answers questions. Test your part alone if that is possible. End with at most three sentences: what your files offer, and what is still open.`;
+}
+
+/** Who may write which file. One that nobody was given belongs to whoever writes it first. */
+export function owners(plan: Plan): (i: number) => (file: string) => string | null {
+  const of = new Map(plan.parts.flatMap((p, i) => p.files.map((f) => [key(f), i] as const)));
+  return (i) => (file) => {
+    const who = of.get(key(file)) ?? i;
+    if (who === i) { of.set(key(file), i); return null; }
+    return `not written: ${file} belongs to another agent (part ${who + 1}, "${plan.parts[who]!.title}"), who is writing it now. Keep to your own files: ${plan.parts[i]!.files.join(", ")}`;
+  };
+}
+
+export const finishText = (goal: string, plan: Plan, reports: string[]) => `${goal}
+
+(${plan.parts.length} agents have worked on this at the same time, and their files are in the project now. What they had agreed on:
+${plan.agreement}
+
+Their reports:
+${plan.parts.map((p, i) => `${i + 1}. ${p.title} (${p.files.join(", ")}): ${reports[i]}`).join("\n")}
+
+Now put it together. Read the files, check that they really fit each other, above all names, arguments and the order in which they load. Add what is missing, test the whole and fix what does not work. Then say in a few sentences what was built.)`;
+
+export type State = "working" | "done" | "failed";
+export interface Team {
+  cfg: Config;
+  goal: string;
+  plan: Plan;
+  signal: AbortSignal;
+  /** an agent with a fresh conversation, which talks to `ui` */
+  hire(cfg: Config, ui: AgentUI): { agent: Pick<Agent, "runTurn" | "cancel">; ctx: Parameters<Agent["runTurn"]>[1] };
+  approve(command: string, reason: string, signal: AbortSignal): Promise<boolean>;
+  onState(i: number, state: State, text: string): void;
+}
+
+/** All parts at once. Returns what each agent reported, and how much was written. */
+export async function work(t: Team): Promise<{ reports: string[]; failed: number; tokens: number; seconds: number }> {
+  const n = t.plan.parts.length, each = Math.floor(t.cfg.maxContextTokens / n), may = owners(t.plan), start = Date.now();
+  // Together they never need more than the context there is
+  const cfg: Config = { ...t.cfg, maxContextTokens: each, maxTokens: Math.min(t.cfg.maxTokens, Math.max(2048, Math.floor(each * 0.3))), verify: "" };
+  let tokens = 0, failed = 0;
+  const reports = await Promise.all(t.plan.parts.map(async (_, i) => {
+    let trouble = "";
+    const ui: AgentUI = {
+      streamDelta() {}, reasoningDelta() {}, queueNote() {}, flushNotes() {}, batchStart() {}, batchEnd() {}, toolStart() {}, toolEnd() {}, note() {}, warn() {},
+      streamEnd: (s) => { tokens += s.tokensOut; },
+      error: (text) => { trouble = text; },
+      now: (text) => { if (text) t.onState(i, "working", text); },
+    } as AgentUI;
+    const { agent, ctx } = t.hire(cfg, ui), stop = () => agent.cancel();
+    t.signal.addEventListener("abort", stop, { once: true });
+    t.onState(i, "working", "Starting");
+    let r: TurnResult | null = null;
+    try {
+      if (!t.signal.aborted) r = await agent.runTurn(partText(t.goal, t.plan, i), ctx, { approve: (c, why) => t.approve(c, why, t.signal), mayWrite: may(i) } as Partial<ToolContext>, undefined, true);
+    } catch (e: any) { trouble = e?.message ?? String(e); } finally { t.signal.removeEventListener("abort", stop); }
+    const bad = !r || !!r.error || r.cancelled;
+    if (bad) failed++;
+    const report = bad ? `did not finish (${r?.cancelled ? "stopped" : r?.error || trouble || "unknown reason"}). Its files may be missing or unfinished.` : `${r!.truncated ? "ran out of steps, so this may be unfinished. " : ""}${r!.finalText.trim().slice(-900) || "no report"}`;
+    t.onState(i, bad ? "failed" : "done", bad ? report : r!.finalText.trim());
+    return report;
+  }));
+  return { reports, failed, tokens, seconds: (Date.now() - start) / 1000 };
+}

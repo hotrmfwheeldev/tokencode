@@ -159,8 +159,22 @@ and then from the start again.
 - **What you write meanwhile** comes first in the next round.
 - **Check after edits**, if set, runs after each round. If it fails, the next rounds repair it. After three failures in a row the project
   goes back to the last version that passed. Without a check, only the model itself judges whether a round was good.
-- **Nobody has to be there.** A risky command waits 90 seconds for your answer and is then refused. If the engine ends, it is started again.
+- **Nobody has to be there.** A risky command waits 90 seconds for your answer and is then refused. After that, further ones wait only 15 seconds, until you answer again. If the engine ends, it is started again.
   The app keeps Windows from going to sleep while a task runs. The computer and its fans do work all the time, so use a laptop on its charger.
+
+## Swarm
+
+For models that fit on the graphics card whole, such as Dory 2.0 4B on 8 GB, there is a **Swarm** button. With it on, the model first
+splits your request into parts and writes down what they must agree on. Then one agent per part works, all at the same time and each only
+on its own files, and at the end the main one reads everything, fits it together and tests it. A list shows what each agent is doing.
+
+- Up to 8 agents, one for every 12k tokens of context. They share the context there is, so the swarm takes no more graphics memory.
+  A card writes several texts at once much quicker than one after the other, but each single agent is slower than one alone.
+- Small requests, pictures and questions are still handled by one agent. So is everything while screen control is on.
+- The project is saved before the swarm begins, and "Go back to this" returns to that state.
+- It works with persistent mode: each round then makes several improvements at once.
+- Turning it on or off starts the model again. Models that are partly in memory, such as Qwen4 35B on 8 GB, have no button: several
+  agents would fight over the experts on the card, and all would be slower.
 
 ## Undo
 
@@ -447,6 +461,11 @@ src/
   tools/          read_file · edit_file · search_code · run_shell · check_job
   context.ts      conversation store + pairing-safe compaction
   repo.ts         repository scanner → compact repo map
+  engines.ts      starts the engine with the settings tune.ts works out for this PC
+  thinking.ts     thinking levels
+  persistent.ts   persistent mode: rounds until Stop · versions.ts saves each one
+  swarm.ts        several agents at the same time, each its own files
+  gui.ts          local server for the window and the page
   prompt.ts       static system prompt (KV-cache stable) + env message
   undo.ts         the last task's edits, for undo
   jobs.ts         background process manager (capture, wait, kill, notify)
@@ -455,7 +474,7 @@ src/
   metrics.ts      measured performance counters
   ui.ts           readline TUI (streaming, spinner, notes) + plain mode
   util.ts         path sandboxing, formatting, token estimation
-test/             79 tests incl. a scriptable mock inference server
+test/             unit and server tests with a scriptable mock inference server
 scripts/          bench.ts (mock/memory/real) · selftest.ts (E2E)
 ```
 

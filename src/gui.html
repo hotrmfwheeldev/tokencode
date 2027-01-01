@@ -67,6 +67,9 @@ header{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 20px;min-hei
 #log>*{max-width:780px;margin:0 auto 16px;overflow-wrap:anywhere}
 .user{width:fit-content;margin-right:max(0px,calc((100% - 780px)/2))!important;max-width:min(620px,88%)!important;background:var(--tint);padding:9px 15px;border-radius:16px 16px 4px 16px;white-space:pre-wrap}
 .round{display:flex;align-items:center;gap:12px;color:var(--dim);font-size:13.5px;font-weight:600;padding-top:10px}.round::after{content:"";flex:1;height:1px;background:var(--line)}
+.team{border:1px solid var(--line);border-radius:12px;overflow:hidden}.team>div{display:grid;grid-template-columns:9px minmax(90px,200px) 1fr;gap:4px 12px;align-items:center;padding:8px 14px;font-size:14px}.team>div+div{border-top:1px solid var(--line)}
+.team i{width:9px;height:9px;border-radius:2.5px;background:var(--line)}.team .working i{background:var(--accent);animation:now 1s ease-in-out infinite alternate}.team .done i{background:var(--good)}.team .failed i{background:var(--bad)}
+.team b,.team span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.team span{color:var(--dim)}@media(prefers-reduced-motion:reduce){.team .working i{animation:none}}
 .saved{display:flex;align-items:center;gap:12px;font-size:14px;color:var(--dim)}.saved span{flex:1}.saved button{flex:none;padding:3px 10px;font-size:13.5px}
 .user .shot{margin:8px 0 2px}
 .made{margin:10px 0}
@@ -128,7 +131,7 @@ textarea{display:block;width:100%;border:0;background:none;resize:none;padding:9
 .bar .gap{flex:1}
 #think{border:0;background:none;padding:6px 4px;border-radius:8px;font-size:14px;color:var(--dim);cursor:pointer}#think:hover{background:var(--hover);color:var(--ink)}#think option{background:var(--raise);color:var(--ink)}
 #model{min-width:0;border:0;background:none;padding:6px;border-radius:8px;max-width:240px;font-size:14px;color:var(--dim);cursor:pointer;text-overflow:ellipsis}#model:hover{background:var(--hover);color:var(--ink)}#model option,#model optgroup{background:var(--raise);color:var(--ink)}
-#checkbtn,#screenbtn,#lastbtn{font-size:14px;color:var(--dim);padding:6px 10px;max-width:220px}#screenbtn[aria-pressed=true],#lastbtn[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600}#screenbtn:disabled{opacity:.6}#checkbtn span,#screenbtn span,#lastbtn span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#checkbtn.on{color:var(--good)}
+#checkbtn,#screenbtn,#lastbtn,#swarmbtn{font-size:14px;color:var(--dim);padding:6px 10px;max-width:220px}#screenbtn[aria-pressed=true],#lastbtn[aria-pressed=true],#swarmbtn[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600}#screenbtn:disabled{opacity:.6}#checkbtn span,#screenbtn span,#lastbtn span,#swarmbtn span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#checkbtn.on{color:var(--good)}
 #checkbox{padding:8px 10px;border-top:1px solid var(--line);margin-top:4px;font-size:13.5px;color:var(--dim)}#checkbox input{margin-top:5px;font:13px var(--mono);color:var(--ink)}
 #send,#stop{flex:none;width:38px;height:38px;padding:0;justify-content:center;border-radius:50%}
 #stop{background:var(--ink);color:var(--panel)}#stop svg{fill:currentColor;width:14px}
@@ -193,12 +196,13 @@ dialog .acts{margin-top:20px}
  body,body.nopanel{grid-template-columns:240px minmax(0,1fr)}
  aside{position:fixed;inset:0 0 0 auto;width:min(520px,92vw);z-index:4;box-shadow:var(--shadow)}
 }
+@media(max-width:1020px){#checkbtn span,#screenbtn span,#lastbtn span,#swarmbtn span{display:none}}
 @media(max-width:760px){
  body,body.nopanel{grid-template-columns:minmax(0,1fr)}
  nav{position:fixed;inset:0 auto 0 0;width:min(300px,86vw);z-index:4;transform:translateX(-101%);visibility:hidden;transition:transform .2s,visibility .2s}
  .menu nav{transform:none;visibility:visible;box-shadow:var(--shadow)}
  .only{display:inline-flex}header{padding-left:8px}#stats,#ctx span{display:none}
- #log{padding-inline:14px}#dock{padding:0 10px 10px}#model{max-width:130px}#think{max-width:84px}#checkbtn span,#screenbtn span,#lastbtn span{display:none}
+ #log{padding-inline:14px}#dock{padding:0 10px 10px}#model{max-width:130px}#think{max-width:84px}
  .score summary,.score.head>div{grid-template-columns:repeat(4,minmax(0,1fr)) 16px;gap:2px 8px}.score summary>:first-child{grid-column:1/-1}.score.head>div>:first-child{display:none}.score summary>*,.score.head>div>*{text-align:left}
  .row .x{opacity:1}.rig dl{grid-template-columns:1fr 1fr;gap:8px 14px}.rig p{flex-wrap:wrap}.variants button{grid-template-columns:repeat(3,auto) 1fr;gap:0 16px}.variants button span:first-child{grid-column:1/-1}.model .best{display:block;margin:0}
 }
@@ -223,6 +227,7 @@ dialog .acts{margin-top:20px}
 <symbol id="folder" viewBox="0 0 20 20"><path d="M3 5.5A1.5 1.5 0 0 1 4.500 4H8l2 2h5.500A1.500 1.500 0 0 1 17 7.500v7a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 14.500z"/></symbol>
 <symbol id="doc" viewBox="0 0 20 20"><path d="M5 3h6l4 4v10H5zM11 3v4h4"/></symbol>
 <symbol id="panel" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></symbol>
+<symbol id="swarm" viewBox="0 0 20 20"><path d="M10 3.500 12.500 5v3L10 9.500 7.500 8V5zM5.500 10.500 8 12v3l-2.500 1.500L3 15v-3zM14.500 10.500 17 12v3l-2.500 1.500L12 15v-3z"/></symbol>
 <symbol id="endless" viewBox="0 0 20 20"><path d="M10 10C8.500 8 7.300 7 5.700 7a3 3 0 0 0 0 6c1.600 0 2.800-1 4.300-3s2.700-3 4.300-3a3 3 0 0 1 0 6c-1.600 0-2.800-1-4.300-3z"/></symbol>
 <symbol id="gauge" viewBox="0 0 20 20"><path d="M3.500 15a7.500 7.500 0 1 1 13 0M10 11.500l3.500-4"/></symbol>
 <symbol id="bolt" viewBox="0 0 20 20"><path d="M11 2.500 4.500 11.500H10l-1 6 6.500-9H10z"/></symbol>
@@ -261,6 +266,7 @@ dialog .acts{margin-top:20px}
         <button type="button" id="checkbtn" aria-expanded="false" aria-controls="checkbox" title="Run a command after edits"><svg class="i"><use href="#shield"/></svg><span></span></button>
         <button type="button" id="screenbtn" aria-label="Screen control" aria-pressed="false" title="Let tokencode see and control your screen" hidden><svg class="i"><use href="#screen"/></svg><span>Screen</span></button>
         <button type="button" id="lastbtn" aria-label="Persistent mode" aria-pressed="false" title="Keeps improving the project, round after round, until you press Stop"><svg class="i"><use href="#endless"/></svg><span>Persistent</span></button>
+        <button type="button" id="swarmbtn" aria-label="Swarm" aria-pressed="false" hidden><svg class="i"><use href="#swarm"/></svg><span>Swarm</span></button>
         <span class="gap"></span>
         <button type="button" class="icon" id="tunebtn" aria-label="Optimize speed" title="Find the quickest settings for this model" hidden><svg class="i"><use href="#bolt"/></svg></button>
         <button type="button" class="icon" id="hubbtn" aria-label="Get models" title="Get models from Hugging Face" hidden><svg class="i"><use href="#cube"/></svg></button>
@@ -584,6 +590,8 @@ async function loadModels() {
   for (const e of data.list) for (const [m, f] of Object.entries(e.uses || {})) item("Stop using " + f + " for " + m, "off" + m);
   select.append(more);
   contextSize = data.context; $("ctx").disabled = !data.sized;
+  $("swarmbtn").hidden = !data.swarm;
+  if (data.swarm) { $("swarmbtn").setAttribute("aria-pressed", data.swarm.on); $("swarmbtn").title = "Up to " + data.swarm.can + " agents build at the same time, each its own files. Turning it on or off starts the model again."; }
   const think = $("think"); think.hidden = !data.think;
   if (data.think) {
     think.replaceChildren(...data.think.levels.map(l => { const o = el("option", "", "Thinking: " + l.name); o.value = l.name; o.title = l.about; return o; }));
@@ -695,6 +703,14 @@ const on = {
   },
   persistent: e => { lasting = e.on; if (e.on) $("lastbtn").setAttribute("aria-pressed", true); $("text").placeholder = e.on ? "Write something for the next round" : "Describe a change, or ask about the code"; busy(running); },
   round: e => { stream = tools = null; add(el("div", "round", e.text)); },
+  team: e => {
+    stream = tools = null;
+    const box = el("div", "team"); box.id = "team" + e.id;
+    for (const p of e.parts) { const row = el("div", "working"), t = el("span", "", p.files.join(", ")); row.append(el("i"), el("b", "", p.title), t); row.title = p.title + ": " + p.files.join(", "); box.append(row); }
+    add(box);
+  },
+  teamnow: e => { const row = $("team" + e.id)?.children[e.i]; if (!row) return; row.className = e.state; row.lastChild.textContent = e.text; if (e.state !== "working") row.title = e.text; },
+  teamend: e => e.states.forEach((s, i) => on.teamnow({ id: e.id, i, ...s })),
   saved: e => {
     const d = el("div", "saved"), b = el("button", "line", "Go back to this"); b.type = "button"; d.append(el("span", "", e.text), b); add(d);
     b.onclick = async () => {
@@ -1089,6 +1105,7 @@ $("form").onsubmit = async e => {
 };
 $("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); } };
 $("stop").onclick = () => { $("lastbtn").setAttribute("aria-pressed", false); post("/cancel"); };
+$("swarmbtn").onclick = async () => { const res = await post("/swarm", { on: $("swarmbtn").getAttribute("aria-pressed") !== "true" }); if (!res.ok) on.error({ text: await res.text() }); loadModels(); $("text").focus(); };
 $("lastbtn").onclick = () => { if (!lasting) $("lastbtn").setAttribute("aria-pressed", $("lastbtn").getAttribute("aria-pressed") !== "true"); $("text").focus(); };
 $("screenbtn").onclick = async () => {
   const b = $("screenbtn"), off = b.getAttribute("aria-pressed") === "true";

@@ -7,6 +7,7 @@ import { active, serving, startServer, stopServer } from "./launcher";
 import { fit, safe, settled } from "./tune";
 import * as dory from "./dory";
 import { thinksOf, type Level } from "./thinking";
+import { seatsFor } from "./swarm";
 import path from "node:path";
 import { findLlamaServer, findModels, isDory, launchArgs, LOCAL_PORT, modelSettings, rememberModel, saveSettings, type LocalModel } from "./models";
 
@@ -152,6 +153,7 @@ export async function useModel(cfg: Config, name: string, model?: string): Promi
   cfg.endpoint = `${engine.base}/chat/completions`;
   cfg.apiKey = engine.apiKey ?? (engine.base === baseOf(o.endpoint) ? o.apiKey : ""); // never send one engine's key to another
   cfg.model = chosen;
+  cfg.seats = { can: 0, on: 1 };
   await detectContext(cfg);
   return { model: chosen, context: cfg.maxContextTokens };
 }
@@ -197,25 +199,39 @@ export async function selectModel(
     await dory.install(opts.signal ?? new AbortController().signal, opts.status);
     local = localModel(cfg, profile!);
   }
-  let tuned = command, plain = profile ? engine.fallback?.[profile] : undefined;
+  let tuned = command, plain = profile ? engine.fallback?.[profile] : undefined, seats = cfg.seats;
+  const fewer: { n: number; command: string[] }[] = [];
   if (local && !(await serving(name, profile!))) {
     await stopServer(); // first, so that its memory counts as free
     const known = settled(local.model, local.server), server = known?.server ?? local.server;
     const f = await fit(server, local.model, contextLimit(cfg));
     if (f.note) opts.status?.(f.note);
-    tuned = launchArgs(server, local.model, f.context, [...f.kv, ...(known ? safe(known.args, f) : f.args)]).full;
+    const can = seatsFor(f.context, f.whole, f.layout?.window), on = can > 1 && modelSettings()[local.model.file]?.swarm ? can : 1;
+    seats = { can, on };
+    const model = local.model, args = (n: number) => launchArgs(server, model, f.context, [...f.kv, ...(known ? safe(known.args, f) : f.args)], n).full;
+    tuned = args(on);
+    for (let n = on >> 1; n >= 1 && on > 1; n >>= 1) fewer.push({ n, command: args(n) });
     plain = launchArgs(server, local.model, Math.min(65536, Math.max(8192, Math.floor(f.context / 2)))).minimal;
   }
   try {
-    if (!local || !(await serving(name, profile!))) await start(tuned);
+    if (!local || !(await serving(name, profile!))) await start(tuned).catch(async (err) => {
+      for (const { n, command } of fewer) {
+        if (opts.signal?.aborted) break;
+        opts.status?.(n > 1 ? `There is no room for ${seats.on} agents. Trying ${n}.` : "There is no room for a swarm with this model, so one agent works.");
+        try { await start(command); seats = { can: n > 1 ? n : 0, on: n }; if (n === 1) saveSettings(local!.model.file, { swarm: false }); return; } catch { /* one less */ }
+      }
+      throw err;
+    });
   } catch (err: any) {
     if (!plain || opts.signal?.aborted) throw err;
     opts.status?.("That llama.cpp rejected the tuned settings; retrying with basic ones…");
+    seats = { can: 0, on: 1 };
     await start(plain);
   }
   const served = (await listModels(engine)) ?? [];
   // A profile name is your label; the server has its own id for the same model.
   const result = await useModel(cfg, name, model && served.includes(model) ? model : served[0]);
+  if (local) cfg.seats = seats;
   rememberModel(name, profile ?? result.model);
   return result;
 }

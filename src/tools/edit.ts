@@ -100,6 +100,8 @@ export const editFileTool: ToolDef = {
     } catch (err: any) {
       return { ok: false, output: err?.message ?? String(err) };
     }
+    const no = ctx.mayWrite?.(relTo(ctx.root, abs));
+    if (no) return { ok: false, output: no };
 
     const hasOldNew = typeof args?.old_string === "string";
     const hasRange = args?.start_line != null || args?.end_line != null;

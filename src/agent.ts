@@ -115,6 +115,14 @@ export class Agent {
 
   /** Wire the context manager (kept separate to ease testing). */
   /** The user's own check, run after edits so it costs no extra model request. */
+  /** One answer to the chat and `text`, which both stay out of the chat. */
+  async ask(ctxMgr: ContextManager, text: string, sampling: Record<string, unknown>, signal: AbortSignal): Promise<string> {
+    const r = await this.deps.client.chat({
+      messages: [...ctxMgr.messages(), { role: "user", content: text }], tools: this.deps.registry.toOpenAI(), noTools: true, sampling, signal,
+      onRead: (done, total, rate) => this.ui.now?.(`Reading the conversation, ${amount(done, total, rate)}`, done / total),
+    });
+    return r.content;
+  }
   /** Files changed outside a turn. */
   changed(): void { this.deps.repo.markDirty(); }
   /** Runs the user's check. */

@@ -35,6 +35,7 @@ export const DEFAULT_CONFIG: Config = {
   approval: "risky",
   looseToolParse: false,
   vision: false,
+  seats: { can: 0, on: 1 },
   thinks: null,
   thinking: null,
   verify: "",

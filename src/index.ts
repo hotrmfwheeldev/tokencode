@@ -242,7 +242,12 @@ async function main(): Promise<number> {
       void updater.check();
       setInterval(() => void updater.check(), 6 * 3_600_000);
     }
-    const url = startGui(gui, { updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, root: rootArg, port: Number(args.port ?? 0), autoload, notice, screen, hub: new Hub(() => findLlamaServer(cfg.llamaServer)) });
+    const url = startGui(gui, { updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, hire: (own, workerUI) => {
+      const mind = new ContextManager(own, log);
+      mind.setSystem(systemMessage(own, own.fallbackToolParse));
+      if (agentDeps.repo.current) mind.setEnv(buildEnvMessage(own, agentDeps.repo.current));
+      return { agent: new Agent({ ...agentDeps, cfg: own, client: new InferenceClient(own, log, metrics), scheduler: new Scheduler(registry, locks, jobs, workerUI, metrics, log, own.toolConcurrency) }, workerUI), ctx: mind };
+    }, root: rootArg, port: Number(args.port ?? 0), autoload, notice, screen, hub: new Hub(() => findLlamaServer(cfg.llamaServer)) });
     if (args.app === true && !inWindow) openBrowser(url);
     process.stdout.write(`tokencode is running at ${url}\nPress Ctrl+C to stop.\n`);
     let stopping = false;

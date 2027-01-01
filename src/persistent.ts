@@ -16,6 +16,8 @@ export interface Round { n: number; area: string; text: string }
 export interface Work {
   goal: string;
   signal: AbortSignal;
+  /** agents that work at the same time */
+  team?(): number;
   /** one task of the agent */
   turn(text: string, first: boolean): Promise<TurnResult>;
   /** the user's check, if one is set */
@@ -43,7 +45,7 @@ export function gist(text: string): string {
 
 const RULES = "You work in persistent mode: round after round, without a break, until the user stops you. Nobody answers questions, so decide yourself. Do not write plans or reports into files.";
 
-export function roundText(o: { n: number; goal: string; done: string[]; area: string; wishes?: string[]; broken?: string; unfinished?: boolean; idle?: boolean }): string {
+export function roundText(o: { n: number; goal: string; done: string[]; area: string; wishes?: string[]; broken?: string; unfinished?: boolean; idle?: boolean; team?: number }): string {
   if (o.n === 1) return `${o.goal}\n\n(${RULES} This is round 1: make a complete version that works, and test it. Later rounds improve it.)`;
   const done = o.done.slice(-20), from = o.done.length - done.length;
   const job = o.wishes?.length ? `The user wrote meanwhile, and this comes first:\n${o.wishes.map((w) => `"""${w}"""`).join("\n")}`
@@ -55,7 +57,7 @@ export function roundText(o: { n: number; goal: string; done: string[]; area: st
     `The goal, in the user's words:\n"""${o.goal}"""`,
     done.length ? `Done so far:\n${done.map((d, i) => `${from + i + 1}. ${d}`).join("\n")}` : "",
     job,
-    `${o.idle ? "The last round changed nothing, so choose something else this time. " : ""}Read the files you need, choose ONE improvement that a user would notice, finish it completely and test it. Keep what works, and do not repeat what is done. End with one sentence that says what is better now.`,
+    `${o.idle ? "The last round changed nothing, so choose something else this time. " : ""}Read the files you need, choose ${(o.team ?? 1) > 1 ? `up to ${o.team} improvements that a user would notice, each in other files, so that agents can do them at the same time. Finish` : "ONE improvement that a user would notice, finish"} ${(o.team ?? 1) > 1 ? "them" : "it"} completely and test ${(o.team ?? 1) > 1 ? "them" : "it"}. Keep what works, and do not repeat what is done. End with one sentence that says what is better now.`,
   ].filter(Boolean).join("\n\n");
 }
 
@@ -70,7 +72,7 @@ export async function persist(w: Work): Promise<number> {
     const plain = n > 1 && !wishes.length && !broken && !unfinished;
     const r: Round = { n, area: n === 1 ? "the first version" : wishes.length ? "what you wrote" : broken ? "repairing" : unfinished ? "finishing the last round" : now.name, text: "" };
     w.onRound(r);
-    const t = await w.turn(roundText({ n, goal: w.goal, done, area: now.text, wishes, broken, unfinished, idle }), n === 1);
+    const t = await w.turn(roundText({ n, goal: w.goal, done, area: now.text, wishes, broken, unfinished, idle, team: w.team?.() }), n === 1);
     if (t.cancelled || w.signal.aborted) return n;
     kept = t.error ? wishes : []; // not done yet
     if (t.error) {

@@ -153,3 +153,26 @@ test("over the real server: rounds, a wish, a question, stop, and back", async (
     expect((await post("/version", { id: "gone" })).status).toBe(404);
   });
 });
+
+test("without an answer a question waits once, and the next ones only briefly", async () => {
+  await withEngine((body: any, st) => {
+    const last = body.messages.at(-1), asks = body.messages.filter((m: any) => m.role === "tool").length;
+    return last.role === "user" || asks < 4 ? [{ tool: { index: 0, id: `r${st.count}`, name: "run_shell", args: JSON.stringify({ command: `rm -r no-such-folder-${st.count}` }) } }, { finish: "tool_calls" }] : [{ content: "I left the folder alone." }, { finish: "stop" }];
+  }, undefined, async (h) => {
+    const ui = new WebUI(), log = createLogger(null, "x"), at: number[] = [], waits: number[] = [];
+    const agent = new Agent({ cfg: h.cfg, client: new InferenceClient(h.cfg, log, h.metrics), registry: h.registry, scheduler: new Scheduler(h.registry, h.locks, h.jobs, ui, h.metrics, log, 4), jobs: h.jobs, locks: h.locks, metrics: h.metrics, repo: h.repo, log }, ui);
+    const url = new URL(startGui(ui, { root: h.root, port: 0, cfg: h.cfg, ctx: h.ctxMgr, agent, jobs: h.jobs, patience: 600 } as any)), headers = { "x-token": url.searchParams.get("t")! };
+    const post = (p: string, body: object) => fetch(url.origin + p, { method: "POST", headers, body: JSON.stringify(body) });
+    ui.subscribe((l) => {
+      const e = JSON.parse(l);
+      if (e.type === "approval") { at.push(Date.now()); if (at.length === 3) void post("/approve", { id: e.id, ok: false }); } // the user is back
+      if (e.type === "answered") waits.push(Date.now() - at.at(-1)!);
+    });
+    await post("/send", { text: "Make a car game", persistent: true });
+    for (let i = 0; i < 400 && waits.length < 4; i++) await Bun.sleep(10);
+    await post("/cancel", {});
+    expect(waits[0]).toBeGreaterThan(550);
+    expect(waits[1]).toBeLessThan(400);
+    expect(waits[3]).toBeGreaterThan(550); // patient again
+  });
+});

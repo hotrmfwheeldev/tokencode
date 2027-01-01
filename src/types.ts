@@ -83,6 +83,8 @@ export interface Config {
   approval: "risky" | "all" | "off";
   looseToolParse: boolean;
   vision: boolean;
+  /** how many agents can work at once with the active model, and for how many it was started */
+  seats: { can: number; on: number };
   /** what the active model can do about thinking, and the level that was chosen */
   thinks: Thinks | null;
   thinking: Level | null;
@@ -148,6 +150,8 @@ export interface JobManagerLike {
 /** Runtime context handed to every tool invocation. */
 export interface ToolContext {
   approve?: (command: string, reason: string) => Promise<boolean>;
+  /** In a swarm: null, or why this agent may not write the file. */
+  mayWrite?: (file: string) => string | null;
   root: string;
   cfg: Config;
   jobs: JobManagerLike;

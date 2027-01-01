@@ -16,7 +16,7 @@ import * as helper from "./helper";
 import * as dory from "./dory";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active, stopServer } from "./launcher";
-import { forget, hasRead, keep as keepRead, recall } from "./recall";
+import { forget, hasRead as wasRead, keep as keepRead, recall } from "./recall";
 import * as studio from "./studio";
 import { addLauncher, copyRunning, launcherFor, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
@@ -25,10 +25,12 @@ import { pickFolder } from "./app";
 import { benchmark, keep, results, TASKS, type Progress } from "./bench";
 import type { Updater } from "./update";
 import { riskOf } from "./tools/risk";
-import type { Config } from "./types";
+import type { Config, TurnResult } from "./types";
+import { justTalk } from "./talk";
 import { IMAGE_TYPES, listProject } from "./tools/extra";
 import { safeResolve } from "./util";
 import { persist } from "./persistent";
+import { finishText, planFormat, planText, readPlan, work, type Team } from "./swarm";
 import { RepoScanner } from "./repo";
 import { Versions } from "./versions";
 import { createLogger } from "./log";
@@ -43,6 +45,8 @@ export class WebUI implements AgentUI {
   private told = 0;
   private verb = "";
   private later: ReturnType<typeof setTimeout> | null = null;
+  /** the newest of each thing that is told, for a page that opens in the middle */
+  private latest = new Map<string, string>();
   /** Not part of the chat, so it is not kept: a page that connects later gets only the latest. */
   now(text: string, part?: number): void {
     const line = JSON.stringify({ type: "now", text, ...(part === undefined ? {} : { part }) });
@@ -65,14 +69,16 @@ export class WebUI implements AgentUI {
     } else this.history.push(line);
     if (this.history.length > 3000) this.history.shift();
     for (const client of this.clients) client(line);
-    if (type === "done") this.now("");
+    if (type === "done") { this.now(""); this.latest.clear(); }
   }
   /** For the pages that are open now. Not part of the chat. */
-  tell(type: string, data: object): void {
-    for (const client of this.clients) client(JSON.stringify({ type, ...data }));
+  tell(type: string, data: object, as = ""): void {
+    const line = JSON.stringify({ type, ...data });
+    if (as) this.latest.set(as, line);
+    for (const client of this.clients) client(line);
   }
-  subscribe(client: (data: string) => void): () => void {
-    for (const line of this.history) client(line);
+  subscribe(client: (data: string) => void, hello?: string): () => void {
+    for (const line of [...this.history, ...this.latest.values(), ...(hello ? [hello] : [])]) client(line);
     if (this.current) client(this.current);
     this.clients.add(client);
     return () => this.clients.delete(client);
@@ -132,7 +138,7 @@ export class WebUI implements AgentUI {
   }
 }
 
-interface Deps { agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Config; root: string; port: number; openProject?: (root: string) => Promise<void>; autoload?: { engine: string; model: string } | null; notice?: string; screen?: ScreenControl; hub?: Hub; updater?: Updater; quit?: () => void }
+interface Deps { /** another agent, for a swarm */ hire?: Team["hire"]; /** how long persistent mode waits for an answer, in ms */ patience?: number; agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Config; root: string; port: number; openProject?: (root: string) => Promise<void>; autoload?: { engine: string; model: string } | null; notice?: string; screen?: ScreenControl; hub?: Hub; updater?: Updater; quit?: () => void }
 
 export function startGui(ui: WebUI, d: Deps): string {
   const token = crypto.randomUUID().replaceAll("-", "");
@@ -180,6 +186,8 @@ export function startGui(ui: WebUI, d: Deps): string {
   const drawing = () => { const run = active(); return run?.engine === studio.STUDIO ? studio.maker(run.profile) : undefined; };
   let last: string | null = null; // the picture made last in this chat
   /** Gives the model what it had read of this chat before, and lets it read the rest. */
+  /** With places for several agents, a chat has no fixed one whose state could be saved. */
+  const hasRead = (chat: string, tokens: number) => wasRead(chat, d.cfg.seats.on > 1 ? 0 : tokens);
   const readAhead = async () => {
     if (drawing()) return;
     ahead?.abort();
@@ -206,6 +214,7 @@ export function startGui(ui: WebUI, d: Deps): string {
   let benchNote = "";
   let noQuick = false;
   const tried = new Set<string>();
+  let teams = Date.now(); // numbers that no earlier swarm in this chat has
   /** Each model in turn, then back to the one that was in use. */
   const runBench = async (models: { engine: string; model: string }[]) => {
     const stop = (loading = new AbortController()), steps = TASKS.length + 1, run = active();
@@ -340,8 +349,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         return new Response(new ReadableStream({
           start(c) {
             const enc = new TextEncoder();
-            off = ui.subscribe((line) => c.enqueue(enc.encode(`data: ${line}\n\n`)));
-            c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "hello", model: d.cfg.model, root: d.root, vision: d.cfg.vision, running, persistent: !!lasting })}\n\n`));
+            off = ui.subscribe((line) => c.enqueue(enc.encode(`data: ${line}\n\n`)), JSON.stringify({ type: "hello", model: d.cfg.model, root: d.root, vision: d.cfg.vision, running, persistent: !!lasting }));
           },
           cancel() { off(); },
         }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
@@ -372,7 +380,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (url.pathname === "/engines") {
         const run = active();
         const own = studio.available() && d.hub ? studio.MAKERS : [], here = own.filter(studio.installed), list = await choices(d.cfg);
-        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
+        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), swarm: !drawing() && d.hire && d.cfg.seats.can > 1 ? { can: d.cfg.seats.can, on: d.cfg.seats.on > 1 } : null, think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
           list: here.length ? [...list, { name: studio.STUDIO, base: "", models: here.map((m) => m.name), running: null }] : list,
           get: [...(await Promise.all(own.filter((m) => !here.includes(m)).map(async (m) => ({ label: `${m.kind === "video" ? "Video" : "Pictures"}: ${m.name}`, repo: studio.STUDIO, name: m.name, bytes: await studio.toFetch(m), runs: true })))), ...(d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [])] });
       }
@@ -517,6 +525,15 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (!(levelsOf(d.cfg.thinks) as string[]).includes(body.level)) return new Response("This model does not have that level of thinking.", { status: 400 });
         chooseThinking(d.cfg, body.level);
       }
+      else if (url.pathname === "/swarm") {
+        if (running) return new Response("Wait for the current task to finish.", { status: 409 });
+        const m = sizing();
+        if (!m || d.cfg.seats.can < 2) return new Response("This model cannot run several agents at once here.", { status: 400 });
+        saveSettings(m.model.file, { swarm: body.on === true });
+        stopReading();
+        await stopServer(); // it is started with room for more agents, or for one
+        await load("local", m.model.name);
+      }
       else if (url.pathname === "/context") {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });
         const m = sizing(), text = String(body.size ?? "").trim(), size = contextSize(text);
@@ -587,7 +604,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         const chat = chatId;
         let shortened = false;
         hasRead(chat, 0);
-        void d.agent.runTurn(text, d.ctx, undefined, images)
+        void task(text, text, images)
           .then((r) => { shortened = r.shortened; })
           .catch((e) => ui.error(String(e?.message ?? e)))
           .finally(() => { hasRead(chat, d.ctx.tokens()); running = false; ui.send("done"); save(); if (shortened) void readAhead(); });
@@ -602,6 +619,46 @@ export function startGui(ui: WebUI, d: Deps): string {
   if (d.autoload) void load(d.autoload.engine, d.autoload.model);
   return `http://127.0.0.1:${server.port}/?t=${token}`;
 
+  /** One task in the chat. With a swarm, several agents build the parts first and the main one puts them together. */
+  async function task(text: string, said: string, images?: string[], approve?: (command: string, reason: string) => Promise<boolean>, own = false, stop?: AbortSignal) {
+    const last = (loading = new AbortController()), signal = stop ? AbortSignal.any([stop, last.signal]) : last.signal;
+    let put = text;
+    try {
+      if (d.hire && d.cfg.seats.on > 1 && !d.screen?.on && !images?.length && !(!own && justTalk(said))) put = (await team(text, said, approve, own, signal)) ?? text;
+    } finally { if (loading === last) loading = null; }
+    if (signal.aborted) { ui.note("Stopped."); return { cancelled: true, shortened: false, toolOps: 0, steps: 0, truncated: false, wallMs: 0, finalText: "", userText: text } as TurnResult; }
+    return d.agent.runTurn(put, d.ctx, approve ? { approve } : undefined, images, own || put !== text);
+  }
+  /** null: one agent is enough. */
+  async function team(text: string, said: string, approve: ((command: string, reason: string) => Promise<boolean>) | undefined, own: boolean, signal: AbortSignal) {
+    const most = d.cfg.seats.on;
+    ui.now("Splitting up the work");
+    const plan = await d.agent.ask(d.ctx, planText(text, most), planFormat(most), signal).then((t) => readPlan(t, most)).catch((e) => { if (!signal.aborted) ui.note(`The work was not split up: ${e.message}`); return null; });
+    if (!plan || signal.aborted) return null;
+    if (!own) {
+      const v = new Versions(d.root).save(await names(), `Before "${said.slice(0, 80)}"`);
+      if (v) ui.send("saved", { id: v.id, text: "Saved before the swarm began" });
+    }
+    const id = ++teams, states = plan.parts.map(() => ({ state: "working", text: "" }));
+    ui.send("team", { id, parts: plan.parts.map((p) => ({ title: p.title, files: p.files })) });
+    ui.now(`${plan.parts.length} agents are working`);
+    const r = await work({
+      cfg: d.cfg, goal: text, plan, signal, hire: d.hire!,
+      approve: (c, why, s) => (approve ? approve(c, why) : ui.approve(c, why, s)),
+      onState: (i, state, t) => {
+        if (states[i]!.state === state && states[i]!.text === t) return;
+        states[i] = { state, text: t };
+        ui.tell("teamnow", { id, i, state, text: t }, `team${i}`);
+        const busy = states.filter((s) => s.state === "working").length;
+        ui.now(busy ? `${busy} of ${plan.parts.length} agents are working` : "Putting the parts together", 1 - busy / plan.parts.length);
+      },
+    });
+    ui.send("teamend", { id, states });
+    d.agent.changed();
+    if (signal.aborted) { d.ctx.addNote(`The user asked: """${text}""" ${plan.parts.length} agents began to build it and were stopped, so these files may be missing or unfinished: ${plan.parts.flatMap((p) => p.files).join(", ")}.`); return null; }
+    ui.note(`${plan.parts.length} agents wrote ${r.tokens.toLocaleString("en-US")} tokens in ${Math.round(r.seconds)} s, ${Math.round(r.tokens / Math.max(1, r.seconds))} tokens/s together.${r.failed ? ` ${r.failed} did not finish.` : ""}`);
+    return finishText(text, plan, r.reports);
+  }
   /** Every text file of the project, as it is now. */
   async function names() { return (await new RepoScanner(d.root, createLogger(null, "versions")).scan()).files.map((f) => f.path); }
   async function goBack(id: string) {
@@ -618,14 +675,20 @@ export function startGui(ui: WebUI, d: Deps): string {
     ui.tell("persistent", { on: true });
     ui.note(`Persistent mode: tokencode keeps improving this project until you press Stop. Each round is saved, and you can go back to any of them. What you write meanwhile comes first in the next round.${d.cfg.verify ? "" : ' With a command under "Check after edits", each round is tested as well.'}`);
     // Nobody may be there to answer, so a question does not hold up the night.
-    const approve = (command: string, reason: string) => ui.approve(command, reason, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
+    // Once nobody did, the next one waits only briefly.
+    let alone = false;
+    const approve = async (command: string, reason: string) => {
+      const late = AbortSignal.timeout((d.patience ?? 90_000) / (alone ? 6 : 1)), ok = await ui.approve(command, reason, AbortSignal.any([signal, late]));
+      alone = late.aborted;
+      return ok;
+    };
     let rounds = 0;
     try {
       rounds = await persist({
-        goal, signal,
+        goal, signal, team: () => (d.hire ? d.cfg.seats.on : 1),
         turn: async (text, first) => {
           hasRead(chatId, 0);
-          const r = await d.agent.runTurn(text, d.ctx, { approve }, first ? images : undefined, !first);
+          const r = await task(text, first ? goal : text, first ? images : undefined, approve, !first, signal);
           hasRead(chatId, d.ctx.tokens());
           save();
           return r;

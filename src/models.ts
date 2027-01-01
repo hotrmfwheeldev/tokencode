@@ -126,9 +126,9 @@ export function findLlamaServer(configured?: string, bundledDir = path.dirname(p
 }
 
 /** Arguments are passed without a shell, so paths with spaces need no quoting. */
-export function launchArgs(server: string, m: LocalModel, context = 32768, tuned: string[] = []): { full: string[]; minimal: string[] } {
+export function launchArgs(server: string, m: LocalModel, context = 32768, tuned: string[] = [], seats = 1): { full: string[]; minimal: string[] } {
   const minimal = [server, "-m", m.file, "--host", "127.0.0.1", "--port", String(LOCAL_PORT), "--jinja", "-a", m.name.replaceAll(",", " "), "-c", String(context)];
-  const full = [...minimal, "-np", "1", ...(tuned.includes("--cache-ram") ? [] : ["--cache-ram", "2048"])];
+  const full = [...minimal, ...(seats > 1 ? ["-np", String(seats), "--kv-unified"] : ["-np", "1"]), ...(tuned.includes("--cache-ram") ? [] : ["--cache-ram", "2048"])];
   // Models such as Qwen4 save their state (63 MB there) at up to 32 points of a chat. Six are enough, and leave 1.6 GB for the experts.
   if (os.totalmem() < 24 * 1024 ** 3) full.push("--ctx-checkpoints", "6");
   full.push(...recallArgs());
@@ -141,7 +141,7 @@ export function launchArgs(server: string, m: LocalModel, context = 32768, tuned
 }
 
 /** What tokencode worked out about each model file. */
-export interface Settings { context?: number; /** the context the user chose, in tokens. Without it the size is worked out */ wish?: number; shape?: { bytes: number; layout: Layout; v?: number }; speed?: Tuned; /** how long it thinks. Kept under the name of the model, not its file */ thinking?: Level }
+export interface Settings { context?: number; /** the context the user chose, in tokens. Without it the size is worked out */ wish?: number; shape?: { bytes: number; layout: Layout; v?: number }; speed?: Tuned; /** how long it thinks. Kept under the name of the model, not its file */ thinking?: Level; /** start it for a swarm, if it fits on the card whole */ swarm?: boolean }
 const settingsFile = () => path.join(process.env.TOKENCODE_HOME ?? path.join(home, ".tokencode"), "model-settings.json");
 export function modelSettings(): Record<string, Settings> {
   try { return JSON.parse(fs.readFileSync(settingsFile(), "utf8")) ?? {}; } catch { return {}; }

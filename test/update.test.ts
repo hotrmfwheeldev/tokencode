@@ -11,7 +11,7 @@ function setup(change: { tag?: string; digest?: string; url?: string; supported?
   let downloads = 0;
   const s: ReturnType<typeof Bun.serve> = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(req): Response {
     const p = new URL(req.url).pathname;
-    if (p === "/repos/me/app/releases/latest") return Response.json({ tag_name: change.tag ?? "v0.3.0", assets: [{ name: "tokencode-setup.exe", digest: change.digest ?? `sha256:${sum}`, browser_download_url: change.url ?? `http://127.0.0.1:${s.port}/me/app/releases/download/v0.3.0/tokencode-setup.exe` }] });
+    if (p === "/repos/me/app/releases/latest") return Response.json({ tag_name: change.tag ?? "v0.3.0", assets: [{ name: "tokencode-setup.exe", size: body.length, digest: change.digest ?? `sha256:${sum}`, browser_download_url: change.url ?? `http://127.0.0.1:${s.port}/me/app/releases/download/v0.3.0/tokencode-setup.exe` }] });
     downloads++;
     return new Response(body);
   } });
@@ -38,6 +38,16 @@ test("a new version is downloaded once, then installed on the next start, once",
   expect(updated.state().ready).toBe(null);
   await updated.check();
   expect(fs.existsSync(t.dir)).toBe(false); // the used installer is removed
+  t.end();
+});
+
+test("the page can follow a check", async () => {
+  const t = setup(), u = t.make();
+  expect(u.state()).toMatchObject({ busy: false, part: null });
+  const work = u.check();
+  expect(u.state()).toMatchObject({ busy: true, ready: null });
+  await work;
+  expect(u.state()).toMatchObject({ busy: false, part: null, ready: "0.3.0" });
   t.end();
 });
 

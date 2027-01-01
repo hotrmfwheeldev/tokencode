@@ -321,6 +321,10 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 }); // listing models took a moment
         void runBench(models);
       }
+      else if (url.pathname === "/update/check") {
+        if (!d.updater?.active) return new Response("Updates work in the installed Windows program.", { status: 400 });
+        void d.updater.check(); // the page follows it through GET /update
+      }
       else if (url.pathname === "/update") {
         if (running || d.hub?.busy) return new Response("Wait for the current task or download to finish.", { status: 409 });
         if (!(await d.updater?.install())) return new Response("The update is not ready. Try again later.", { status: 409 });

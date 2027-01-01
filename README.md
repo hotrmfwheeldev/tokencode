@@ -243,7 +243,8 @@ The installer removes the version it replaces, including installs from when toke
 open, it offers to close it. Chats, settings and models stay.
 
 The installed Windows program checks GitHub Releases when it starts and every six hours, and downloads a new installer
-in the background. It installs on the next start, or when you click **Update**. A download whose SHA-256 differs from
+in the background. It installs on the next start, or when you click the update
+button in the sidebar. The same button checks for a new version at once. A download whose SHA-256 differs from
 the one GitHub lists is deleted. Set `"autoUpdate": false` in `~/.config/tokencode/config.json` to turn this off.
 
 To publish: set `updates` in `package.json` to the public repository (`"owner/name"`), raise `version`, and push to

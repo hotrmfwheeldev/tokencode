@@ -34,6 +34,8 @@ export class Updater {
   private o: Options;
   private work: Promise<void> | null = null;
   error = "";
+  /** Share of the download that is here, while there is one. */
+  private part: number | null = null;
   constructor(o: Partial<Options> = {}) {
     this.o = {
       source: SOURCE, version: VERSION, supported: installed(), api: "https://api.github.com", site: "https://github.com",
@@ -51,12 +53,12 @@ export class Updater {
       return /^\d+\.\d+\.\d+$/.test(r.version) && newer(r.version, this.o.version) && fs.existsSync(this.file(r.version)) ? r : null;
     } catch { return null; }
   }
-  state() { return { version: this.o.version, on: this.active, ready: this.active ? this.ready?.version ?? null : null, error: this.error }; }
+  state() { return { version: this.o.version, on: this.active, ready: this.active ? this.ready?.version ?? null : null, busy: !!this.work, part: this.part, error: this.error }; }
 
   check(): Promise<void> {
     if (!this.active) return Promise.resolve();
     if (!this.work && !this.ready) try { fs.rmSync(this.o.dir, { recursive: true, force: true }); } catch { /* the installer that just ran may still be closing */ }
-    return (this.work ??= this.fetchNew().then(() => { this.error = ""; }, (e) => { this.error = String(e.message); }).finally(() => { this.work = null; }));
+    return (this.work ??= this.fetchNew().then(() => { this.error = ""; }, (e) => { this.error = String(e.message); }).finally(() => { this.work = null; this.part = null; }));
   }
   private async fetchNew(): Promise<void> {
     const res = await fetch(`${this.o.api}/repos/${this.o.source}/releases/latest`, { headers: { "user-agent": "tokencode", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(20_000) });
@@ -72,7 +74,12 @@ export class Updater {
     const part = `${this.file(version)}.part`, got = await fetch(asset.browser_download_url, { headers: { "user-agent": "tokencode" }, signal: AbortSignal.timeout(3_600_000) });
     if (!got.ok || !got.body) throw new Error(`The update could not be downloaded (HTTP ${got.status}).`);
     const out = fs.createWriteStream(part);
-    for await (const chunk of got.body as any) if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
+    let have = 0;
+    for await (const chunk of got.body as any) {
+      have += chunk.length;
+      this.part = asset.size > 0 ? Math.min(1, have / asset.size) : 0;
+      if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
+    }
     await new Promise<void>((done, fail) => out.end((e?: Error | null) => (e ? fail(e) : done())));
     if ((await hash(part)) !== sha256) { fs.rmSync(part, { force: true }); throw new Error("The downloaded update was damaged and has been deleted."); }
     fs.renameSync(part, this.file(version));

@@ -39,7 +39,7 @@ export function parseNvidia(text: string): Gpu[] {
     .map((c) => ({ index: Number(c[0]), name: c[1]!, bytes: Number(c[2]) * 1024 ** 2, driver: c[3], arch: c[4] }));
 }
 
-export interface Free { vram: number; memory: number }
+export interface Free { vram: number; memory: number; /** all of the computer's memory, for tests */ ram?: number }
 /** What a model may use at this moment, after 1 GiB per card that llama.cpp keeps clear and 2 GiB for other programs. */
 export function judgeFree(devices: string, smi: string, available: number): Free {
   const nvidia = new Map(smi.split("\n").map((l) => l.split(",").map((s) => s.trim())).filter((c) => c.length === 2 && /^\d+$/.test(c[1]!)).map((c) => [c[0]!, Number(c[1])]));
@@ -57,6 +57,12 @@ export async function freeNow(server: string): Promise<Free> {
   if (process.platform === "linux") try { available = Number(fs.readFileSync("/proc/meminfo", "utf8").match(/^MemAvailable:\s+(\d+)/m)![1]) * 1024; } catch { /* keep the other number */ }
   if (process.platform === "darwin") available = Math.max(available, os.totalmem() * 0.6); // it counts files kept in memory as used
   return judgeFree(devices.out, smi.code === 0 ? smi.out : "", available);
+}
+
+/** Graphics memory that is free with a model loaded, on a computer with one NVIDIA card. */
+export async function cardLeft(): Promise<number | undefined> {
+  const r = await run("nvidia-smi", ["--query-gpu=memory.free", "--format=csv,noheader,nounits"], 5000), rows = r.code === 0 ? [...r.out.matchAll(/^(\d+)\s*$/gm)] : [];
+  return rows.length === 1 ? Number(rows[0]![1]) * 1024 ** 2 : undefined;
 }
 
 export interface Use { used: number; total: number }

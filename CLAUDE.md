@@ -54,8 +54,19 @@ See README.md for features.
   `-ncmoe`, so `layouts()` times whole alternatives. `draft-mtp` helped one user with an 8 GB card and slowed two others.
   `refit()` adjusts saved settings to what is free: 64 MB past the card's end cost 11-15% writing and 3.5 times reading.
   All of this is from other people's measurements, not from a card here.
-- `usual()` follows the launcher of a user with an RTX 4060 (Qwen4 IQ1_S: 32 layers of experts in memory, found by hand; the
-  formula gives 34). Nobody has timed tokencode's own version of it on a card yet.
+- `usual()` puts every layer of a mixture of experts on an NVIDIA card, keeps as many experts as can be locked in memory, and
+  makes the rest of the card one cache. Replaying the experts Qwen4 IQ1_S picked (code, prose): 10 MB to copy per token, 47 MB with
+  the fixed 1536 MiB of 0.10. llama.cpp looks up experts on the card itself only if all of them in memory are locked and a pass
+  has at most 8 tokens; Windows lets a card lock half of the memory, hence `lockable()`. Memory on the card was measured with
+  the real server and an RPC device in place of a card (`besides()`); `llama-fit-params` counts too much for large batches.
+  CUDA's own share is a guess of 0.5 GiB until `learn()` has seen the card with the model loaded (`layout.card`).
+  Nobody has timed any of this on a card yet.
+- `wide()`: a user got 16k context with 3 GB of the card still free, because short memory used to shrink it. Now only the card counts.
+  With too little memory to lock the experts there is a second cache (`--moe-cache-host-mib`) and the rest is read from disk.
+- Helper model (`src/helper.ts`, DFlash2): the file must have the label `dflash.target_feature_tap`, most on Hugging Face do not
+  (code: 2.5 tokens per step without, 3.1 with). Measured with the real 2-bit Qwen4 on a processor, where only the count
+  says something, not the speed. `--spec-type` given twice adds up in llama.cpp, so `rounds()` replaces the value.
+  `--spec-draft-n-ubatch 64` keeps b13806 from giving the helper working memory for a whole batch.
 - Plain writing: Dory 4B opened `basket.ts` to write a story about a dragon. `src/talk.ts` recognises writing and small talk, and
   such a message gets a note and `tool_choice: "none"`. The tools are still sent, or the server would read everything again.
   When in doubt it is project work. General questions are covered by the system prompt alone. Both checked with Dory 4B.

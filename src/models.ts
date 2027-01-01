@@ -67,7 +67,7 @@ export function findModels(extra: string[] = [], dirs = modelDirs(extra)): Local
       if (!/\.gguf$/i.test(file)) return;
       const base = path.basename(file);
       if (/mmproj/i.test(base)) projectors.set(path.dirname(file), file);
-      else if (!/(^ggml-vocab|per_layer|[-_]ple[-_.]|^mtp[-_])/i.test(base)) add(file, base);
+      else if (!/(^ggml-vocab|per_layer|[-_]ple[-_.]|^mtp[-_]|dflash)/i.test(base)) add(file, base);
     }, { n: 20_000 });
   }
   if (dirs.some((d) => d.startsWith(home))) ollama((file, name) => add(file, name));

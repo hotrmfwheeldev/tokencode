@@ -10,7 +10,8 @@ import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } fro
 import { bundledServer, cudaServer, doryCudaServer, doryServer, findLlamaServer, isDory, modelSettings } from "./models";
 import * as boost from "./boost";
 import { load as usage } from "./hardware";
-import { optimize, race, settled, summary, upToDate } from "./tune";
+import { optimize, race, settled, suitsHelper, summary, tryHelper, upToDate, wantsHelper } from "./tune";
+import * as helper from "./helper";
 import * as dory from "./dory";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
@@ -168,6 +169,7 @@ export function startGui(ui: WebUI, d: Deps): string {
   let bench: Progress | null = null;
   let benchNote = "";
   let noQuick = false;
+  const tried = new Set<string>();
   /** Each model in turn, then back to the one that was in use. */
   const runBench = async (models: { engine: string; model: string }[]) => {
     const stop = (loading = new AbortController()), steps = TASKS.length + 1, run = active();
@@ -218,7 +220,18 @@ export function startGui(ui: WebUI, d: Deps): string {
         ui.now("Timing both engines for Dory");
         const t = await race(plain, quick, m.model, { signal, limit: contextLimit() }).catch((e) => { if (signal.aborted) throw e; return null; }), one = (n: number) => n.toFixed(1);
         if (t) ui.note(t.server === quick ? `The NVIDIA engine is used for Dory: ${one(t.after.fresh)} tokens/s for new text, ${one(t.before.fresh)} with the other.` : `Dory keeps the engine it had, which is the quicker here: ${one(t.before.fresh)} tokens/s for new text.`);
-      } else if (!size) return;
+      }
+      const fast = cudaServer();
+      if (fast && !tried.has(m.model.file) && (await wantsHelper(fast, m.model))) {
+        tried.add(m.model.file); // if this fails, not again until tokencode is restarted
+        if (!helper.ready()) ui.note(`Downloading a helper model for Qwen4 (${Math.round(helper.SIZE / 1e6)} MB), once. It guesses the next words and Qwen4 keeps only the right ones, so the answers stay as good. Both ways are then timed, and the quicker is kept.`);
+        const file = await helper.install(signal, (t) => ui.now(t)).catch((e) => { if (signal.aborted) throw e; ui.note(`Qwen4 runs without its helper model: ${e.message}`); return null; });
+        if (file) {
+          ui.now("Timing Qwen4 with and without its helper model");
+          const t = await tryHelper(fast, m.model, file, { signal, limit: contextLimit() }).catch((e) => { if (signal.aborted) throw e; return null; }), one = (n: number) => n.toFixed(1);
+          if (t) ui.note(t.args.includes("-md") ? `The helper model is used: ${one(t.after.fresh)} tokens/s for new text, ${one(t.before.fresh)} without it.` : `Qwen4 runs without the helper model, which was no help on this computer: ${one(t.before.fresh)} tokens/s for new text.`);
+        }
+      } else if (!size && !own) return;
       ui.now(`Loading ${name}`);
     } catch (e: any) {
       if (signal.aborted) throw e;
@@ -241,6 +254,8 @@ export function startGui(ui: WebUI, d: Deps): string {
         await installCuda(stop.signal, live);
         rescan(d.cfg);
       }
+      const fast = cudaServer();
+      for (const m of picked) if (fast && (await suitsHelper(fast, m.model))) { await helper.install(stop.signal, live).catch((e) => { if (stop.signal.aborted) throw e; }); break; } // without it, the other settings are still timed
       const own = picked.find((m) => isDory(m.model.file)) && localModel(d.cfg, picked.find((m) => isDory(m.model.file))!.model.name)!.server;
       if (own && (await dory.cudaSize(own))) await dory.installCuda(stop.signal, live);
     } catch (e: any) {

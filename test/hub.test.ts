@@ -30,6 +30,13 @@ test("a GGUF header gives sizes, expert share and context memory", () => {
   expect(() => parseHeader(Buffer.from("not a model file at all"), 23)).toThrow("not a GGUF");
 });
 
+test("layers that only guess are counted apart, as llama.cpp loads them only when used", () => {
+  const t = (name: string, bytes: number, count = bytes) => ({ name, bytes, count, offset: 0 }), x = (k: string, v: any): [string, any] => [`m.${k}`, v];
+  const tensors = [t("token_embd.weight", 50, 640), t("output.weight", 60), t("blk.0.ffn_up_exps.weight", 100), t("blk.0.attn_q.weight", 10), t("blk.1.ffn_up_exps.weight", 300), t("blk.2.ffn_up_exps.weight", 500), t("blk.2.nextn.eh_proj.weight", 7)];
+  const l = layout([{ tensors, meta: new Map<string, any>([["general.architecture", "m"], x("block_count", 3), x("nextn_predict_layers", 1), x("embedding_length", 64), x("attention.head_count", 1)]) }] as any);
+  expect(l).toMatchObject({ layers: 2, each: [100, 300], experts: 400, resident: 520, guess: 507, words: 50, vocab: 10, mtp: true });
+});
+
 test("sliding, recurrent and looped layers are counted for what they cost", () => {
   const x = (k: string, v: any): [string, any] => [k === "general.architecture" ? k : `m.${k}`, v];
   const l = layout([{ tensors: [], meta: new Map([x("general.architecture", "m"), x("block_count", 4), x("attention.head_count", 8), x("attention.head_count_kv", 2), x("attention.key_length", 100), x("attention.value_length", 100), x("attention.sliding_window", 1024), x("attention.sliding_window_pattern", [true, false, false, false]), x("attention.recurrent_layers", [false, false, true, false]), x("loop.start", 0), x("loop.end", 2), x("loop.count", 3)]) }]);

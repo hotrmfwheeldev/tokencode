@@ -25,6 +25,16 @@ export interface Layout {
   layers?: number;
   /** Like perToken, with the context in 8 bits. Only known when llama.cpp measured it. */
   perTokenSmall?: number;
+  /** Bytes of experts in each layer. They differ a lot, and the last layers are often the largest. */
+  each?: number[];
+  /** Bytes of the layers that guess. They are in none of the other numbers: llama.cpp loads them only when they are used. */
+  guess?: number;
+  /** Bytes of the word list, which stays in memory when the file has a separate one for the output. */
+  words?: number;
+  /** How many words it knows. */
+  vocab?: number;
+  /** Bytes on an NVIDIA card besides experts and context, as seen with this model loaded there. */
+  card?: number;
 }
 
 class NeedMore extends Error {}
@@ -95,14 +105,20 @@ export function layout(headers: Header[]): Layout {
   const meta = headers[0]!.meta, arch = String(meta.get("general.architecture") ?? "unknown");
   const get = (k: string) => meta.get(`${arch}.${k}`);
   const max = (v: any): number => (Array.isArray(v) ? v.reduce((a: number, b: number) => Math.max(a, Number(b) || 0), 0) : Number(v) || 0);
-  let resident = 0, experts = 0, lazy = 0, count = 0;
+  const layers = max(get("block_count")) - Math.min(max(get("nextn_predict_layers")), max(get("block_count")) - 1);
+  let resident = 0, experts = 0, lazy = 0, count = 0, guess = 0, words = 0, vocab = 0, output = false;
+  const each: number[] = Array(Math.max(0, layers)).fill(0);
   for (const t of headers.flatMap((h) => h.tensors)) {
     if (LAZY.test(t.name) && t.bytes > LAZY_MIN) { lazy += t.bytes; continue; }
+    const layer = Number(t.name.match(/^blk\.(\d+)\./)?.[1] ?? -1);
+    if (layer >= layers) { guess += t.bytes; continue; }
     resident += t.bytes;
     count += t.count;
-    if (/_exps\b/.test(t.name)) experts += t.bytes;
+    if (/_exps\b/.test(t.name)) { experts += t.bytes; if (layer >= 0) each[layer]! += t.bytes; }
+    if (t.name === "token_embd.weight") { words = t.bytes; vocab = t.count / (max(get("embedding_length")) || Infinity); }
+    if (t.name === "output.weight") output = true;
   }
-  const layers = max(get("block_count")), heads = max(get("attention.head_count")) || 1, width = max(get("embedding_length"));
+  const heads = max(get("attention.head_count")) || 1, width = max(get("embedding_length"));
   const key = max(get("attention.key_length")) || width / heads, val = max(get("attention.value_length")) || width / heads;
   const at = (v: any, i: number) => (Array.isArray(v) ? v[i] : v);
   const kv = get("attention.head_count_kv"), recurrent = get("attention.recurrent_layers"), sliding = get("attention.sliding_window_pattern"), span = max(get("attention.sliding_window"));
@@ -134,6 +150,7 @@ export function layout(headers: Header[]): Layout {
     active: total && used ? used / total : 1,
     bits: count ? (resident * 8) / count : 0,
     perToken, window, passes: layers ? runs / layers : 1, mtp: max(get("nextn_predict_layers")) > 0, layers,
+    ...(experts ? { each, words: output ? words : 0, vocab } : {}), ...(guess ? { guess } : {}),
   };
 }
 

@@ -225,6 +225,9 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
 - On an NVIDIA card from the GTX 900 to the RTX 40 series, tokencode downloads the llama.cpp made for NVIDIA cards (785 MB)
   when you first load a model, and uses it for every model. A model that fits is put on the card whole. Of a larger
   mixture-of-experts model, all layers go on the card, with the experts that do not fit in memory and a cache for busy ones.
+- On such a card Qwen4 35B also gets a helper model (240 MB, once, made by a
+  [community member](https://huggingface.co/maternion/Qwen4-35B-A3B-DFlash2-GGUF), Apache 2.0). It guesses the next words and
+  Qwen4 keeps only those it agrees with. tokencode times Qwen4 with and without it at the first load and keeps the quicker.
 - Models that need a Hugging Face account or approval cannot be downloaded.
 - `maxContextTokens` in your config caps the context size.
 
@@ -262,10 +265,14 @@ second instead of 67. This happens only with a model server on this computer.
 
 Every time tokencode loads a model file with llama.cpp, it looks at the graphics memory and memory that are free and
 takes the largest context that fits, up to 128k, without slowing replies by more than about 10% compared with 32k (an
-estimate). It goes no lower than 16k, and no higher than 48k for a
-mixture of experts that does not fit on the graphics card, because the busy experts need that room. When memory is what limits it, the
-context is kept in 8 bits instead of 16, which takes about half the memory and changes answers very little; the limit of
-48k below is then 96k. To get more, close other programs and load the model again.
+estimate). It goes no lower than 16k. When memory is what limits it, the context is kept in 8 bits instead of 16, which takes
+about half the memory and changes answers very little. To get more, close other programs and load the model again.
+
+A mixture of experts that does not fit on the graphics card, such as Qwen4 on an 8 GB card, gets up to 48k, or 96k in 8 bits.
+On an NVIDIA card its context lies on the card whole (1 GB holds about 80,000 tokens of Qwen4 in 8 bits), and the rest of the
+card becomes one cache for the busy experts. Programs that fill the other memory therefore no longer make the context
+smaller. If that memory is too short for the other experts, tokencode keeps the busier ones there, reads the rest from disk,
+and says how much more free memory would avoid that.
 
 **Free up memory** (Windows, in the sidebar) lists programs that use memory. Launchers and helpers without work to lose
 (Steam, Epic Games, widgets, updaters) are ticked and get closed. Other programs with a window can be ticked too, but are
@@ -277,7 +284,7 @@ itself after a download. tokencode loads the model several times and times readi
 text already in the conversation, the model's own guesses (if it has them), larger batches, an expert cache on the
 graphics card, experts locked in memory (NVIDIA build), pictures read by the processor, a smaller reserve of graphics
 memory (512 MB instead of 1 GB) and other thread counts. For a mixture of experts on an NVIDIA card it compares whole ways
-to share the card between layers, the expert cache and batches instead. At every load the winner is fitted to the graphics
+to share the card between layers, the expert cache and batches instead, and for Qwen4 35B also the helper model. At every load the winner is fitted to the graphics
 memory that is free then. The window also offers to do this for every other model file that has no settings
 yet. On an NVIDIA card from the GTX 900 to the RTX 40 series (driver 551 or newer), it first downloads the llama.cpp
 made for NVIDIA (785 MB, once, checksum pinned, into `~/.tokencode`), and keeps it for a model only if it is quicker

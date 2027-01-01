@@ -8,7 +8,8 @@ import { launchArgs, modelSettings, saveSettings } from "../src/models";
 import { parseNvidia } from "../src/hardware";
 import { missing, suits } from "../src/cuda";
 import { cudaDir, cudaReady, cudaServer, findLlamaServer } from "../src/models";
-import { chooseContext, fit, layouts, locked, optimize, race, rounds, safe, settled, summary, upToDate, usual, type Speed } from "../src/tune";
+import { chooseContext, fit, layouts, locked, optimize, helperTimed, race, rounds, safe, settled, summary, tryHelper, upToDate, usual, type Speed } from "../src/tune";
+import * as helper from "../src/helper";
 
 const GiB = 1024 ** 3;
 const moe: Layout = { arch: "x", context: 262144, resident: 11 * GiB, experts: 9.5 * GiB, active: 1 / 16, lazy: 0, bits: 2.5, perToken: 60_000, window: 0, passes: 1 };
@@ -98,48 +99,101 @@ test("the NVIDIA engine is for cards from the GTX 900 to the RTX 40 series with 
   expect(card("NVIDIA GeForce RTX 5070", "621.01", "12.0")).toBe(false);
   expect(suits([])).toBe(false);
 });
-test("before optimizing, the expert cache is used only on CUDA and when the experts fit in memory", () => {
-  const l = { ...moe, mtp: true };
-  // Qwen4 in 1 bit on an 8 GB card. Its owner found 32 by hand.
-  const qwen: Layout = { ...moe, resident: 10.36e9, experts: 8.33e9, lazy: 11e9, perToken: 12_800, layers: 41 };
-  const args = usual(qwen, false, free(7, 9), true, 81920), away = Number(args[args.indexOf("-ncmoe") + 1]);
-  expect(away).toBeGreaterThanOrEqual(31);
-  expect(away).toBeLessThanOrEqual(38);
-  expect(args.join(" ")).toContain("-ub 2048");
-  const short = usual(qwen, false, free(7, 7.5), true, 81920); // little memory: fewer experts there, smaller batches
-  expect(short).not.toContain("-ub");
-  expect(Number(short[short.indexOf("-ncmoe") + 1])).toBeLessThan(away);
-  expect(args.join(" ")).toContain("-ngl 99 -fa on");
-  expect(args.join(" ")).toContain("-lm none -ot per_layer_token_embd=CPU");
-  expect(usual(qwen, false, free(7, 3), true, 81920)).not.toContain("-lm"); // not enough memory to hold them
-  expect(usual(qwen, false, free(3, 9), true, 81920)).toEqual([]);
-  expect(usual(qwen, false, free(7, 9), false)).toEqual([]);
+const MiB = 1024 ** 2, num = (a: string[], flag: string) => Number(a[a.indexOf(flag) + 1]);
+// Qwen4 35B in 2 bits, as read from the real file
+const each = [[8, 166], [16, 190], [4, 196], [4, 178], [8, 206]].flatMap(([n, size]) => Array<number>(n!).fill(size! * MiB));
+const qwen4: Layout = { ...moe, arch: "qwen4exp", resident: 9419 * MiB, experts: 7512 * MiB, each, words: 273 * MiB, vocab: 248_320, guess: 464 * MiB, lazy: 10.7 * GiB, perToken: 13_350, layers: 40, mtp: true };
+const full = { ...free(6.8, 9), ram: 15.7 * GiB };
+/** What the card then holds, by the numbers llama.cpp gave for this file. */
+const held = (a: string[], context: number) => (1634 + 70 + num(a, "--moe-cache-mib") + (a.includes("-ub") ? num(a, "-ub") : 512) * 0.24) * MiB + 13_350 * context + each.slice(num(a, "-ncmoe")).reduce((x, y) => x + y, 0);
+
+test("before optimizing, an NVIDIA card is filled with experts, but never over its end", () => {
+  for (const context of [32768, 98304]) for (const vram of [4.5, 6, 6.8]) {
+    const a = usual(qwen4, false, { ...full, vram: vram * GiB }, true, context), left = (vram + 1) * GiB - held(a, context);
+    expect(left).toBeGreaterThan(0.5 * GiB); // CUDA takes some of it
+    expect(left).toBeLessThan(1.1 * GiB);
+  }
+  const args = usual(qwen4, false, full, true, 32768);
+  expect(args.join(" ")).toMatch(/^-ngl 99 -fa on -ncmoe \d+ --moe-cache-mib \d+ --moe-cache-cpu-share 0 -ub 2048 -lm none --cache-ram 512 -ot per_layer_token_embd=CPU$/);
+  expect(num(args, "--moe-cache-mib")).toBeGreaterThan(3500);
+  const inMemory = (a: string[]) => each.slice(0, num(a, "-ncmoe")).reduce((x, y) => x + y, 0);
+  expect(inMemory(args)).toBeLessThan(7.1 * GiB); // Windows locks no more than half of 15.7 GB
+  expect(inMemory(usual(qwen4, false, { ...full, ram: 32 * GiB }, true, 32768))).toBe(7512 * MiB);
+  const short = usual(qwen4, false, { ...full, memory: 5 * GiB }, true, 32768); // little memory: fewer experts there
+  expect(inMemory(short)).toBeLessThan(5 * GiB);
+  const tight = usual(qwen4, false, { ...full, memory: 3 * GiB }, true, 32768); // not enough to hold them: a second cache there
+  expect(tight).not.toContain("-lm");
+  expect(num(tight, "--moe-cache-host-mib")).toBe(2560);
+  expect(usual(qwen4, false, { ...full, memory: 1 * GiB }, true, 32768)).not.toContain("--moe-cache-host-mib");
+  expect(usual(qwen4, false, { ...full, vram: 1 * GiB }, true, 32768)).toEqual([]);
+  expect(usual(qwen4, false, full, false)).toEqual([]);
   expect(usual(dense, true, free(24, 9), false)).toEqual(["-ngl", "99", "-fa", "on"]);
   expect(usual(dense, false, free(3, 12), true)).toEqual([]);
 });
-test("ways to share an NVIDIA card are timed whole, and refitted when less of it is free", async () => {
-  const l: Layout = { ...moe, resident: 10.36e9, experts: 8.33e9, lazy: 11e9, perToken: 12_800, layers: 41, mtp: true }, f = free(7, 10);
-  const all = layouts(l, f, 49152), num = (a: string[], flag: string) => Number(a[a.indexOf(flag) + 1]);
+test("Qwen4 gets a large context, also when other programs hold the memory", async () => {
+  const m = { ...model, file: "/nowhere/wide.gguf" }, cuda = path.join(cudaDir(), process.platform === "win32" ? "llama-server.exe" : "llama-server");
+  fs.mkdirSync(cudaDir(), { recursive: true });
+  for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
+  // the 2-bit file one size up, with about 6 GB of 16 free: a user got 16k here, and a card that was half empty
+  const larger = { ...qwen4, resident: (9419 + 1878) * MiB, experts: 9390 * MiB, each: each.map((x) => x * 1.25), perToken: 20_480, perTokenSmall: 13_350 };
+  const at = (layout: Layout, vram: number, memory: number, limit = Infinity) => { saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 3 } }); return fit(cuda, m, limit, { ...full, vram: vram * GiB, memory: memory * GiB }); };
+  const tight = await at(larger, 6.8, 3.9);
+  expect(tight.context).toBeGreaterThanOrEqual(90_000);
+  expect(tight.kv).toContain("q8_0");
+  expect(tight.args).toContain("--moe-cache-host-mib");
+  expect(tight.note).toMatch(/^Context: \d\dk\. Memory is short.* [12]\.\d GB more free/);
+  expect((await at(larger, 6.8, 10)).note).toMatch(/^Context: \d\dk, from 6\.8 GB/);
+  expect((await at(larger, 5, 3.9)).context).toBeGreaterThanOrEqual(49152);
+  expect((await at(larger, 6.8, 3.9, 40_000)).context).toBe(40_000); // your own limit
+  expect((await at(larger, 40, 20)).args).toEqual(["-ngl", "99", "-fa", "on"]); // a card that holds it whole
+  fs.rmSync(cudaDir(), { recursive: true });
+});
+test("ways to share an NVIDIA card are timed whole, and refitted to what is free", async () => {
+  const all = layouts(qwen4, full, 49152), standard = all[0]!.args, guess = all.find((t) => t.args.includes("draft-mtp"))!.args;
   expect(all.every((t) => t.instead)).toBe(true);
   expect(all.map((t) => t.args.includes("--moe-cache-fit") && (t.args.includes("-ot") || t.args.includes("-ncmoe")))).not.toContain(true); // llama.cpp ignores it then
-  const big = all.find((t) => t.name.includes("largest"))!.args, guess = all.find((t) => t.args.includes("draft-mtp,ngram-mod"))!.args;
-  expect(num(big, "-ncmoe")).toBe(41);
-  expect(num(big, "--moe-cache-mib")).toBeGreaterThan(1536);
-  expect(num(guess, "--moe-cache-mib")).toBe(1024);
-  const ready = (vram: number, memory = 10) => ({ context: 49152, note: "", whole: false, layout: l, args: ["standard"], free: free(vram, memory), kv: [] });
-  for (const t of all.filter((t) => t.args.includes("-ncmoe"))) expect(safe(t.args, ready(7))).toEqual(t.args);
-  expect(num(safe(big, ready(6.5)), "--moe-cache-mib")).toBeLessThan(num(big, "--moe-cache-mib"));
-  expect(num(safe(all[0]!.args, ready(6.5)), "-ncmoe")).toBeGreaterThan(num(all[0]!.args, "-ncmoe"));
-  expect(safe(all[0]!.args, ready(7, 4))).not.toContain("-lm");
-  expect(safe(big, ready(3))).toEqual(["standard"]);
-  // the winner replaces the settings it was compared with
-  const m = { ...model, file: "/nowhere/three.gguf" }, cuda = path.join(home, "cuda-three"), seen: string[][] = [];
-  fs.writeFileSync(cuda, "");
-  saveSettings(m.file, { shape: { bytes: m.bytes, layout: l, v: 2 } });
-  const r = await optimize("/nowhere/llama-server", m, { cuda, free: free(7, 10), signal: new AbortController().signal, trial: async (a) => { seen.push(a); return a.includes("2048") ? { read: 1500, fresh: 60, edit: 60 } : base; } });
-  for (const a of [...seen, r.args]) for (const flag of ["-ncmoe", "--moe-cache-mib", "-ngl"]) expect(a.filter((x) => x === flag).length).toBeLessThan(2);
-  expect(seen.length).toBeGreaterThan(6);
-  expect(r).toMatchObject({ server: cuda, args: all[0]!.args });
+  expect(num(guess, "--moe-cache-mib")).toBeLessThan(num(all[1]!.args, "--moe-cache-mib") - 464);
+  const ready = (vram: number, memory = 9) => ({ context: 49152, note: "", whole: false, layout: qwen4, args: ["standard"], free: { ...full, vram: vram * GiB, memory: memory * GiB }, kv: [] });
+  const same = (a: string[]) => [...a].sort().join();
+  for (const t of all.filter((t) => t.args.includes("-ncmoe"))) expect(same(safe(t.args, ready(6.8)))).toBe(same(t.args));
+  expect(num(safe(standard, ready(6.3)), "--moe-cache-mib")).toBeLessThan(num(standard, "--moe-cache-mib"));
+  expect(safe(standard, ready(6.8, 2))).not.toContain("-lm");
+  expect(safe(standard, ready(1))).toEqual(["standard"]);
+  // settings that an older version saved get the empty part of the card too
+  const old = ["-ngl", "99", "-fa", "on", "-ncmoe", "33", "--moe-cache-mib", "1536", "--moe-cache-cpu-share", "0", "-lm", "none", "-ot", "per_layer_token_embd=CPU", "--spec-type", "ngram-map-k"];
+  expect(num(safe(old, ready(6.8)), "--moe-cache-mib")).toBeGreaterThan(3500);
+  expect(safe(old, ready(6.8))).toContain("ngram-map-k");
+});
+test("the card is filled by what llama.cpp really left free, and the helper model gets room of its own", async () => {
+  const m = { ...model, file: "/nowhere/three.gguf" }, cuda = path.join(cudaDir(), process.platform === "win32" ? "llama-server.exe" : "llama-server"), file = path.join(home, "helpers", "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"), signal = new AbortController().signal;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(cudaDir(), { recursive: true });
+  for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
+  fs.writeFileSync(file, "");
+  fs.truncateSync(file, helper.SIZE);
+  const fresh = () => { saveSettings(m.file, { shape: { bytes: m.bytes, layout: qwen4, v: 3 }, speed: undefined }); };
+  fresh();
+  const { context } = await fit(cuda, m, Infinity, full);
+  const card = (a: string[]) => held(a, context) + 300 * MiB + (a.includes("-md") ? 310 * MiB : 0), seen: string[][] = [];
+  const trial = (gain: number) => async (a: string[]) => { seen.push(a); return { read: 1500, fresh: a.includes("-md") ? 40 * gain : 40, edit: a.includes("-md") ? 40 * gain : 40, left: 7.8 * GiB - card(a) }; };
+  const r = await tryHelper(cuda, m, file, { free: full, signal, trial: trial(2) });
+  expect(r.args.join(" ")).toContain(`-md ${file} -ngld 99 --spec-type draft-dflash2 --spec-draft-n-max 3`);
+  for (const a of seen) expect(7.8 * GiB - card(a)).toBeGreaterThan(0.15 * GiB);
+  expect(7.8 * GiB - card(r.args)).toBeLessThan(0.4 * GiB); // closer than the first start could know
+  expect(helperTimed(m)).toBe(true);
+  expect(upToDate(m, cuda)).toBe(false); // the full search is still offered
+  for (const gain of [0.9, 1]) { fresh(); const a = (await tryHelper(cuda, m, file, { free: full, signal, trial: trial(gain) })).args; expect(a).not.toContain("-md"); expect(num(a, "--moe-cache-mib")).toBeGreaterThan(num(seen[0]!, "--moe-cache-mib")); }
+  // the full search
+  fresh();
+  seen.length = 0;
+  const best = await optimize("/nowhere/llama-server", m, { cuda, free: full, signal, trial: async (a, _s, server) => { const s = await trial(server === cuda ? 2 : 1)(a); return server !== cuda ? base : a.includes("draft-dflash2,ngram-mod") ? { ...s, edit: 200 } : s; } });
+  expect(best).toMatchObject({ server: cuda, helper: true });
+  expect(best.args).toContain("draft-dflash2,ngram-mod");
+  for (const a of [...seen, best.args]) for (const flag of ["-ncmoe", "--moe-cache-mib", "-ngl", "-md", "--spec-type"]) expect(a.filter((x) => x === flag).length).toBeLessThan(2);
+  // without the file, the rest of the settings still works
+  for (const f of [file, cudaDir()]) fs.rmSync(f, { recursive: true });
+  const ready = { context: 98304, note: "", whole: false, layout: qwen4, args: [], free: full, kv: [] };
+  expect(safe(best.args, ready).join(" ")).not.toMatch(/-md|dflash|--spec-draft/);
 });
 test("two engines are raced once, and the quicker is used from then on", async () => {
   const quick = path.join(home, "quick-server"), old = path.join(home, "old-server"), m = { ...model, file: "/nowhere/race.gguf" };
@@ -155,7 +209,7 @@ test("two engines are raced once, and the quicker is used from then on", async (
 });
 test("nothing better keeps the settings it started with", async () => {
   const m = { ...model, file: "/nowhere/whole.gguf" };
-  saveSettings(m.file, { shape: { bytes: m.bytes, layout: { ...dense, resident: 1e9 }, v: 2 } });
+  saveSettings(m.file, { shape: { bytes: m.bytes, layout: { ...dense, resident: 1e9 }, v: 3 } });
   const r = await optimize("/nowhere/llama-server", m, { signal: new AbortController().signal, trial: async () => base });
   expect(summary(r)).toContain("already the quickest");
 });
@@ -226,7 +280,7 @@ test("results of an older set of trials are used, but offered again", async () =
 
 test("a context in 8 bits is used when it buys clearly more room", async () => {
   const m = { ...model, file: "/nowhere/four.gguf" }, at = async (layout: Layout, f: { vram: number; memory: number }, limit = Infinity) => {
-    saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 2 } });
+    saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 3 } });
     return fit("/nowhere/llama-server", m, limit, f);
   };
   // Qwen4 in 2 bits on a card with 8 GB and a computer with 16 GB, after Windows and other programs

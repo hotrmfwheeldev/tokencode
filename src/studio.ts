@@ -63,6 +63,8 @@ export const missing = (m: Maker) => m.parts.reduce((n, p) => n + (size(at(p)) =
 
 /** Its CUDA build covers the GTX 1000 to the RTX 50 series. */
 const suits = async () => win && (await cardsHere()).some((g) => Number(g.arch) >= 6.1 && parseInt(g.driver ?? "") >= 551);
+/** The same with the engine, if that is not here yet. */
+export const toFetch = async (m: Maker) => missing(m) + (engine() ? 0 : ((await suits()) ? CUDA : VULKAN).reduce((n, f) => n + f.bytes, 0));
 
 // ---- fetching
 

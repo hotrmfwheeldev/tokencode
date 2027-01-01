@@ -70,7 +70,7 @@ See README.md for features.
 - Start files: the owner's own one shows a `choice` menu, then runs a PowerShell script that opens OpenCode. That script was
   not available; a made-up chain like it runs on GitHub's Windows machine before each release.
 - Pictures and video (`src/studio.ts`): `sd-server` runs as the one active server, so loading a chat model ends it. AVI holds
-  JPEG frames, which the page and the window read themselves. Run here with the real models and no card: a 384x384 picture, and a fox in
+  JPEG frames, which the page and the window read themselves. Run here with the real models and no card: a 384x384 picture, a change to it, and a fox in
   832x480 with the tiny decoder (`taew2_2`). The same recipe at 256x160 gives only coloured noise, so `wish()` always asks for
   the full size. Decoding a clip without tiles took all 15 GB of memory.
   Never run on a graphics card; the engines only start on GitHub's Windows machine (`installer/test-studio.ts`).

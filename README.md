@@ -98,7 +98,7 @@ browser and loads an installed model. Close the console window to stop everythin
 
 Models are found in `~/models`, Downloads, LM Studio, Ollama, Hugging Face and llama.cpp caches, Jan and
 Atomic Chat folders. Add others with `"modelDirs": ["D:/models"]`. A llama.cpp Vulkan build is included;
-set `"llamaServer"` to use your own (a CUDA build is usually faster on NVIDIA). Git for Windows is
+on NVIDIA cards the lightning button adds the CUDA build. Set `"llamaServer"` to use your own. Git for Windows is
 recommended so shell commands run in bash. Rebuild the installer with `installer/build.sh`.
 
 ## Fewer round-trips
@@ -207,12 +207,16 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
 
 Every time tokencode loads a model file with llama.cpp, it looks at the graphics memory and memory that are free and
 takes the largest context that fits, up to 128k, without slowing replies by more than about 10% compared with 32k (an
-estimate). It goes no lower than 16k. To get more, close other programs and load the model again.
+estimate). It goes no lower than 16k, and no higher than 48k for a
+mixture of experts that does not fit on the graphics card, because the busy experts need that room. To get more, close other programs and load the model again.
 
 **The lightning button** beside the model menu finds the quickest llama.cpp settings for the loaded model. It runs by
 itself after a download. tokencode loads the model several times and times reading, new code and edits with: reuse of
 text already in the conversation, the model's own guesses (if it has them), larger batches, an expert cache on the
-graphics card and other thread counts. A setting stays only if it makes a typical step at least 5% quicker. Settings
+graphics card and other thread counts. The window also offers to do this for every other model file that has no settings
+yet. On an NVIDIA card from the GTX 900 to the RTX 40 series (driver 551 or newer), it first downloads the llama.cpp
+made for NVIDIA (785 MB, once, checksum pinned, into `~/.tokencode`), and keeps it for a model only if it is quicker
+than the included one. Mixture-of-experts models such as Qwen4 stand to gain the most. A setting stays only if it makes a typical step at least 5% quicker. Settings
 that could make answers worse, such as a smaller number format for the context, are not tried. Stop changes nothing.
 
 Both are kept in `~/.tokencode/model-settings.json`. Delete it to start over. Basalt models use Basalt's own settings.

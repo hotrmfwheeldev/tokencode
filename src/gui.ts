@@ -4,9 +4,10 @@ import type { Agent, AgentUI } from "./agent";
 import type { ContextManager } from "./context";
 import type { JobManager } from "./jobs";
 import type { ScreenControl } from "./screen";
-import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel } from "./engines";
-import { modelSettings } from "./models";
-import { optimize, summary } from "./tune";
+import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
+import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
+import { bundledServer, cudaServer, modelSettings } from "./models";
+import { optimize, settled, summary } from "./tune";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
 import { saveVerify, suggestVerify } from "./speed";
@@ -133,6 +134,7 @@ export function startGui(ui: WebUI, d: Deps): string {
   let loading: AbortController | null = null;
   let bench: Progress | null = null;
   let benchNote = "";
+  let hinted = false;
   /** Each model in turn, then back to the one that was in use. */
   const runBench = async (models: { engine: string; model: string }[]) => {
     const stop = (loading = new AbortController()), steps = TASKS.length + 1, run = active();
@@ -164,19 +166,33 @@ export function startGui(ui: WebUI, d: Deps): string {
     running = false;
     ui.send("done");
   };
-  /** Find the quickest settings for a model file, then load it. */
-  const tune = async (name: string) => {
-    const found = localModel(d.cfg, name);
-    if (!found) return load("local", name);
+  /** Find the quickest settings for these model files one after another, then load the first. */
+  const tune = async (names: string[]) => {
+    if (!names.some((n) => localModel(d.cfg, n))) return load("local", names[0]!);
     const stop = (loading = new AbortController());
     running = true;
     ui.send("busy");
+    const live = (text: string) => ui.send("tune", { text, live: true }), stopped = "Stopped. Models that had finished keep their new settings.";
     try {
-      ui.send("tune", { text: summary(await optimize(found.server, found.model, { signal: stop.signal, limit: contextLimit(), progress: (text) => ui.send("tune", { text, live: true }) })) });
+      if (await cudaMissing(localModels(d.cfg)?.server ?? null)) {
+        await installCuda(stop.signal, live);
+        rescan(d.cfg);
+      }
     } catch (e: any) {
-      ui.send("tune", { text: stop.signal.aborted ? "Stopped. The settings were not changed." : `The model could not be optimized: ${e.message}` });
+      ui.send("tune", { text: stop.signal.aborted ? stopped : `The engine for NVIDIA cards is not used: ${e.message}` });
     }
-    await load("local", name);
+    for (const [i, name] of names.entries()) {
+      const found = localModel(d.cfg, name);
+      if (!found || stop.signal.aborted) continue;
+      const cuda = found.server === cudaServer() && fs.existsSync(bundledServer()) ? found.server : undefined; // compared with the bundled one
+      try {
+        const t = await optimize(cuda ? bundledServer() : found.server, found.model, { cuda, signal: stop.signal, limit: contextLimit(), progress: (text) => live(names.length > 1 ? `Model ${i + 1} of ${names.length}. ${text}` : text) });
+        ui.send("tune", { text: names.length > 1 ? `${name}: ${summary(t)}` : summary(t) });
+      } catch (e: any) {
+        ui.send("tune", { text: stop.signal.aborted ? stopped : `${name} could not be optimized: ${e.message}` });
+      }
+    }
+    await load("local", names[0]!);
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -250,7 +266,8 @@ export function startGui(ui: WebUI, d: Deps): string {
       }
       if (url.pathname === "/optimize" && req.method === "GET") {
         const run = active(), m = run?.engine === "local" ? localModel(d.cfg, run.profile)?.model : null;
-        return Response.json(m ? { model: m.name, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
+        const all = localModels(d.cfg);
+        return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !settled(x, all.server)).map((x) => x.name), download: (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
       }
       if (url.pathname === "/update" && req.method === "GET") return Response.json(d.updater?.state() ?? null);
       if (url.pathname === "/undo" && req.method === "GET") return Response.json(running ? null : d.agent.undoable());
@@ -283,7 +300,7 @@ export function startGui(ui: WebUI, d: Deps): string {
           rescan(d.cfg);
           if (running) ui.note(`${m.name} is ready. Choose it in the model menu.`);
           else if (m.engine) await load(m.engine, m.name);
-          else await tune(m.name);
+          else await tune([m.name]);
         }).catch(() => {}); // the browser shows the reason from its progress
       }
       else if (url.pathname === "/screen") {
@@ -335,7 +352,8 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });
         const run = active();
         if (run?.engine !== "local") return new Response("Load a model file first.", { status: 400 });
-        void tune(run.profile);
+        const all = body.all === true ? localModels(d.cfg) : null;
+        void tune([run.profile, ...(all?.models ?? []).filter((m) => m.name !== run.profile && !settled(m, all!.server)).map((m) => m.name)]);
       }
       else if (url.pathname === "/model") {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });
@@ -387,6 +405,10 @@ export function startGui(ui: WebUI, d: Deps): string {
     try {
       await selectModel(d.cfg, engine, model || undefined, { signal: loading.signal, status: (t) => ui.note(t) });
       ui.note(`Ready: ${d.cfg.model} on ${d.cfg.engine}. The next reply processes the prompt from the start.`);
+      if (engine === "local" && !hinted && (await cudaMissing(localModels(d.cfg)?.server ?? null))) {
+        hinted = true;
+        ui.note("There is a faster engine for your NVIDIA card. Press the lightning button to download it and find the quickest settings.");
+      }
     } catch (e: any) {
       ui.error(e.message);
     } finally {

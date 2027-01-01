@@ -140,6 +140,11 @@ Token counts use a chars/3.5 estimator locally; when the server returns
   the context from `freeNow()`. `optimize()` is a greedy search; the winner and the standard settings are timed again at
   the end, since a warm laptop or another program changes timings. Prompts go to `/completion` with `ignore_eos`, so
   every trial writes the same number of tokens.
+- Engines for llama.cpp files (`cuda.ts`): the installer has the Vulkan build. `install()` fetches the CUDA build of the
+  same version and marks it ready only after `--list-devices` shows the card. `findLlamaServer` prefers it to the
+  bundled one, never to one the user chose. `optimize()` compares both and saves which builds it compared;
+  `settled()` ignores settings found without the build that is used now. When raising the llama.cpp version, change
+  `CUDA_VERSION` and `PARTS` together with `installer/build.sh`. `usual()` holds the settings used before optimizing.
 - Hardware (`hardware.ts`): `judge()` turns raw facts into usable memory and an engine, and is where to add a new
   kind of computer. `nvidia-smi` gives the driver and compute capability (12.0 is RTX 50); `llama-server
   --list-devices` covers other makers. Built-in graphics add no memory; Apple and similar chips share one pool.

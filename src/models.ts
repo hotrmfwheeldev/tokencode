@@ -75,15 +75,26 @@ export function findModels(extra: string[] = [], dirs = modelDirs(extra)): Local
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** NVIDIA's own build of llama.cpp, once `cuda.ts` has set it up. Same version as the one in the installer. */
+export const CUDA_VERSION = "b13806";
+export const cudaDir = () => path.join(process.env.TOKENCODE_HOME ?? path.join(home, ".tokencode"), `llama-cuda-${CUDA_VERSION}`);
+export const cudaReady = () => path.join(cudaDir(), ".tokencode-ready");
+export function cudaServer(): string | null {
+  const file = path.join(cudaDir(), win ? "llama-server.exe" : "llama-server");
+  return fs.existsSync(cudaReady()) && fs.existsSync(file) ? file : null;
+}
+export const bundledServer = (dir = path.dirname(process.execPath)) => path.join(dir, "llama", win ? "llama-server.exe" : "llama-server"); // shipped by the installer
+
 export function findLlamaServer(configured?: string, bundledDir = path.dirname(process.execPath)): string | null {
   const exe = win ? "llama-server.exe" : "llama-server";
-  const fixed = [
+  const fixed: (string | null | undefined)[] = [
     configured,
     Bun.which("llama-server"),
     path.join(home, "llama.cpp", "build", "bin", "Release", exe),
     path.join(home, "llama.cpp", "build", "bin", exe),
     path.join("C:\\llama.cpp", exe),
-    path.join(bundledDir, "llama", exe), // shipped by the installer
+    cudaServer(), // your own llama.cpp, above, always comes first
+    bundledServer(bundledDir),
   ];
   return fixed.find((p): p is string => !!p && fs.existsSync(p)) ?? null;
 }
@@ -93,7 +104,7 @@ export function launchArgs(server: string, m: LocalModel, context = 32768, tuned
   const minimal = [server, "-m", m.file, "--host", "127.0.0.1", "--port", String(LOCAL_PORT), "--jinja", "-a", m.name.replaceAll(",", " "), "-c", String(context)];
   const full = [...minimal, "-np", "1", "--cache-ram", "2048"];
   // Never add -ot, -ngl or -ncmoe here: any of them turns off llama.cpp's own fitting to the graphics card.
-  if (/qwen4/i.test(m.name)) full.push("--lazy-mode", "on");
+  if (/qwen4/i.test(m.name) || (modelSettings()[m.file]?.shape?.layout.lazy ?? 0) > 0) full.push("--lazy-mode", "on");
   if (m.mmproj) full.push("--mmproj", m.mmproj);
   return { full: [...full, ...tuned], minimal };
 }

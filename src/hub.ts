@@ -139,12 +139,12 @@ const withImage = (hw: Hardware, image?: HubFile): Hardware => {
 export interface Progress { name: string; state: "downloading" | "checking" | "setup" | "tuning" | "done" | "failed" | "cancelled"; done: number; total: number; perSecond: number; message?: string; model?: string }
 
 const REPO = /^\w[\w.-]*\/\w[\w.-]*$/;
-function room(dir: string, missing: number): void {
+export function room(dir: string, missing: number): void {
   const s = fs.statfsSync(dir), free = s.bavail * s.bsize;
   if (missing + 2 * GB > free) throw new Error(`Not enough disk space: ${(missing / GB).toFixed(1)} GB is needed and ${(free / GB).toFixed(1)} GB is free.`);
 }
 /** Two tokencode windows must not write the same file. Returns how to let go. */
-function claim(dir: string): () => void {
+export function claim(dir: string): () => void {
   const lock = path.join(dir, ".downloading");
   let owner = 0;
   try { owner = Number(fs.readFileSync(lock, "utf8")); } catch { /* free */ }
@@ -280,14 +280,14 @@ export class Hub {
     room(dir, parts.reduce((n, x) => n + x.bytes * 3 - have(path.join(kit, x.name)), f.bytes - have(target)));
     if (parts.length) {
       p.name = `Basalt ${basalt.VERSION}`;
-      for (const x of parts) await this.fetchFile(x.url, { path: x.name, bytes: x.bytes, sha256: x.sha256 }, path.join(kit, x.name), p, signal);
+      for (const x of parts) await fetchFile(x.url, { path: x.name, bytes: x.bytes, sha256: x.sha256 }, path.join(kit, x.name), p, signal);
       p.state = "setup";
       await basalt.setup(kit);
       fs.rmSync(kit, { recursive: true, force: true });
       if (signal.aborted) throw new Error("cancelled");
     }
     p.name = name;
-    await this.fetchFile(this.url(pack.repo, f.path), f, target, p, signal);
+    await fetchFile(this.url(pack.repo, f.path), f, target, p, signal);
     p.state = "tuning";
     const checked = await basalt.check(basalt.configure(pack, target, fit, hw));
     if (checked.code !== 0) throw new Error(`Basalt refused the settings: ${checked.out.trim().slice(-300)}`);
@@ -323,7 +323,7 @@ export class Hub {
       p.total = wanted.reduce((n, f) => n + f.bytes, 0);
       const missing = wanted.reduce((n, f) => n + Math.max(0, f.bytes - have(target(f)) - have(`${target(f)}.part`)), 0);
       room(dir, missing);
-      for (const f of wanted) await this.fetchFile(this.url(repo, f.path), f, target(f), p, stop.signal);
+      for (const f of wanted) await fetchFile(this.url(repo, f.path), f, target(f), p, stop.signal);
       p.state = "tuning";
       const main = target(v.parts[0]!);
       const hw = withImage(await this.machine(), image), l = await this.layoutOf(v);
@@ -346,59 +346,60 @@ export class Hub {
       this.stop = null;
     }
   }
+}
 
-  private async fetchFile(url: string, f: HubFile, target: string, p: Progress, signal: AbortSignal): Promise<void> {
-    if (fs.existsSync(target) && fs.statSync(target).size === f.bytes) { p.done += f.bytes; return; }
-    const part = `${target}.part`, start = p.done;
-    for (let attempt = 0; ; attempt++) {
-      const hash = createHash("sha256");
-      let at = 0;
-      try {
-        if (fs.existsSync(part)) {
-          p.state = "checking"; // the part already here has to be read to verify the whole
-          for await (const c of fs.createReadStream(part, { signal })) { hash.update(c); at += c.length; p.done = start + at; }
-        }
-        p.state = "downloading";
-        if (at < f.bytes) {
-          const quiet = new AbortController();
-          let timer = setTimeout(() => quiet.abort(), 60_000);
-          const res = await fetch(url, { headers: at ? { range: `bytes=${at}-` } : {}, signal: AbortSignal.any([signal, quiet.signal]) });
-          if (!res.ok || !res.body) { clearTimeout(timer); throw Object.assign(new Error(`Download failed (HTTP ${res.status}).`), { final: res.status < 500 && res.status !== 429 && res.status !== 408 }); }
-          if (at && res.status !== 206) { clearTimeout(timer); await res.body.cancel(); fs.rmSync(part); throw new Error("the server cannot continue a download"); }
-          const out = fs.createWriteStream(part, { flags: "a" });
-          let failed: Error | null = null;
-          out.on("error", (e) => (failed = e));
-          let mark = Date.now(), since = 0;
-          try {
-            for await (const c of res.body as any as AsyncIterable<Uint8Array>) {
-              clearTimeout(timer);
-              timer = setTimeout(() => quiet.abort(), 60_000);
-              if (failed) throw Object.assign(failed as Error, { final: true });
-              hash.update(c);
-              at += c.length;
-              since += c.length;
-              p.done = start + at;
-              if (!out.write(c)) await new Promise<void>((r) => { const go = () => { out.off("drain", go); out.off("error", go); r(); }; out.once("drain", go); out.once("error", go); });
-              const now = Date.now();
-              if (now - mark > 1000) { p.perSecond = (since * 1000) / (now - mark); mark = now; since = 0; }
-            }
-          } finally {
-            clearTimeout(timer);
-            await new Promise<void>((r) => { out.once("close", () => r()); out.end(); if (out.destroyed) r(); });
-          }
-        }
-        if (at < f.bytes) throw new Error("the connection ended early");
-        if (at !== f.bytes || (f.sha256 && hash.digest("hex") !== f.sha256)) {
-          fs.rmSync(part, { force: true });
-          throw Object.assign(new Error("The downloaded file was damaged, so it was removed. Try again."), { final: true });
-        }
-        fs.renameSync(part, target);
-        return;
-      } catch (e: any) {
-        if (signal.aborted || e.final || attempt >= 6) throw e;
-        p.done = start;
-        await new Promise((r) => setTimeout(r, Math.min(15_000, 500 * 2 ** attempt)));
+/** Continues where a broken download stopped, and keeps only a file whose checksum is right. */
+export async function fetchFile(url: string, f: HubFile, target: string, p: Progress, signal: AbortSignal): Promise<void> {
+  if (fs.existsSync(target) && fs.statSync(target).size === f.bytes) { p.done += f.bytes; return; }
+  const part = `${target}.part`, start = p.done;
+  for (let attempt = 0; ; attempt++) {
+    const hash = createHash("sha256");
+    let at = 0;
+    try {
+      if (fs.existsSync(part)) {
+        p.state = "checking"; // the part already here has to be read to verify the whole
+        for await (const c of fs.createReadStream(part, { signal })) { hash.update(c); at += c.length; p.done = start + at; }
       }
+      p.state = "downloading";
+      if (at < f.bytes) {
+        const quiet = new AbortController();
+        let timer = setTimeout(() => quiet.abort(), 60_000);
+        const res = await fetch(url, { headers: at ? { range: `bytes=${at}-` } : {}, signal: AbortSignal.any([signal, quiet.signal]) });
+        if (!res.ok || !res.body) { clearTimeout(timer); throw Object.assign(new Error(`Download failed (HTTP ${res.status}).`), { final: res.status < 500 && res.status !== 429 && res.status !== 408 }); }
+        if (at && res.status !== 206) { clearTimeout(timer); await res.body.cancel(); fs.rmSync(part); throw new Error("the server cannot continue a download"); }
+        const out = fs.createWriteStream(part, { flags: "a" });
+        let failed: Error | null = null;
+        out.on("error", (e) => (failed = e));
+        let mark = Date.now(), since = 0;
+        try {
+          for await (const c of res.body as any as AsyncIterable<Uint8Array>) {
+            clearTimeout(timer);
+            timer = setTimeout(() => quiet.abort(), 60_000);
+            if (failed) throw Object.assign(failed as Error, { final: true });
+            hash.update(c);
+            at += c.length;
+            since += c.length;
+            p.done = start + at;
+            if (!out.write(c)) await new Promise<void>((r) => { const go = () => { out.off("drain", go); out.off("error", go); r(); }; out.once("drain", go); out.once("error", go); });
+            const now = Date.now();
+            if (now - mark > 1000) { p.perSecond = (since * 1000) / (now - mark); mark = now; since = 0; }
+          }
+        } finally {
+          clearTimeout(timer);
+          await new Promise<void>((r) => { out.once("close", () => r()); out.end(); if (out.destroyed) r(); });
+        }
+      }
+      if (at < f.bytes) throw new Error("the connection ended early");
+      if (at !== f.bytes || (f.sha256 && hash.digest("hex") !== f.sha256)) {
+        fs.rmSync(part, { force: true });
+        throw Object.assign(new Error("The downloaded file was damaged, so it was removed. Try again."), { final: true });
+      }
+      fs.renameSync(part, target);
+      return;
+    } catch (e: any) {
+      if (signal.aborted || e.final || attempt >= 6) throw e;
+      p.done = start;
+      await new Promise((r) => setTimeout(r, Math.min(15_000, 500 * 2 ** attempt)));
     }
   }
 }

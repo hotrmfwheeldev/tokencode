@@ -9,16 +9,18 @@ import { readLayout, type Layout } from "./gguf";
 import { freeNow, type Free } from "./hardware";
 import { estimate, measured } from "./hub";
 import { startServer, stopServer } from "./launcher";
-import { launchArgs, LOCAL_PORT, modelSettings, saveSettings, type LocalModel } from "./models";
+import { cudaServer, launchArgs, LOCAL_PORT, modelSettings, saveSettings, type LocalModel } from "./models";
 
 const GiB = 1024 ** 3, STEP = 4096;
 /** Under this an agent keeps having to summarise, so it is used even when memory is short. */
-const SMALL = 16384, USUAL = 32768, MOST = 131072;
+const SMALL = 16384, USUAL = 32768, MOST = 131072, CACHED = 49152;
 
 /** The largest context that fits in `free` without making replies over 10% slower than the usual size does. */
 export function chooseContext(l: Layout, free: Free, limit = Infinity): { context: number; tight: boolean } {
   const top = Math.min(l.context, MOST, limit);
-  const at = (c: number) => estimate(l, free, c), fits = (c: number) => at(c).needs <= free.vram + free.memory;
+  const at = (c: number) => estimate(l, free, c), fits = (c: number) => at(c).needs <= free.vram + free.memory && roomy(c);
+  // Graphics memory that the context takes is lost to the expert cache, which is what makes these models quick.
+  const roomy = (c: number) => !l.experts || !free.vram || c <= CACHED || at(c).needs <= free.vram;
   const sizes = [top];
   for (let c = Math.ceil(top / STEP) * STEP - STEP; c >= SMALL; c -= STEP) sizes.push(c);
   const fitting = sizes.filter(fits);
@@ -40,7 +42,16 @@ async function shape(server: string, m: LocalModel): Promise<Layout> {
   return layout;
 }
 
-export interface Ready { context: number; note: string; whole: boolean; layout: Layout | null }
+/**
+ * What to use before `optimize` has run. Experts that do not fit the card are kept in memory, and the busy ones
+ * copied to it. That needs room for all of them in memory, and has been reported to pay off on CUDA.
+ */
+export function usual(l: Layout, whole: boolean, free: Free, cuda: boolean): string[] {
+  if (!cuda || whole || !l.experts || l.experts > free.memory) return [];
+  return ["--moe-cache-fit", ...(l.mtp ? ["--spec-type", "draft-mtp"] : [])];
+}
+
+export interface Ready { context: number; note: string; whole: boolean; layout: Layout | null; args: string[] }
 /** Call this while no model is loaded, or its memory counts as taken. */
 export async function fit(server: string, m: LocalModel, limit = Infinity, free?: Free): Promise<Ready> {
   try {
@@ -50,9 +61,11 @@ export async function fit(server: string, m: LocalModel, limit = Infinity, free?
     const { context, tight } = chooseContext(l, f, limit);
     const size = (n: number) => `${(Math.max(0, n) / GiB).toFixed(1)} GB`;
     const had = `${f.vram ? `${size(f.vram)} of graphics memory and ` : ""}${size(f.memory)} of memory`;
-    return { context, layout: l, whole: estimate(l, f, context).needs <= f.vram, note: tight ? `Little memory is free, so this model may be slow. Close other programs and load it again. Context: ${Math.round(context / 1024)}k.` : `Context: ${Math.round(context / 1024)}k, from ${had} free for the model.` };
+    const need = estimate(l, f, context).needs, whole = need <= f.vram, smaller = l.resident + l.lazy - (need - f.vram - f.memory);
+    const slow = `This model needs about ${size(need)} of memory and ${size(f.vram + f.memory)} is free, so parts of it are read from disk again and again, which is slow. Close other programs${smaller > l.lazy + GiB ? `, or choose a variant of at most ${size(smaller)} under Find models` : ""}. Context: ${Math.round(context / 1024)}k.`;
+    return { context, layout: l, whole, args: usual(l, whole, f, server === cudaServer()), note: tight ? slow : `Context: ${Math.round(context / 1024)}k, from ${had} free for the model.` };
   } catch {
-    return { context: Math.min(modelSettings()[m.file]?.context ?? USUAL, limit), note: "", whole: false, layout: null }; // an unusual file: llama.cpp may still read it
+    return { context: Math.min(modelSettings()[m.file]?.context ?? USUAL, limit), note: "", whole: false, layout: null, args: [] }; // an unusual file: llama.cpp may still read it
   }
 }
 
@@ -60,8 +73,16 @@ export async function fit(server: string, m: LocalModel, limit = Infinity, free?
 
 /** Tokens per second: reading, writing new code, and writing code that is largely in the conversation already. */
 export interface Speed { read: number; fresh: number; edit: number }
-export interface Tuned { args: string[]; before: Speed; after: Speed; at: number }
-export interface Trial { name: string; args: string[] }
+export interface Tuned { args: string[]; before: Speed; after: Speed; at: number; /** the llama.cpp that won, and all that were compared */ server?: string; servers?: string[] }
+/** `needs` and `unless` name a setting that must or must not be in use already. */
+export interface Trial { name: string; args: string[]; server?: string; needs?: string; unless?: string }
+
+/** Saved settings, if they were found with the llama.cpp that is used now. */
+export function settled(m: LocalModel, server: string): { server: string; args: string[] } | null {
+  const t = modelSettings()[m.file]?.speed;
+  if (!t || (t.servers ? !t.servers.includes(server) : server === cudaServer())) return null;
+  return { server: t.server && fs.existsSync(t.server) ? t.server : server, args: t.args };
+}
 
 /** Seconds for a typical step of a coding task. */
 export const seconds = (s: Speed) => 1500 / s.read + 200 / s.fresh + 100 / s.edit;
@@ -69,14 +90,18 @@ export const seconds = (s: Speed) => 1500 / s.read + 200 / s.fresh + 100 / s.edi
 const quicker = (a: Speed, b: Speed): Speed => ({ read: Math.max(a.read, b.read), fresh: Math.max(a.fresh, b.fresh), edit: Math.max(a.edit, b.edit) });
 
 /** Rounds of alternatives. The winner of one round is the starting point of the next. */
-export function rounds(l: Layout | null, whole: boolean, threads = os.availableParallelism()): Trial[][] {
+export function rounds(l: Layout | null, whole: boolean, threads = os.availableParallelism(), cuda?: string): Trial[][] {
   const guess: Trial[] = [{ name: "reusing text from the conversation", args: ["--spec-type", "ngram-map-k"] }, { name: "reusing longer text", args: ["--spec-default"] }];
-  if (l?.mtp) guess.push({ name: "the model's own guesses", args: ["--spec-type", "draft-mtp"] });
-  const out = [guess, [{ name: "larger batches", args: ["-ub", "1024"] }, { name: "the largest batches", args: ["-ub", "2048"] }]];
+  if (l?.mtp) guess.push({ name: "the model's own guesses", args: ["--spec-type", "draft-mtp"] }, { name: "both kinds of guesses", args: ["--spec-type", "draft-mtp,ngram-mod"] });
+  const cache = "--moe-cache-fit", experts = !whole && !!l?.experts; // it picks batches and threads itself
+  const out: Trial[][] = [guess];
+  if (l?.mtp) out.push([{ name: "shorter guesses", args: ["--spec-draft-n-max", "1"], needs: "draft-mtp" }]);
+  out.push([{ name: "larger batches", args: ["-ub", "1024"], unless: cache }, { name: "the largest batches", args: ["-ub", "2048"], unless: cache }]);
+  if (experts) out.unshift([{ name: "keeping busy experts on the graphics card", args: [cache], unless: cache }], [{ name: "sharing the experts with the processor", args: ["--moe-cache-cpu-share", "0.5"], needs: cache }]);
+  if (cuda) out.unshift([{ name: "the engine made for NVIDIA cards", args: [], server: cuda }, ...(experts ? [{ name: "the NVIDIA engine with busy experts on the card", args: [cache], server: cuda }] : [])]);
   if (whole) return out; // the rest is about the part that runs on the processor
-  if (l?.experts) out.unshift([{ name: "keeping busy experts on the graphics card", args: ["--moe-cache-fit"] }]);
   const counts = [...new Set([Math.floor(threads / 2), threads - 2])].filter((n) => n >= 2);
-  out.push(counts.map((n) => ({ name: `${n} processor threads`, args: ["-t", String(n)] })));
+  out.push(counts.map((n) => ({ name: `${n} processor threads`, args: ["-t", String(n)], unless: cache })));
   return out;
 }
 
@@ -118,63 +143,64 @@ async function time(signal: AbortSignal): Promise<Speed> {
     if (!(t?.predicted_per_second > 0 && t.prompt_per_second > 0)) throw new Error("no timings");
     return t;
   };
-  await ask("// warm up\n", 8);
+  await ask("// warm up\n", 32); // an expert cache fills during the first replies
   const edit = await ask(PROMPTS.edit, 128), fresh = await ask(PROMPTS.fresh, 128);
   return { read: edit.prompt_per_second, edit: edit.predicted_per_second, fresh: fresh.predicted_per_second };
 }
 
-export interface TuneOptions { signal: AbortSignal; progress?: (text: string) => void; limit?: number; budgetMs?: number; /** for tests */ trial?: (args: string[], signal: AbortSignal) => Promise<Speed> }
+export interface TuneOptions { signal: AbortSignal; progress?: (text: string) => void; limit?: number; budgetMs?: number; /** compare with this build too */ cuda?: string; /** for tests */ trial?: (args: string[], signal: AbortSignal, server: string) => Promise<Speed> }
 
 /** Takes some minutes. Leaves no server running. Throws when stopped; nothing is saved then. */
 export async function optimize(server: string, m: LocalModel, o: TuneOptions): Promise<Tuned> {
   await stopServer();
   const ready = await fit(server, m, o.limit);
-  const trial = o.trial ?? (async (args: string[], signal: AbortSignal) => {
+  const trial = o.trial ?? (async (args: string[], signal: AbortSignal, server: string) => {
     const command = launchArgs(server, m, ready.context, args).full;
     try {
       await startServer({ engine: "local", profile: m.name, base: `http://127.0.0.1:${LOCAL_PORT}/v1`, command, signal: o.signal });
       return await time(signal);
     } finally { await stopServer(); }
   });
-  const until = Date.now() + (o.budgetMs ?? 12 * 60_000), plan = rounds(ready.layout, ready.whole), total = plan.flat().length + 2;
+  const until = Date.now() + (o.budgetMs ?? 15 * 60_000), plan = rounds(ready.layout, ready.whole, undefined, o.cuda), total = plan.flat().length + 2;
   let step = 1;
   const say = (text: string) => o.progress?.(`Optimizing ${m.name}, test ${step} of ${total}: ${text}`);
   say("the standard settings");
-  const first = await trial([], o.signal);
-  let best = { args: [] as string[], speed: first };
+  const limited = () => AbortSignal.any([o.signal, AbortSignal.timeout(Math.max(30_000, until - Date.now()))]);
+  const first = await trial([], limited(), server);
+  let best = { args: [] as string[], speed: first, server };
   for (const round of plan) {
-    const from = best.args;
+    const from = best;
     for (const t of round) {
       step++;
-      if (Date.now() > until) continue;
+      if (Date.now() > until || (t.needs && !from.args.some((a) => a.includes(t.needs!))) || (t.unless && from.args.includes(t.unless))) continue;
       say(t.name);
-      const args = [...from, ...t.args];
+      const args = [...from.args, ...t.args], on = t.server ?? from.server;
       try {
-        const limited = () => AbortSignal.any([o.signal, AbortSignal.timeout(Math.max(30_000, until - Date.now()))]);
-        let speed = await trial(args, limited());
+        let speed = await trial(args, limited(), on);
         // Other programs and heat make single timings unreliable, so a close result is timed again.
         const ratio = seconds(speed) / seconds(best.speed);
-        if (ratio > 0.9 && ratio < 1.25) speed = quicker(speed, await trial(args, limited()));
-        if (seconds(speed) < seconds(best.speed) * 0.95) best = { args, speed };
+        if (ratio > 0.9 && ratio < 1.25) speed = quicker(speed, await trial(args, limited(), on));
+        if (seconds(speed) < seconds(best.speed) * 0.95) best = { args, speed, server: on };
       } catch { if (o.signal.aborted) throw new Error("Stopped. The settings were not changed."); } // not supported, or too little memory
     }
   }
   let before = first;
-  if (best.args.length) {
+  if (best.args.length || best.server !== server) {
     step = total;
     say("comparing the winner with the standard settings again");
-    before = quicker(first, await trial([], o.signal));
-    best.speed = quicker(best.speed, await trial(best.args, o.signal));
-    if (seconds(best.speed) > seconds(before) * 0.97) best = { args: [], speed: before };
+    before = quicker(first, await trial([], o.signal, server));
+    best.speed = quicker(best.speed, await trial(best.args, o.signal, best.server));
+    if (seconds(best.speed) > seconds(before) * 0.97) best = { args: [], speed: before, server };
   }
   if (o.signal.aborted) throw new Error("Stopped. The settings were not changed.");
-  const result = { args: best.args, before, after: best.speed, at: Date.now() };
+  const result = { args: best.args, before, after: best.speed, at: Date.now(), server: best.server, servers: [server, ...(o.cuda ? [o.cuda] : [])] };
   saveSettings(m.file, { speed: result });
   return result;
 }
 
 export function summary(t: Tuned): string {
-  if (!t.args.length) return `The standard settings are already the quickest: ${t.after.fresh.toFixed(1)} tokens/s for new code.`;
+  const changed = !!t.server && t.server !== t.servers?.[0];
+  if (!t.args.length && !changed) return `The standard settings are already the quickest: ${t.after.fresh.toFixed(1)} tokens/s for new code.`;
   const part = (what: string, a: number, b: number) => `${what} ${a.toFixed(a < 100 ? 1 : 0)} → ${b.toFixed(b < 100 ? 1 : 0)}`;
-  return `A typical step is ${(seconds(t.before) / seconds(t.after)).toFixed(1)} times as fast. Tokens/s: ${[part("reading", t.before.read, t.after.read), part("new code", t.before.fresh, t.after.fresh), part("edits", t.before.edit, t.after.edit)].join(", ")}.`;
+  return `${changed ? "The engine made for NVIDIA cards is quicker and is now used. " : ""}A typical step is ${(seconds(t.before) / seconds(t.after)).toFixed(1)} times as fast. Tokens/s: ${[part("reading", t.before.read, t.after.read), part("new code", t.before.fresh, t.after.fresh), part("edits", t.before.edit, t.after.edit)].join(", ")}.`;
 }

@@ -22,8 +22,8 @@ See README.md for features.
 - Windows: `installer/test.ps1` runs on a GitHub Windows machine before each release (install over an old version, start the
   page, grade, uninstall). Not tested there (folder picker, taskkill,
   Git Bash/cmd quoting, bundled Vulkan llama.cpp b13806, shutdown on console close).
-- Real model: one small task only (Inkling 2 Mini UD-IQ1_S, llama.cpp b13806, Linux, no graphics card). Never
-  Qwen4 or Muse Glimmer, a graphics card, Atomic Chat or Strata.
+- Real model: one small task only (Inkling 2 Mini UD-IQ1_S, llama.cpp b13806, Linux, no graphics card). Never a
+  task with Qwen4 or Muse Glimmer, a graphics card, Atomic Chat or Strata.
 - Image input to a vision model was tested with a mock only.
 - Screen control: capture, focus, clicks and typing were tested in Wine only. Listing controls (UI
   Automation) and starting apps from the Start menu are compile-checked only, as is building with csc.exe.
@@ -33,8 +33,11 @@ See README.md for features.
   llama-fit-params within 3 MB for that model.
 - Basalt: setup, self-check, configs and its server in mock mode were run on Linux without a card. Never with a
   model, a card or on Windows. Which file fits comes from its guides, not from a measurement.
-- Optimizer: run with a real 1.5B model on Linux without a card (edits 21 → 88 tokens/s). Never with a graphics card, a
-  mixture of experts or `--moe-cache-fit`; free graphics memory has only been read from sample output.
+- Optimizer: run with a real 1.5B model on Linux without a card (edits 21 → 88 tokens/s). Never with a graphics card,
+  so `--moe-cache-fit` has never done anything here. Qwen4 UD-IQ1_S accepts every setting tried (9.9 → 13.0 tokens/s with
+  `draft-mtp`, no card); free graphics memory has only been read from sample output.
+- CUDA build of llama.cpp: download and unpacking run on a Windows machine without a card before each release. It has never
+  run a model or found a card here. That it is quicker on 8 GB cards comes from other people's reports.
 - Benchmark: run with scripted models only, never a real one.
 - Updates: download and checksum tested with the real v0.2.1 release, install and reopen in Wine. Never on Windows.
 - No speed or success-rate comparison with OpenCode.

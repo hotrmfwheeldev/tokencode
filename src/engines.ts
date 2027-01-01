@@ -3,8 +3,8 @@ import type { Config } from "./types";
 
 import { BASALT_PORT, profiles } from "./basalt";
 import { active, serving, startServer, stopServer } from "./launcher";
-import { fit } from "./tune";
-import { findLlamaServer, findModels, launchArgs, LOCAL_PORT, modelSettings, rememberModel, type LocalModel } from "./models";
+import { fit, settled } from "./tune";
+import { findLlamaServer, findModels, launchArgs, LOCAL_PORT, rememberModel, type LocalModel } from "./models";
 
 export interface Engine { name: string; base: string; apiKey?: string; start?: string; models?: Record<string, string | string[]>; fallback?: Record<string, string[]> }
 
@@ -50,6 +50,12 @@ export function localModel(cfg: Config, name: string): { server: string; model: 
   localEngine(cfg);
   const s = scans.get(cfg), model = s?.found.find((m) => m.name === name);
   return s?.server && model ? { server: s.server, model } : null;
+}
+/** Every model file tokencode can start, and the llama.cpp it would use. */
+export function localModels(cfg: Config): { server: string; models: LocalModel[] } | null {
+  localEngine(cfg);
+  const s = scans.get(cfg);
+  return s?.server ? { server: s.server, models: s.found } : null;
 }
 export const contextLimit = (cfg: Config) => (cfg.autoContext ? Infinity : remember(cfg).maxContextTokens); // not the size of the last model
 
@@ -164,10 +170,11 @@ export async function selectModel(
   let tuned = command, plain = profile ? engine.fallback?.[profile] : undefined;
   if (local && !(await serving(name, profile!))) {
     await stopServer(); // first, so that its memory counts as free
-    const f = await fit(local.server, local.model, contextLimit(cfg));
+    const known = settled(local.model, local.server), server = known?.server ?? local.server;
+    const f = await fit(server, local.model, contextLimit(cfg));
     if (f.note) opts.status?.(f.note);
-    tuned = launchArgs(local.server, local.model, f.context, modelSettings()[local.model.file]?.speed?.args).full;
-    plain = launchArgs(local.server, local.model, Math.max(8192, Math.floor(f.context / 2))).minimal;
+    tuned = launchArgs(server, local.model, f.context, known?.args ?? f.args).full;
+    plain = launchArgs(server, local.model, Math.max(8192, Math.floor(f.context / 2))).minimal;
   }
   try {
     if (!local || !(await serving(name, profile!))) await start(tuned);

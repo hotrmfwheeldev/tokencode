@@ -51,6 +51,10 @@ jobs:
         run: |
           gh release download --pattern tokencode-setup.exe --dir old
           installer\test.ps1 -Old old\tokencode-setup.exe -New new\tokencode-setup.exe -Version ${{ needs.build.outputs.version }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun installer/test-cuda.ts
   release:
     needs: [build, windows]
     runs-on: ubuntu-latest

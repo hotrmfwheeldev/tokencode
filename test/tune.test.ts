@@ -5,7 +5,10 @@ import path from "node:path";
 import type { Layout } from "../src/gguf";
 import { judgeFree } from "../src/hardware";
 import { launchArgs, modelSettings, saveSettings } from "../src/models";
-import { chooseContext, fit, optimize, rounds, type Speed } from "../src/tune";
+import { parseNvidia } from "../src/hardware";
+import { missing, suits } from "../src/cuda";
+import { cudaDir, cudaReady, cudaServer, findLlamaServer } from "../src/models";
+import { chooseContext, fit, optimize, rounds, settled, summary, usual, type Speed } from "../src/tune";
 
 const GiB = 1024 ** 3;
 const moe: Layout = { arch: "x", context: 262144, resident: 11 * GiB, experts: 9.5 * GiB, active: 1 / 16, lazy: 0, bits: 2.5, perToken: 60_000, window: 0, passes: 1 };
@@ -21,6 +24,7 @@ test("context follows the free memory", () => {
   expect(sizes[1]).toBeLessThanOrEqual(sizes[0]!);
   expect(sizes[2]).toBeLessThan(sizes[0]!);
   expect(chooseContext(moe, free(20, 30)).context).toBe(131072);
+  expect(chooseContext(moe, free(6, 30)).context).toBe(49152); // the rest of the card is for the expert cache
   expect(chooseContext(moe, free(2, 4))).toEqual({ context: 16384, tight: true });
 });
 test("context stops growing when it would push a dense model off the card", () => {
@@ -77,4 +81,48 @@ test("stopping changes nothing", async () => {
 });
 test("a file that cannot be read still gets a context size", async () => {
   expect(await fit("/nowhere/llama-server", { ...model, file: "/nowhere/other.gguf" })).toMatchObject({ context: 32768, layout: null });
+});
+
+test("the NVIDIA engine is for cards from the GTX 900 to the RTX 40 series with a recent driver", () => {
+  const card = (name: string, driver: string, arch: string) => suits(parseNvidia(`0, ${name}, 8188, ${driver}, ${arch}\n`));
+  expect(card("NVIDIA GeForce RTX 4060 Laptop GPU", "621.01", "8.9")).toBe(true);
+  expect(card("NVIDIA GeForce RTX 4060 Laptop GPU", "537.58", "8.9")).toBe(false);
+  expect(card("NVIDIA GeForce RTX 5070", "621.01", "12.0")).toBe(false);
+  expect(suits([])).toBe(false);
+});
+test("before optimizing, the expert cache is used only on CUDA and when the experts fit in memory", () => {
+  const l = { ...moe, mtp: true };
+  expect(usual(l, false, free(6, 12), true)).toEqual(["--moe-cache-fit", "--spec-type", "draft-mtp"]);
+  for (const [whole, mem, cuda] of [[false, 12, false], [false, 8, true], [true, 12, true]] as const) expect(usual(l, whole, free(6, mem), cuda)).toEqual([]);
+  expect(usual(dense, false, free(3, 12), true)).toEqual([]);
+});
+test("both engines are compared, and the winner is used from then on", async () => {
+  const cuda = path.join(home, "cuda-server"), old = "/nowhere/llama-server", m = { ...model, file: "/nowhere/two.gguf" };
+  fs.writeFileSync(cuda, "");
+  const run = (gain: number) => optimize(old, m, { cuda, signal: new AbortController().signal, trial: async (_a, _s, server) => (server === cuda ? { read: 300 * gain, fresh: 20 * gain, edit: 20 * gain } : base) });
+  const won = await run(4);
+  expect(won).toMatchObject({ args: [], server: cuda, before: base });
+  expect(summary(won)).toContain("NVIDIA cards is quicker");
+  expect(settled(m, cuda)).toEqual({ server: cuda, args: [] });
+  const lost = await run(0.5);
+  expect(lost.server).toBe(old);
+  expect(summary(lost)).toContain("already the quickest");
+  expect(settled(m, "/another/build")).toBeNull(); // not among those compared
+});
+test("settings of the expert cache build on it, and it replaces batch and thread trials", () => {
+  const all = rounds({ ...moe, mtp: true }, false, 16, "/c").flat();
+  expect(all[0]!.server).toBe("/c");
+  expect(all.find((t) => t.args.includes("--moe-cache-cpu-share"))!.needs).toBe("--moe-cache-fit");
+  expect(all.filter((t) => t.args[0] === "-t" || t.args[0] === "-ub").every((t) => t.unless === "--moe-cache-fit")).toBe(true);
+});
+test("the NVIDIA engine counts only after its setup finished", async () => {
+  fs.mkdirSync(cudaDir(), { recursive: true });
+  const exe = path.join(cudaDir(), process.platform === "win32" ? "llama-server.exe" : "llama-server"), own = path.join(home, "own");
+  fs.writeFileSync(exe, ""); fs.writeFileSync(own, "");
+  expect(cudaServer()).toBeNull();
+  fs.writeFileSync(cudaReady(), "");
+  expect(cudaServer()).toBe(exe);
+  expect(findLlamaServer(own)).toBe(own);
+  expect(await missing(exe)).toBe(false);
+  fs.rmSync(cudaDir(), { recursive: true });
 });

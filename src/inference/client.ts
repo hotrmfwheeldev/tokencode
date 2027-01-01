@@ -20,6 +20,8 @@ import { estimateTokens } from "../util";
 export interface ChatParams {
   messages: ChatMessage[];
   tools?: OpenAIToolSpec[];
+  /** the tools are shown but may not be used */
+  noTools?: boolean;
   signal?: AbortSignal;
   onContent?: (delta: string) => void;
   onReasoning?: (delta: string) => void;
@@ -138,7 +140,7 @@ export class InferenceClient {
       };
       if (params.tools && params.tools.length > 0) {
         body.tools = params.tools;
-        body.tool_choice = "auto";
+        body.tool_choice = params.noTools ? "none" : "auto"; // still sent, so that what the server has read already stays valid
       }
       if (!this.plain.has(this.cfg.endpoint)) {
         if (this.cfg.sendCachePrompt) body.cache_prompt = true;

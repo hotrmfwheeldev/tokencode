@@ -8,6 +8,7 @@
  * The loop continues WITHOUT user input after tool results. Cancellation,
  * repeated-call loop guards and compaction happen at safe points.
  */
+import { justTalk, TALK } from "./talk";
 import { typoNote, typos } from "./typos";
 import { finishCall } from "./inference/cutoff";
 import { LOOSER } from "./inference/loops";
@@ -189,6 +190,9 @@ export class Agent {
         this.ui.note(`Read ${slips.map((t) => `"${t.typed}" as ${t.meant}`).join(", ")}.`);
       }
 
+      const talk = !images?.length && !attached && justTalk(userText);
+      if (talk) ctxMgr.addNote(TALK);
+
       const system = systemMessage(cfg, cfg.fallbackToolParse);
       if (ctxMgr.all().length === 0 || (ctxMgr.all()[0] as any)?.kind !== "system") {
         ctxMgr.setSystem(system);
@@ -211,6 +215,7 @@ export class Agent {
           res = await client.chat({
             messages: ctxMgr.messages(),
             tools: registry.toOpenAI(),
+            noTools: talk,
             signal: controller.signal,
             sampling: loops ? LOOSER[loops - 1] : undefined,
             onContent: (d) => { this.ui.now?.("Writing the reply"); this.ui.streamDelta(d); },

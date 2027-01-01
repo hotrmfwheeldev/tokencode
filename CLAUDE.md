@@ -51,6 +51,10 @@ See README.md for features.
   for models that can be on the card whole, and `usual()` then forces them there.
 - `usual()` follows the launcher of a user with an RTX 4060 (Qwen4 IQ1_S: 32 layers of experts in memory, found by hand; the
   formula gives 34). Nobody has timed tokencode's own version of it on a card yet.
+- Plain writing: Dory 4B opened `basket.ts` to write a story about a dragon. `src/talk.ts` recognises writing and small talk, and
+  such a message gets a note and `tool_choice: "none"`. The tools are still sent, or the server would read everything again.
+  When in doubt it is project work. General questions are covered by the system prompt alone. Both checked with Dory 4B.
+- A user measured 50 tokens/s with Dory 4B on an RTX 4060 with 0.9.4 (10 before).
 - Typos: `src/typos.ts` tells the model what a misspelled tool name means. `WORDS` holds the English words that are one slip
   from a name; after adding a name, compare it with a word list again. Dory 4B still took "fabrioc" for an unknown tool with
   only the rule in the prompt.

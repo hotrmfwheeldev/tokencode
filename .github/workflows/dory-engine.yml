@@ -28,6 +28,7 @@ jobs:
           & "$env:RUNNER_TEMP\vulkan.exe" --accept-licenses --default-answer --confirm-command install | Out-Host
           "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" >> $env:GITHUB_ENV
           "C:\VulkanSDK\$env:VULKAN_VERSION\bin" >> $env:GITHUB_PATH
+          choco install llvm --version=22.1.8 -y --no-progress # the OpenMP that llama.cpp fetches needs this one
           "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y }
       - name: Build

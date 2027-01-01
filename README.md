@@ -261,7 +261,7 @@ After a model loads or a chat is opened, tokencode lets the server read its inst
 the first reply starts sooner. With Qwen4 on a 4-core computer without a graphics card the first reply started after 1
 second instead of 67. This happens only with a model server on this computer.
 
-**Nothing is read twice.** When you leave a chat, change the model or its context size, or close tokencode, what the model has
+**Nothing is read twice.** During a chat the model reads only what is new, also after files changed. When you leave a chat, change the model or its context size, or close tokencode, what the model has
 read of a longer chat (from about 3,000 tokens, tool descriptions not counted) is saved in `~/.tokencode/read`. Opening the chat again with the same model loads it
 back, which took 0.2 seconds with Qwen4, instead of reading everything again. This works for model files that tokencode starts
 with its own settings. The files are large (about 1 GB for 50,000 tokens of Qwen4): all of them together stay under 6 GB, 15 GB of
@@ -372,7 +372,9 @@ Keep commands in the foreground (no `&`, `nohup` or `--daemon`) so tokencode can
 
 ## Changes in behaviour
 
-- Destructive commands ask first (`approval`: `risky`, `all`, `off`; flag `--allow-risky`).
+- Commands run without asking unless they could destroy something or reach outside the project (`approval`: `risky`, `all`, `off`;
+  flag `--allow-risky`). Deleting `node_modules` and similar folders, paths into the project, and risky words in a commit message or in
+  code written to a file are fine. It is a check by patterns, not a sandbox.
   The check is pattern-based and is not a sandbox. In `-p` mode they are refused.
 - Only `<tool_call>` blocks outside code fences run from plain text. `looseToolParse: true`
   restores the old guessing of bare JSON, which can execute quoted examples.

@@ -191,14 +191,9 @@ export class Agent {
     };
 
     try {
-      // Refresh the repo map if tools changed files since the last turn.
-      const fresh: RepoScan | null = await repo.refreshIfDirty();
-      if (fresh) {
-        ctxMgr.setEnv(buildEnvMessage(cfg, fresh));
-        this.ui.note("repo map refreshed");
-      }
-
+      const scan: RepoScan | null = (await repo.refreshIfDirty()) ?? repo.current;
       shorten(); // the chat may come from a model with a larger context
+      if (scan) ctxMgr.describe(buildEnvMessage(cfg, scan));
       ctxMgr.addUser(userText, cfg.vision ? images : undefined);
       const attached = attachment(toolCtx.root, userText);
       if (attached) ctxMgr.addNote(attached);

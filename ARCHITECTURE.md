@@ -63,14 +63,13 @@ therefore keeps the prompt shaped as:
 
 ```
 [system prompt — compile-time constant, byte-identical]
-[env message — repo map + date; replaced only when the repo hash changes]
+[env message — repo map + date; fixed for the whole chat, and saved with it]
 [history — append-only between compactions]
 ```
 
 - The system prompt contains **no timestamps or dynamic values**.
-- The repo map lives in its own message so refreshing it never rewrites the
-  system prompt, and it is refreshed only between turns when the scanner's
-  content hash actually changed.
+- When files change, the repo map is not rewritten: everything behind it would be read again (up to 0.12.1 that happened after every
+  turn with an edit). `ContextManager.describe` adds a note with what is new; only compaction puts in a fresh map.
 - Compaction triggers at `compactTrigger × maxContextTokens` (between steps, after a reply and before a new message; counted
   as the engine counts, see `ContextManager.measured`) and works in
   passes: (1) stub old tool results in place (`[compacted] read_file → 3000

@@ -86,3 +86,32 @@ export function buildEnvMessage(cfg: Config, scan: RepoScan): ChatMessage {
   lines.push("The repo map is a summary; use read_file and search_code for details. It may be stale after edits — re-check when unsure.");
   return { role: "system", content: lines.join("\n") };
 }
+
+/**
+ * What is new in an overview of the project, in a few lines, or null. Sizes and counts do not matter. Where a list was cut
+ * short nothing is said, as a file may only have moved out of view.
+ */
+export function overviewChanges(before: string, now: string): string | null {
+  const parse = (text: string) => {
+    const facts = new Map<string, string>(), lists = new Map<string, Set<string>>([["", new Set()]]), cut = new Set<string>();
+    let map = false, dir = "";
+    for (const line of text.split("\n")) {
+      const fact = line.match(/^(\w+): (.*)$/), folder = line.match(/^(\S.*\/) {2}\(\d+ files/);
+      if (/^<\/?repo_map>$/.test(line)) map = !map;
+      else if (!map) { if (fact && fact[1] !== "languages") facts.set(fact[1]!, fact[2]!); }
+      else if (/^\s*… \+/.test(line)) cut.add(dir);
+      else if (folder) lists.set((dir = folder[1]!), new Set());
+      else if (line.startsWith("…")) cut.add("*");
+      else if (/ \(\d+[Bk]\)$/.test(line)) lists.get(dir)!.add(dir + line.trim().replace(/ \(\d+[Bk]\)$/, ""));
+    }
+    return { facts, lists, cut };
+  };
+  const a = parse(before), b = parse(now), out: string[] = [];
+  const only = (x: typeof a, y: typeof a) => (y.cut.has("*") || x.cut.has("*") ? [] : [...x.lists].flatMap(([dir, files]) => (x.cut.has(dir) || y.cut.has(dir) ? [] : [...files].filter((f) => !y.lists.get(dir)?.has(f)))));
+  const some = (names: string[]) => names.slice(0, 30).join(", ") + (names.length > 30 ? ` and ${names.length - 30} more` : "");
+  const added = only(b, a), gone = only(a, b);
+  if (added.length) out.push(`new files: ${some(added)}`);
+  if (gone.length) out.push(`no longer there: ${some(gone)}`);
+  for (const [key, value] of b.facts) if (a.facts.get(key) !== value) out.push(`${key}: ${value}`);
+  return out.length ? out.join("\n") : null;
+}

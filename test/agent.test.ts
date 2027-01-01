@@ -72,6 +72,28 @@ describe("agent loop", () => {
     });
   });
 
+  test("after files changed, a turn only adds to what the engine has read", async () => {
+    const sent: string[] = [];
+    const write = (body: any, n: number): MockChunk[] => {
+      sent.push(body.messages.map((m: any) => JSON.stringify(m)).join("\n"));
+      return n % 2 ? [{ tool: { index: 0, id: `w${n}`, name: "edit_file", args: JSON.stringify({ path: `src/part${n}.ts`, content: `export const part = ${n};\n` }) } }, { finish: "tool_calls" }] : [{ content: `Done ${n}.` }, { finish: "stop" }];
+    };
+    await withEngine((body: any, st) => write(body, st.count), undefined, async (h) => {
+      for (const text of ["make a game", "add a car", "add a horn"]) await h.agent.runTurn(text, h.ctxMgr);
+      expect(sent).toHaveLength(6);
+      for (let i = 1; i < sent.length; i++) expect(sent[i]!.startsWith(sent[i - 1]!)).toBe(true);
+      expect(sent[2]).toContain("new files: src/part1.ts");
+      // the same chat, opened again later
+      const saved = JSON.parse(JSON.stringify(h.ctxMgr.snapshot()));
+      h.ctxMgr.setEnv({ role: "system", content: "<env>\ntoday: 2030-01-01\n</env>" });
+      h.ctxMgr.resetConversation();
+      expect(JSON.stringify(h.ctxMgr.messages())).toContain("2030-01-01"); // a new chat knows the project as it is
+      h.ctxMgr.restore(saved);
+      await h.agent.runTurn("add a radio", h.ctxMgr);
+      expect(sent[6]!.startsWith(sent[5]!)).toBe(true);
+    });
+  });
+
   test("a chat from a model with a larger context is shortened before the next message", async () => {
     const sizes: number[] = [];
     await withEngine((body: any) => { sizes.push(JSON.stringify(body.messages).length); return [{ content: "Fine. ".repeat(400) }, { finish: "stop" }]; }, { maxContextTokens: 200_000 }, async (h) => {

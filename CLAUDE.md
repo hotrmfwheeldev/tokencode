@@ -70,6 +70,8 @@ See README.md for features.
   the first time, so those numbers are too low. `Speed.long` is timed with about 9,000 tokens once warm. A batch costs about half a second
   for bringing in the experts plus the tokens themselves (from 725 and 1,500 tokens/s with 512 and 2048, lowvramlab.com), hence
   the trial with 4096. Nobody timed it on a card here.
+- A user saw a whole chat of 17,876 tokens read again at the next message (0.12.0): the repo map near the top was rewritten after every
+  turn that changed a file. Never change anything in front of the conversation; `test/agent.test.ts` compares whole requests.
 - `src/recall.ts` saves and loads the engine's state of a chat (`--slot-save-path`). Checked with the real Qwen4, its helper and another
   context size: 724 tokens, 0.2 s each way, the next answer right. llama.cpp does not check that it is the same model file, so the
   name holds a hash of it. Qwen4 saves 63 MB at each checkpoint, up to 32 by default (2 GB), hence `--ctx-checkpoints 6`.

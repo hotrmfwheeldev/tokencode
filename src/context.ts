@@ -15,11 +15,13 @@ import type {
   MsgKind,
   StoredMessage,
 } from "./types";
+import { overviewChanges } from "./prompt";
 import { estimateTokens, firstLine } from "./util";
 
 const MSG_OVERHEAD_TOKENS = 4;
 
 const SCREEN_NOTE = "the screen now";
+const CHANGED = "The project changed since the overview at the start";
 
 export class ContextManager {
   private msgs: StoredMessage[] = [];
@@ -27,6 +29,9 @@ export class ContextManager {
   private stepCounter = 0;
   /** What the engine counted beyond the estimate: tool descriptions, and text that takes more tokens than usual. */
   private extra = 0;
+  /** The project as it is now, and as far as this chat was told about it. */
+  private latest: ChatMessage | null = null;
+  private told = "";
 
   constructor(
     private cfg: Config,
@@ -40,8 +45,22 @@ export class ContextManager {
     else this.msgs.unshift(this.store(msg, "system"));
   }
 
-  /** Insert or replace the environment message (index after system). */
+  /** Insert or replace the environment message (index after system). Everything behind it then has to be read again, so a chat that goes on gets `describe`. */
   setEnv(msg: ChatMessage): void {
+    this.latest = msg;
+    this.place(msg);
+  }
+  /** Tells the chat what changed in the project. The overview at the start stays, as the engine has read it and all that follows. */
+  describe(msg: ChatMessage): void {
+    if (!this.msgs.some((m) => m.kind === "env")) return this.setEnv(msg);
+    const news = msg.content === this.told ? null : overviewChanges(this.told, msg.content);
+    this.latest = msg;
+    if (!news) return;
+    this.told = msg.content;
+    this.addNote(`${CHANGED}:\n${news}`);
+  }
+  private place(msg: ChatMessage): void {
+    this.told = msg.content;
     const stored = this.store(msg, "env");
     if (this.msgs[1]?.kind === "env") this.msgs[1] = stored;
     else if (this.msgs[0]?.kind === "system") this.msgs.splice(1, 0, stored);
@@ -80,13 +99,14 @@ export class ContextManager {
     }
   }
 
-  /** Conversation only: the system and environment messages are rebuilt on load. */
+  /** The conversation, and the overview it began with. The system message is rebuilt on load. */
   snapshot() {
     this.dropScreens(); // never saved to disk
-    return { msgs: this.msgs.filter((m) => m.kind !== "system" && m.kind !== "env"), turn: this.turnCounter, step: this.stepCounter };
+    return { msgs: this.msgs.filter((m) => m.kind !== "system" && m.kind !== "env"), turn: this.turnCounter, step: this.stepCounter, env: this.msgs.find((m) => m.kind === "env")?.msg.content, told: this.told };
   }
-  restore(data: { msgs: unknown[]; turn: number; step: number }): void {
+  restore(data: { msgs: unknown[]; turn: number; step: number; env?: string; told?: string }): void {
     this.resetConversation();
+    if (data.env) { this.place({ role: "system", content: data.env }); this.told = data.told ?? data.env; } // as the engine had read it
     this.msgs.push(...(data.msgs as StoredMessage[]));
     this.turnCounter = data.turn;
     this.stepCounter = data.step;
@@ -95,6 +115,7 @@ export class ContextManager {
   resetConversation(): void {
     // Keep system + env; drop everything else.
     this.msgs = this.msgs.filter((m) => m.kind === "system" || m.kind === "env");
+    if (this.latest) this.place(this.latest);
     this.turnCounter = 0;
     this.stepCounter = 0;
     this.extra = 0;
@@ -228,6 +249,12 @@ export class ContextManager {
       }
     }
 
+    if (this.filled() >= before) return null; // everything left is needed
+    // All of it is read again now, so this is the time for a fresh overview.
+    if (this.latest && this.msgs.some((m) => m.kind === "env")) {
+      this.msgs = this.msgs.filter((m) => m.kind !== "note" || !m.msg.content.includes(CHANGED));
+      this.place(this.latest);
+    }
     const report: CompactionReport = {
       tokensBefore: before,
       tokensAfter: this.filled(),
@@ -235,7 +262,6 @@ export class ContextManager {
       truncatedAssistant,
       droppedTurns,
     };
-    if (report.tokensAfter >= before) return null; // everything left is needed
     this.log.event("context.compact", { ...report });
     return report;
   }

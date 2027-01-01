@@ -47,7 +47,7 @@ export const runShellTool: ToolDef = {
     }
 
     const cmd = args.command;
-    const risk = riskOf(cmd);
+    const risk = riskOf(cmd, ctx.root);
     if (ctx.cfg.approval === "all" || (ctx.cfg.approval === "risky" && risk)) {
       if (!(await ctx.approve?.(cmd, risk ?? "shell command"))) {
         return { ok: false, output: `not executed: the user did not approve this command (${risk ?? "approval required"}). Do not work around the refusal.` };

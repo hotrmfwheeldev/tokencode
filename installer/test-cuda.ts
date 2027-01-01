@@ -13,4 +13,9 @@ let refused = false;
 try { await install(new AbortController().signal, () => {}); } catch (e: any) { refused = /did not find the graphics card/.test(e.message); }
 if (!refused || cudaServer() || fs.existsSync(cudaDir())) throw new Error("a build that finds no card must not be used");
 console.log("ok: without a card it is removed again");
+const dory = await import("../src/dory"), { doryServer } = await import("../src/models");
+const own = await dory.install(new AbortController().signal);
+const { supports } = await import("../src/hub");
+if (own !== doryServer() || !supports(own, "dory2")) throw new Error("the engine for Dory 2.0 is not in use");
+console.log("ok: the engine for Dory 2.0 is set up at", own);
 process.exit(0);

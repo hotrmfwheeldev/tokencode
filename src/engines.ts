@@ -5,8 +5,9 @@ import { BASALT_PORT, profiles } from "./basalt";
 import { launcherFor, launchers, runLauncher, servers, usedPort, useFor, type Launcher } from "./launchers";
 import { active, serving, startServer, stopServer } from "./launcher";
 import { fit, safe, settled } from "./tune";
+import * as dory from "./dory";
 import path from "node:path";
-import { findLlamaServer, findModels, launchArgs, LOCAL_PORT, rememberModel, type LocalModel } from "./models";
+import { findLlamaServer, findModels, isDory, launchArgs, LOCAL_PORT, rememberModel, type LocalModel } from "./models";
 
 export interface Engine { name: string; base: string; apiKey?: string; start?: string; models?: Record<string, string | string[]>; fallback?: Record<string, string[]>; /** the user's own start file */ launcher?: Launcher }
 
@@ -40,8 +41,8 @@ function localEngine(cfg: Config): Engine | null {
     ? {
         name: "local",
         base: `http://127.0.0.1:${LOCAL_PORT}/v1`,
-        models: Object.fromEntries(found.map((m) => [m.name, launchArgs(server!, m, context).full])),
-        fallback: Object.fromEntries(found.map((m) => [m.name, launchArgs(server!, m, context).minimal])),
+        models: Object.fromEntries(found.map((m) => [m.name, launchArgs(dory.serverFor(server!, m.file), m, context).full])),
+        fallback: Object.fromEntries(found.map((m) => [m.name, launchArgs(dory.serverFor(server!, m.file), m, context).minimal])),
       }
     : null;
   scans.set(cfg, { at: Date.now(), engine, server, found });
@@ -51,7 +52,7 @@ function localEngine(cfg: Config): Engine | null {
 export function localModel(cfg: Config, name: string): { server: string; model: LocalModel } | null {
   localEngine(cfg);
   const s = scans.get(cfg), model = s?.found.find((m) => m.name === name);
-  return s?.server && model ? { server: s.server, model } : null;
+  return s?.server && model ? { server: dory.serverFor(s.server, model.file), model } : null;
 }
 /** Every model file tokencode can start, and the llama.cpp it would use. */
 export function localModels(cfg: Config): { server: string; models: LocalModel[] } | null {
@@ -182,7 +183,11 @@ export async function selectModel(
   }
   if (engine.launcher) return runOwn(cfg, engine, engine.launcher, profile!, command, opts);
   const start = (cmd: string | string[]) => startServer({ engine: name, profile: profile ?? name, base: engine.base, apiKey: engine.apiKey, command: cmd, ...opts });
-  const local = name === "local" && profile ? localModel(cfg, profile) : null;
+  let local = name === "local" && profile ? localModel(cfg, profile) : null;
+  if (local && isDory(local.model.file) && dory.missing(local.server)) {
+    await dory.install(opts.signal ?? new AbortController().signal, opts.status);
+    local = localModel(cfg, profile!);
+  }
   let tuned = command, plain = profile ? engine.fallback?.[profile] : undefined;
   if (local && !(await serving(name, profile!))) {
     await stopServer(); // first, so that its memory counts as free

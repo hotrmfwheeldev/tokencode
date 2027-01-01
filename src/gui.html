@@ -747,7 +747,7 @@ function modelCard(m) {
       const d = el("div", "pick"), own = b.engine === "basalt"; d.append(el("span", "eng " + (own ? "basalt" : ""), own ? "Basalt" : "llama.cpp"), el("code", "", b.name));
       for (const t of [gb(b.bytes), kctx(b.fit.context) + " context", own ? "" : "~" + Math.round(b.fit.speed) + " tokens/s", p.vision ? "reads images" : ""]) if (t) d.append(el("span", "", t));
       out.push(d);
-      if (own && p.setup) out.push(el("p", "", "The first download also sets up Basalt (" + gb(p.setup) + ")."));
+      if (p.setup) out.push(el("p", "", "The first download also sets up " + (own ? "Basalt" : "a llama.cpp that can run it") + " (" + gb(p.setup) + ")."));
     } else out.push(el("p", "warn", "Too large for this computer. The smallest variant needs about " + gb(p.choices[0].needs) + " of memory."));
     const can = b && p.runs !== false;
     go.hidden = !can; go.onclick = () => start(b);

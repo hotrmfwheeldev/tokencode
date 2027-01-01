@@ -8,8 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import { readLayout, type Layout } from "./gguf";
 import * as basalt from "./basalt";
+import * as dory from "./dory";
 import { hardware, judge as judgeHardware, run, type Hardware } from "./hardware";
-import { findModels, saveSettings, type LocalModel } from "./models";
+import { findModels, isDory, saveSettings, type LocalModel } from "./models";
 
 const GB = 1e9, GiB = 1024 ** 3;
 export type Goal = "balanced" | "accuracy" | "speed" | "context";
@@ -251,11 +252,11 @@ export class Hub {
       return f ? { ...c, bytes: f.bytes } : null;
     }))).filter((c) => c !== null);
     const setup = basalt.installed() ? 0 : basalt.PARTS.reduce((n, p) => n + p.bytes, 0);
-    const runs = supports(this.server(), arch), usual = best && runs !== false ? strip(best) : null;
+    const runs = dory.runs(this.server(), arch), usual = best && runs !== false ? strip(best) : null;
     // On an RTX 50 card its own engine wins, unless accuracy or context is what matters and llama.cpp does better.
     const pack = extra[0], prefer = pack && (goal === "balanced" || goal === "speed" || !usual || pack.fit!.score >= usual.fit!.score);
     if (pack) return { repos, arch, runs: true, maxContext: from.context, vision: true, best: prefer ? pack : usual, choices: [...extra, ...(runs === false ? [] : list.map(strip))], setup };
-    return { setup: 0, repos, arch, runs, maxContext: from.context, vision: lists.some((l) => !!projector(l)), best: best ? strip(best) : null, choices: list.map(strip) };
+    return { setup: dory.missing(this.server(), arch) ? dory.SIZE : 0, repos, arch, runs, maxContext: from.context, vision: lists.some((l) => !!projector(l)), best: best ? strip(best) : null, choices: list.map(strip) };
   }
 
   private async packFile(repo: string, name: string): Promise<HubFile> {
@@ -328,10 +329,16 @@ export class Hub {
       const missing = wanted.reduce((n, f) => n + Math.max(0, f.bytes - have(target(f)) - have(`${target(f)}.part`)), 0);
       room(dir, missing);
       for (const f of wanted) await fetchFile(this.url(repo, f.path), f, target(f), p, stop.signal);
-      p.state = "tuning";
       const main = target(v.parts[0]!);
+      if (isDory(main) && dory.missing(this.server())) {
+        p.name = "the engine for Dory 2.0";
+        p.total += dory.SIZE;
+        await dory.install(stop.signal, undefined, p);
+        p.name = name;
+      }
+      p.state = "tuning";
       const hw = withImage(await this.machine(), image), l = await this.layoutOf(v);
-      const server = this.server();
+      const usual = this.server(), server = usual && dory.serverFor(usual, main);
       const context = (server && (await measure(server, main, l, hw, goal, limit))) || rate(l, hw, goal, limit)?.context || Math.min(16384, l.context, limit);
       if (stop.signal.aborted) throw new Error("cancelled");
       saveSettings(main, { context });

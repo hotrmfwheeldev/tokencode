@@ -1,4 +1,5 @@
 /** Reads the start of a GGUF file: what the model is and how its bytes are used. Never loads the weights. */
+import { DORY_LOOPS } from "./models";
 
 export interface Layout {
   arch: string;
@@ -115,6 +116,17 @@ export function layout(headers: Header[]): Layout {
     // 16 bits per value. A sliding layer keeps its window and the batch being read.
     if (span && Array.isArray(sliding) && sliding[i]) window += n * h * (keySwa + valSwa) * 2 * (span + 512);
     else perToken += n * h * (key + val) * 2;
+  }
+  // Dory 2.0 repeats its middle layers, and keeps context only for those marked * (tokencode asks for two passes).
+  const pattern = get("layer_pattern");
+  if (arch === "dory2" && typeof pattern === "string") {
+    const first = max(get("input_layer_count")), again = first + max(get("recurrent_layer_count"));
+    perToken = runs = 0;
+    for (let i = 0; i < pattern.length; i++) {
+      const n = i >= first && i < again ? DORY_LOOPS : 1;
+      runs += n;
+      if (pattern[i] === "*") perToken += n * max(kv) * (key + val) * 2;
+    }
   }
   const total = max(get("expert_count")), used = max(get("expert_used_count"));
   return {

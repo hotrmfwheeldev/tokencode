@@ -7,11 +7,12 @@ import type { JobManager } from "./jobs";
 import type { ScreenControl } from "./screen";
 import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
 import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
-import { bundledServer, cudaServer, findLlamaServer, modelSettings } from "./models";
+import { bundledServer, cudaServer, findLlamaServer, isDory, modelSettings } from "./models";
 import * as boost from "./boost";
 import { load as usage } from "./hardware";
 import { optimize, summary, upToDate } from "./tune";
-import { FEATURED, supports, type Goal, type Hub } from "./hub";
+import * as dory from "./dory";
+import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
 import { addLauncher, copyRunning, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
@@ -203,12 +204,14 @@ export function startGui(ui: WebUI, d: Deps): string {
     ui.send("busy");
     const live = (text: string) => ui.send("tune", { text, live: true }), stopped = "Stopped. Models that had finished keep their new settings.";
     try {
-      if (await cudaMissing(localModels(d.cfg)?.server ?? null)) {
+      const picked = names.flatMap((n) => localModel(d.cfg, n) ?? []);
+      if (picked.some((m) => isDory(m.model.file)) && dory.missing(localModels(d.cfg)?.server ?? null)) await dory.install(stop.signal, live);
+      if (picked.some((m) => !isDory(m.model.file)) && (await cudaMissing(localModels(d.cfg)?.server ?? null))) {
         await installCuda(stop.signal, live);
         rescan(d.cfg);
       }
     } catch (e: any) {
-      ui.send("tune", { text: stop.signal.aborted ? stopped : `The engine for NVIDIA cards is not used: ${e.message}` });
+      ui.send("tune", { text: stop.signal.aborted ? stopped : `An engine could not be set up: ${e.message}` });
     }
     if (!stop.signal.aborted) { const t = await boost.auto(); if (t) ui.note(t); }
     for (const [i, name] of names.entries()) {
@@ -277,7 +280,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (url.pathname === "/engines") {
         const run = active();
         return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: d.cfg.maxContextTokens, list: await choices(d.cfg),
-          get: d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: supports(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [] });
+          get: d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [] });
       }
       if (url.pathname === "/verify" && req.method === "GET") return Response.json({ command: d.cfg.verify ?? "", suggestion: suggestVerify(d.root) });
       if (d.hub && url.pathname.startsWith("/hub/") && req.method === "GET") {
@@ -298,7 +301,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (url.pathname === "/optimize" && req.method === "GET") {
         const run = active(), m = run?.engine === "local" ? localModel(d.cfg, run.profile)?.model : null;
         const all = localModels(d.cfg);
-        return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !upToDate(x, all.server)).map((x) => x.name), download: (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
+        return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !upToDate(x, dory.serverFor(all.server, x.file))).map((x) => x.name), download: (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
       }
       if (url.pathname === "/load") return Response.json(await usage());
       if (url.pathname === "/boost" && req.method === "GET") {
@@ -397,7 +400,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         const run = active();
         if (run?.engine !== "local") return new Response("Load a model file first.", { status: 400 });
         const all = body.all === true ? localModels(d.cfg) : null;
-        void tune([run.profile, ...(all?.models ?? []).filter((m) => m.name !== run.profile && !upToDate(m, all!.server)).map((m) => m.name)]);
+        void tune([run.profile, ...(all?.models ?? []).filter((m) => m.name !== run.profile && !upToDate(m, dory.serverFor(all!.server, m.file))).map((m) => m.name)]);
       }
       else if (url.pathname === "/model") {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });

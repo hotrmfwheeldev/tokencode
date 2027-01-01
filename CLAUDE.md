@@ -40,8 +40,10 @@ See README.md for features.
   so `--moe-cache-fit` has never done anything here. Qwen4 UD-IQ1_S accepts every setting tried (9.9 → 13.0 tokens/s with
   `draft-mtp`, no card); free graphics memory has only been read from sample output.
 - The loop guard (`inference/loops.ts`) is tested with made-up text, never with a real model that got stuck.
-- Dory 2.0 (`dory2`) cannot run in llama.cpp b13806, nor in its main branch on 1 January 2027 (pull request 32766). The
-  uncensored one is in the menu, disabled until `supports()` finds it. Raising the llama.cpp version is then enough.
+- Dory 2.0 (`dory2`) is in no llama.cpp release (pull request 32766, checked 1 January 2027). `src/dory.ts` fetches a build of
+  the revision NVIDIA names, made by `.github/workflows/dory-engine.yml`, which answers a question with the real file on
+  Windows before it is published. Once the bundled llama.cpp supports `dory2`, `serverFor()` stops using it and it can go.
+  Two passes instead of the file's four (`DORY_LOOPS`). Never run on a graphics card.
 - Strata was considered as a bundled engine (December 2026 reports: 15-50% quicker on 8 GB cards). Left out: it locks the
   model in memory, and nobody reported it on 16 GB. It still works as the `strata` engine when installed by hand.
 - CUDA build of llama.cpp: download and unpacking run on a Windows machine without a card before each release. It has never

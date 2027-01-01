@@ -214,9 +214,12 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
 
 - Stopped or broken downloads continue where they left off.
 - Speeds are estimates for comparing variants, not measurements.
-- A model that the installed llama.cpp cannot run says so and has no Download button. Dory 2.0 is one, for now.
-- The model menu lists an uncensored Dory 2.0 4B in 4 bits (2.7 GB, made by a community member, not by NVIDIA). It becomes
-  a one-click download once the llama.cpp in use can run Dory 2.0.
+- A model that the installed llama.cpp cannot run says so and has no Download button.
+- Dory 2.0 runs in its own llama.cpp, as no llama.cpp release supports it yet. tokencode downloads that build once, with the
+  first Dory model, and uses it for Dory 2.0 only. It is built by this repository from the
+  [source NVIDIA's model card names](https://github.com/shan18/llama.cpp/tree/c7a2009584dce855eb7dece379010e89f1ceb521).
+- The model menu has an uncensored Dory 2.0 4B in 4 bits (2.7 GB, made by a community member, not by NVIDIA) as a one-click
+  download.
 - Models that need a Hugging Face account or approval cannot be downloaded.
 - `maxContextTokens` in your config caps the context size.
 

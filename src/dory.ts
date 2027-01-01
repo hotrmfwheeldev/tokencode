@@ -10,7 +10,7 @@ import { run } from "./hardware";
 import { claim, fetchFile, room, supports, type HubFile, type Progress } from "./hub";
 import { cudaDir, cudaServer, doryCudaDir, doryCudaServer, doryDir, doryReady, doryServer, DORY_VERSION, isDory } from "./models";
 
-const PART: HubFile = { path: `llama-dory-${DORY_VERSION}-win-vulkan-x64.zip`, bytes: 28_528_044, sha256: "f2d19152f833b56cb5dd66a274dbf144caf0c2b1558e0053693665819cdf1831" };
+const PART: HubFile = { path: `llama-dory-${DORY_VERSION}-win-vulkan-x64.zip`, bytes: 28_528_209, sha256: "c27e858657e528510d4acfb658f00eb9ed15f141eaae59a2653f42df746d68ac" };
 const HOME = `https://github.com/hotrmfwheeldev/tokencode/releases/download/dory-engine-${DORY_VERSION}/`;
 export const SIZE = PART.bytes;
 const available = () => process.platform === "win32" && process.arch === "x64";

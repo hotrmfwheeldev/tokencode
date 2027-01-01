@@ -58,7 +58,7 @@ jobs:
           $gone = $needs | Where-Object { $_ -ne "nvcuda.dll" -and $_ -notmatch "^api-ms-" -and -not (Test-Path "try\$_") -and -not (Test-Path "$env:SystemRoot\System32\$_") }
           if ($gone) { throw "missing: $gone" }
           $has = (& $dumpbin /nologo /exports try\ggml-base.dll | Out-String)
-          $wants = foreach ($l in (& $dumpbin /nologo /imports:ggml-base.dll try\ggml-cuda.dll)) { if ($l -match "^\s+[0-9A-F]+\s+(\S+)$") { $Matches[1] } }
+          $wants = foreach ($l in (& $dumpbin /nologo /imports:ggml-base.dll try\ggml-cuda.dll)) { if ($l -match "^\s+[0-9A-F]+\s+([A-Za-z_?]\S+)$") { $Matches[1] } }
           Write-Host "$(@($wants).Count) functions of ggml-base.dll are used"
           $lost = $wants | Where-Object { $has -notmatch "\s$([regex]::Escape($_))(\s|$)" }
           if (-not $wants -or $lost) { throw "not in ggml-base.dll: $lost" }

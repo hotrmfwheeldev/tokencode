@@ -144,7 +144,10 @@ Token counts use a chars/3.5 estimator locally; when the server returns
   same version and marks it ready only after `--list-devices` shows the card. `findLlamaServer` prefers it to the
   bundled one, never to one the user chose. `optimize()` compares both and saves which builds it compared;
   `settled()` ignores settings found without the build that is used now. When raising the llama.cpp version, change
-  `CUDA_VERSION` and `PARTS` together with `installer/build.sh`. `usual()` holds the settings used before optimizing.
+  `CUDA_VERSION` and `PARTS` together with `installer/build.sh`. `usual()` holds the settings used before optimizing. `locked()` works out how
+  many layers fit in the memory a card may use (half of it on Windows), because llama.cpp looks up experts on the card
+  only when they are locked; `safe()` drops that at load time when too little memory is free. Raise `TRIALS` after
+  adding trials, so that models are offered again.
 - Hardware (`hardware.ts`): `judge()` turns raw facts into usable memory and an engine, and is where to add a new
   kind of computer. `nvidia-smi` gives the driver and compute capability (12.0 is RTX 50); `llama-server
   --list-devices` covers other makers. Built-in graphics add no memory; Apple and similar chips share one pool.

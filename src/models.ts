@@ -102,8 +102,9 @@ export function findLlamaServer(configured?: string, bundledDir = path.dirname(p
 /** Arguments are passed without a shell, so paths with spaces need no quoting. */
 export function launchArgs(server: string, m: LocalModel, context = 32768, tuned: string[] = []): { full: string[]; minimal: string[] } {
   const minimal = [server, "-m", m.file, "--host", "127.0.0.1", "--port", String(LOCAL_PORT), "--jinja", "-a", m.name.replaceAll(",", " "), "-c", String(context)];
-  const full = [...minimal, "-np", "1", "--cache-ram", "2048"];
-  // Never add -ot, -ngl or -ncmoe here: any of them turns off llama.cpp's own fitting to the graphics card.
+  const full = [...minimal, "-np", "1", ...(tuned.includes("--cache-ram") ? [] : ["--cache-ram", "2048"])];
+  // Never add -ot, -ngl or -ncmoe here: any of them turns off llama.cpp's own fitting to the graphics card. The optimizer
+  // may, with values it worked out and timed on this computer.
   if (/qwen4/i.test(m.name) || (modelSettings()[m.file]?.shape?.layout.lazy ?? 0) > 0) full.push("--lazy-mode", "on");
   if (m.mmproj) full.push("--mmproj", m.mmproj);
   return { full: [...full, ...tuned], minimal };

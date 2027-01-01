@@ -3,7 +3,7 @@ import type { Config } from "./types";
 
 import { BASALT_PORT, profiles } from "./basalt";
 import { active, serving, startServer, stopServer } from "./launcher";
-import { fit, settled } from "./tune";
+import { fit, safe, settled } from "./tune";
 import { findLlamaServer, findModels, launchArgs, LOCAL_PORT, rememberModel, type LocalModel } from "./models";
 
 export interface Engine { name: string; base: string; apiKey?: string; start?: string; models?: Record<string, string | string[]>; fallback?: Record<string, string[]> }
@@ -173,7 +173,7 @@ export async function selectModel(
     const known = settled(local.model, local.server), server = known?.server ?? local.server;
     const f = await fit(server, local.model, contextLimit(cfg));
     if (f.note) opts.status?.(f.note);
-    tuned = launchArgs(server, local.model, f.context, known?.args ?? f.args).full;
+    tuned = launchArgs(server, local.model, f.context, known ? safe(known.args, f) : f.args).full;
     plain = launchArgs(server, local.model, Math.max(8192, Math.floor(f.context / 2))).minimal;
   }
   try {

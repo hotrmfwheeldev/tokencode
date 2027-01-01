@@ -36,6 +36,8 @@ See README.md for features.
 - Optimizer: run with a real 1.5B model on Linux without a card (edits 21 → 88 tokens/s). Never with a graphics card,
   so `--moe-cache-fit` has never done anything here. Qwen4 UD-IQ1_S accepts every setting tried (9.9 → 13.0 tokens/s with
   `draft-mtp`, no card); free graphics memory has only been read from sample output.
+- Strata was considered as a bundled engine (December 2026 reports: 15-50% quicker on 8 GB cards). Left out: it locks the
+  model in memory, and nobody reported it on 16 GB. It still works as the `strata` engine when installed by hand.
 - CUDA build of llama.cpp: download and unpacking run on a Windows machine without a card before each release. It has never
   run a model or found a card here. That it is quicker on 8 GB cards comes from other people's reports.
 - Benchmark: run with scripted models only, never a real one.

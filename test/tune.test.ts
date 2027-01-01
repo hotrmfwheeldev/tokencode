@@ -8,7 +8,7 @@ import { launchArgs, modelSettings, saveSettings } from "../src/models";
 import { parseNvidia } from "../src/hardware";
 import { missing, suits } from "../src/cuda";
 import { cudaDir, cudaReady, cudaServer, findLlamaServer } from "../src/models";
-import { chooseContext, fit, optimize, rounds, settled, summary, usual, type Speed } from "../src/tune";
+import { chooseContext, fit, locked, optimize, rounds, safe, settled, summary, upToDate, usual, type Speed } from "../src/tune";
 
 const GiB = 1024 ** 3;
 const moe: Layout = { arch: "x", context: 262144, resident: 11 * GiB, experts: 9.5 * GiB, active: 1 / 16, lazy: 0, bits: 2.5, perToken: 60_000, window: 0, passes: 1 };
@@ -125,4 +125,33 @@ test("the NVIDIA engine counts only after its setup finished", async () => {
   expect(findLlamaServer(own)).toBe(own);
   expect(await missing(exe)).toBe(false);
   fs.rmSync(cudaDir(), { recursive: true });
+});
+
+test("experts are locked in memory only as far as the memory and the card allow", () => {
+  const l = { ...moe, resident: 11 * GiB, experts: 8.7 * GiB, layers: 41, perToken: 25_000 };
+  expect(locked(l, free(6, 30), 32768, 64 * GiB)).toEqual(["-lm", "dio"]);
+  const some = locked(l, free(7, 8), 32768, 16 * GiB)!;
+  expect(some.slice(0, 2)).toEqual(["-ngl", "99"]);
+  expect(Number(some[3])).toBe(36); // half of 16 GB is the most a card may use on Windows
+  expect(some).toContain("--cache-ram");
+  expect(locked(l, free(6, 2), 32768, 16 * GiB)).toBeNull();
+  expect(locked(dense, free(6, 30), 32768, 64 * GiB)).toBeNull();
+  expect(launchArgs("/s", model, 4096, some).full.filter((a) => a === "--cache-ram")).toHaveLength(1);
+  const ready = (memory: number) => ({ context: 1, note: "", whole: false, layout: l, args: ["--moe-cache-fit"], free: free(6, memory) });
+  expect(safe(some, ready(8))).toEqual(some);
+  expect(safe(some, ready(5))).toEqual(["--moe-cache-fit"]);
+  expect(safe(["-ub", "1024"], ready(1))).toEqual(["-ub", "1024"]);
+});
+test("the new trials run only where they can help", () => {
+  const names = (whole: boolean, cuda?: string) => rounds(moe, whole, 16, cuda, { locked: ["-lm", "dio"], image: true }).flat().map((t) => t.args[0]);
+  for (const a of ["-lm", "--no-mmproj-offload", "--fit-target"]) { expect(names(false, "/c")).toContain(a); expect(names(true, "/c")).not.toContain(a); }
+  expect(names(false)).not.toContain("-lm");
+});
+test("results of an older set of trials are used, but offered again", async () => {
+  const m = { ...model, file: "/nowhere/three.gguf" };
+  saveSettings(m.file, { speed: { args: ["-ub", "1024"], before: base, after: base, at: 1 } });
+  expect(settled(m, "/nowhere/llama-server")?.args).toEqual(["-ub", "1024"]);
+  expect(upToDate(m, "/nowhere/llama-server")).toBe(false);
+  await optimize("/nowhere/llama-server", m, { signal: new AbortController().signal, trial: async () => base });
+  expect(upToDate(m, "/nowhere/llama-server")).toBe(true);
 });

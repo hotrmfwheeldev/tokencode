@@ -7,7 +7,7 @@ import type { ScreenControl } from "./screen";
 import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
 import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
 import { bundledServer, cudaServer, modelSettings } from "./models";
-import { optimize, settled, summary } from "./tune";
+import { optimize, summary, upToDate } from "./tune";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
 import { saveVerify, suggestVerify } from "./speed";
@@ -267,7 +267,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (url.pathname === "/optimize" && req.method === "GET") {
         const run = active(), m = run?.engine === "local" ? localModel(d.cfg, run.profile)?.model : null;
         const all = localModels(d.cfg);
-        return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !settled(x, all.server)).map((x) => x.name), download: (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
+        return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !upToDate(x, all.server)).map((x) => x.name), download: (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
       }
       if (url.pathname === "/update" && req.method === "GET") return Response.json(d.updater?.state() ?? null);
       if (url.pathname === "/undo" && req.method === "GET") return Response.json(running ? null : d.agent.undoable());
@@ -353,7 +353,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         const run = active();
         if (run?.engine !== "local") return new Response("Load a model file first.", { status: 400 });
         const all = body.all === true ? localModels(d.cfg) : null;
-        void tune([run.profile, ...(all?.models ?? []).filter((m) => m.name !== run.profile && !settled(m, all!.server)).map((m) => m.name)]);
+        void tune([run.profile, ...(all?.models ?? []).filter((m) => m.name !== run.profile && !upToDate(m, all!.server)).map((m) => m.name)]);
       }
       else if (url.pathname === "/model") {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });

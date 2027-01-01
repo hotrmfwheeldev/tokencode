@@ -213,7 +213,8 @@ mixture of experts that does not fit on the graphics card, because the busy expe
 **The lightning button** beside the model menu finds the quickest llama.cpp settings for the loaded model. It runs by
 itself after a download. tokencode loads the model several times and times reading, new code and edits with: reuse of
 text already in the conversation, the model's own guesses (if it has them), larger batches, an expert cache on the
-graphics card and other thread counts. The window also offers to do this for every other model file that has no settings
+graphics card, experts locked in memory (NVIDIA build), pictures read by the processor, a smaller reserve of graphics
+memory (512 MB instead of 1 GB) and other thread counts. The window also offers to do this for every other model file that has no settings
 yet. On an NVIDIA card from the GTX 900 to the RTX 40 series (driver 551 or newer), it first downloads the llama.cpp
 made for NVIDIA (785 MB, once, checksum pinned, into `~/.tokencode`), and keeps it for a model only if it is quicker
 than the included one. Mixture-of-experts models such as Qwen4 stand to gain the most. A setting stays only if it makes a typical step at least 5% quicker. Settings

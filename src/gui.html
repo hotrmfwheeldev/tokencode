@@ -769,9 +769,9 @@ const loadTune = () => get("/optimize").then(t => { $("tunebtn").hidden = !t; })
 $("tunebtn").onclick = async () => {
   const t = await get("/optimize").catch(() => null);
   if (!t || running) return;
-  const box = el("input"), label = el("label", "tick"), n = t.others.length; box.type = "checkbox"; label.append(box, el("span", "", "Also optimize " + (n === 1 ? "the 1 other model" : "the " + n + " other models") + " not done yet, up to about 20 minutes each"));
+  const box = el("input"), label = el("label", "tick"), n = t.others.length; box.type = "checkbox"; label.append(box, el("span", "", "Also optimize " + (n === 1 ? "the 1 other model" : "the " + n + " other models") + " not done yet, up to about 25 minutes each"));
   if (!await ask("Optimize " + t.model + " for speed?", [
-    el("p", "", "tokencode loads the model several times and times different settings on this computer. Only settings that leave the answers as good are tried. It takes up to about 20 minutes, and you can stop it at any time. Close other programs first, and plug in a laptop."),
+    el("p", "", "tokencode loads the model several times and times different settings on this computer. Only settings that leave the answers as good are tried. It takes up to about 25 minutes, and you can stop it at any time. Close other programs first, and plug in a laptop."),
     ...t.download ? [el("p", "", "First it downloads the llama.cpp made for NVIDIA cards (" + gb(t.download) + "), once.")] : [],
     ...n ? [label] : [],
     ...t.last ? [el("p", "", "Last time: " + t.last)] : []], "Optimize")) return;

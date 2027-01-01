@@ -8,7 +8,7 @@ import { DEFAULT_CONFIG } from "../src/config";
 import type { Config } from "../src/types";
 
 function cfgFor(maxContextTokens: number): Config {
-  return { ...DEFAULT_CONFIG, maxContextTokens, compactTrigger: 0.85 };
+  return { ...DEFAULT_CONFIG, maxContextTokens, compactTrigger: 0.75 };
 }
 
 function bigToolOutput(chars: number, seed: string): string {
@@ -81,6 +81,23 @@ describe("context compaction", () => {
     for (const id of toolCallIds) {
       expect(msgs.some((m) => m.msg.tool_calls?.some((tc) => tc.id === id))).toBe(true);
     }
+  });
+
+  test("it starts at three quarters of the context, by the engine's count", () => {
+    const size = buildMultiStepCtx(cfgFor(1e6)).ctx.tokens(), extra = 2000; // tool descriptions
+    for (const [part, short] of [[0.74, false], [0.76, true]] as const) {
+      const { ctx } = buildMultiStepCtx({ ...DEFAULT_CONFIG, maxContextTokens: Math.round((size + extra) / part) });
+      ctx.measured(size + extra, size);
+      expect(ctx.filled()).toBe(size + extra);
+      const report = ctx.maybeCompact();
+      expect(!!report).toBe(short);
+      if (report) expect(report.tokensBefore).toBe(size + extra);
+    }
+    const { ctx } = buildMultiStepCtx(cfgFor(1500));
+    ctx.measured(10, size); // a server that counts only what is new
+    expect(ctx.filled()).toBeGreaterThan(size * 0.79);
+    while (ctx.maybeCompact());
+    expect(ctx.maybeCompact()).toBeNull(); // no note when nothing can go
   });
 
   test("pass 2 drops oldest groups but never the pinned turn or current turn", () => {

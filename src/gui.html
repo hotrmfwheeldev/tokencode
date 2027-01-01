@@ -746,6 +746,7 @@ const on = {
   note: e => { add(el("div", "note", e.text)); },
   tune: e => { const d = $("tuning") || add(el("div", "note")); d.id = e.live ? "tuning" : ""; d.textContent = e.text; },
   error: e => { add(el("div", "error", e.text)); },
+  filled: e => { used = e.tokens; meter(); },
   stats: e => { stream = null; $("stats").textContent = e.tokensPerSec.toFixed(1) + " tok/s"; if (e.contextTokens) { used = e.contextTokens; meter(); } },
   approval: e => {
     const d = el("div", "ask"), acts = el("div", "acts"), yes = el("button", "line", "Allow"), no = el("button", "go", "Deny");

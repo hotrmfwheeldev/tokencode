@@ -269,7 +269,7 @@ export async function weigh(server: string, m: LocalModel, limit = Infinity, siz
   if (pace < 0.95) say.push(`New text would be read about ${Math.round((1 - pace) * 20) * 5}% slower, as less fits on the card at once.`);
   if (it.kv.includes("--no-mmproj-offload") && !auto.kv.includes("--no-mmproj-offload")) say.push("Pictures would be read by the processor, which is slower.");
   if (it.context > 100_000) say.push(`Answers get worse once a chat really fills more than about 100k, as models overlook more in long texts. Short chats stay as good.${read ? ` Reading a full one takes about ${Math.max(1, Math.round(it.context / read / 60))} min the first time.` : ""}`);
-  else if (size < SMALL) say.push("That is little: longer chats have to be summarised often, and details get lost.");
+  else if (size < SMALL) say.push("That is little: longer chats have to be shortened often, and details get lost.");
   return { ...choice, verdict: { context: size, fits, level: !fits || percent >= 30 ? "bad" : percent >= 5 || pace < 0.95 || it.context > 100_000 || size < SMALL ? "slow" : "good", text: say.join(" ") } };
 }
 const batchOf = (a: string[]) => (after(a, "-ub") ? Number(a[after(a, "-ub")]) : 512);

@@ -71,7 +71,8 @@ therefore keeps the prompt shaped as:
 - The repo map lives in its own message so refreshing it never rewrites the
   system prompt, and it is refreshed only between turns when the scanner's
   content hash actually changed.
-- Compaction triggers at `compactTrigger × maxContextTokens` and works in
+- Compaction triggers at `compactTrigger × maxContextTokens` (between steps, after a reply and before a new message; counted
+  as the engine counts, see `ContextManager.measured`) and works in
   passes: (1) stub old tool results in place (`[compacted] read_file → 3000
   chars · first line…`), truncate old assistant narration; (2) if still over
   target, drop whole oldest turn-groups. It **never** breaks a

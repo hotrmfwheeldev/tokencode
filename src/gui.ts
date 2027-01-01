@@ -105,6 +105,7 @@ export class WebUI implements AgentUI {
   streamDelta(text: string) { this.send("text", { text }); }
   reasoningDelta(text: string) { this.send("thinking", { text }); }
   streamEnd(info: { tokensPerSec: number; ttftMs: number | null; contextTokens: number | null }) { this.send("stats", info); }
+  filled(tokens: number) { this.send("filled", { tokens }); }
   image(path: string) { this.send("image", { path }); }
   note(text: string) { this.send("note", { text }); }
   queueNote(text: string) { this.send("note", { text }); }
@@ -560,10 +561,12 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (m) { void draw(m, text, images); return Response.json({ ok: true }); }
         if (images.length && !d.cfg.vision) ui.note("The model server has no vision support, so the image is shown here but not sent. Start llama-server with --mmproj.");
         const chat = chatId;
+        let shortened = false;
         hasRead(chat, 0);
         void d.agent.runTurn(text, d.ctx, undefined, images)
+          .then((r) => { shortened = r.shortened; })
           .catch((e) => ui.error(String(e?.message ?? e)))
-          .finally(() => { hasRead(chat, d.ctx.tokens()); running = false; ui.send("done"); save(); });
+          .finally(() => { hasRead(chat, d.ctx.tokens()); running = false; ui.send("done"); save(); if (shortened) void readAhead(); });
       } else return new Response("not found", { status: 404 });
       return Response.json({ ok: true });
     },

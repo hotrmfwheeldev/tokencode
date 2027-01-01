@@ -53,6 +53,35 @@ async function withEngine(
 }
 
 describe("agent loop", () => {
+  test("a chat without tools is shortened at three quarters, right after the reply", async () => {
+    const count = (body: any) => 1500 + Math.round(JSON.stringify(body.messages).length / 3);
+    const answer = (body: any): MockChunk[] => [{ content: "An answer. ".repeat(300) }, { usage: { prompt_tokens: count(body), completion_tokens: 900 } }, { finish: "stop" }];
+    await withEngine(answer, { maxContextTokens: 16384 }, async (h) => {
+      const short: number[] = [];
+      for (let i = 1; i <= 12; i++) {
+        const r = await h.agent.runTurn(`Question ${i}: ${"why is the sky blue? ".repeat(150)}`, h.ctxMgr);
+        expect(r.error).toBeUndefined();
+        if (r.shortened) short.push(i);
+        expect(h.ctxMgr.filled()).toBeLessThanOrEqual(16384 * 0.75);
+      }
+      expect(short.length).toBeGreaterThan(0);
+      expect(short[0]).toBeGreaterThan(3);
+      const said = h.ctxMgr.messages().map((m) => m.content);
+      expect(said.some((c) => c.startsWith("Question 1:"))).toBe(true);
+      expect(said.some((c) => c.startsWith("Question 12:"))).toBe(true);
+    });
+  });
+
+  test("a chat from a model with a larger context is shortened before the next message", async () => {
+    const sizes: number[] = [];
+    await withEngine((body: any) => { sizes.push(JSON.stringify(body.messages).length); return [{ content: "Fine. ".repeat(400) }, { finish: "stop" }]; }, { maxContextTokens: 200_000 }, async (h) => {
+      for (let i = 1; i <= 8; i++) await h.agent.runTurn(`Question ${i}: ${"what about this? ".repeat(200)}`, h.ctxMgr);
+      h.cfg.maxContextTokens = 8192;
+      await h.agent.runTurn("And now?", h.ctxMgr);
+      expect(sizes.at(-1)!).toBeLessThan(sizes.at(-2)! * 0.7);
+    });
+  });
+
   test("completes a full task with batched reads, write+shell wave, and honest summary", async () => {
     await withEngine(scenario(), undefined, async (h) => {
       const result = await h.agent.runTurn("add a feature module", h.ctxMgr);

@@ -43,6 +43,8 @@ export interface AgentUI extends SchedulerUI {
   image?(path: string): void;
   /** What is going on right now, in words. `part` is how much of it is done, 0 to 1. */
   now?(text: string, part?: number): void;
+  /** The chat fills this many tokens now. */
+  filled?(tokens: number): void;
 }
 
 const VERBS: Record<string, [string, string]> = {
@@ -160,6 +162,17 @@ export class Agent {
     let error: string | undefined;
     let overflowRetries = 0;
     let loops = 0;
+    let shortened = false;
+
+    /** Only between steps, when every call has its result. */
+    const shorten = () => {
+      const r = ctxMgr.maybeCompact(), n = (x: number) => x.toLocaleString("en-US");
+      if (!r) return false;
+      metrics.recordCompaction(r.tokensBefore, r.tokensAfter);
+      this.ui.note(`The chat filled ${Math.round((r.tokensBefore / cfg.maxContextTokens) * 100)}% of the context, so older parts were shortened: ${n(r.tokensBefore)} → ${n(r.tokensAfter)} tokens${r.droppedTurns ? `, and the ${r.droppedTurns === 1 ? "oldest part" : `${r.droppedTurns} oldest parts`} left out` : ""}. Files can be read again when needed.`);
+      this.ui.filled?.(r.tokensAfter);
+      return true;
+    };
 
     const root = ctxOverrides?.root ?? repo.current?.root ?? process.cwd();
     const edits = new EditLog(root);
@@ -185,6 +198,7 @@ export class Agent {
         this.ui.note("repo map refreshed");
       }
 
+      shorten(); // the chat may come from a model with a larger context
       ctxMgr.addUser(userText, cfg.vision ? images : undefined);
       const attached = attachment(toolCtx.root, userText);
       if (attached) ctxMgr.addNote(attached);
@@ -260,6 +274,7 @@ export class Agent {
           continue;
         }
 
+        if (res.promptTokens) ctxMgr.measured(res.promptTokens, ctxTokens);
         finalText = res.content || finalText;
         const tps = res.genMs > 0 ? res.tokensOut / (res.genMs / 1000) : 0;
         this.ui.streamEnd({
@@ -346,13 +361,7 @@ export class Agent {
         }
 
         // Compaction at the safe point (all pairs complete).
-        const report = ctxMgr.maybeCompact();
-        if (report) {
-          metrics.recordCompaction(report.tokensBefore, report.tokensAfter);
-          this.ui.note(
-            `context compacted ${report.tokensBefore} → ${report.tokensAfter} tok (stubbed ${report.stubbedToolResults} tool results, dropped ${report.droppedTurns} turns)`
-          );
-        }
+        shorten();
       }
 
       if (steps >= cfg.maxSteps && controller.signal.aborted === false) {
@@ -362,6 +371,7 @@ export class Agent {
           this.ui.warn(`turn stopped at max steps (${cfg.maxSteps})`);
         }
       }
+      shortened = shorten(); // now rather than when the next message waits for it
     } catch (err: any) {
       if (isAbortError(err) || (err instanceof InferError && err.kind === "aborted")) {
         cancelled = true;
@@ -384,7 +394,7 @@ export class Agent {
       log.event("turn.end", { wallMs, steps, toolOps, cancelled, truncated, error: error ?? null });
     }
 
-    return { userText, steps, toolOps, cancelled, truncated, wallMs: Date.now() - wallStart, finalText, error };
+    return { userText, steps, toolOps, cancelled, truncated, wallMs: Date.now() - wallStart, finalText, shortened, error };
   }
 }
 

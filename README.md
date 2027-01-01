@@ -285,6 +285,10 @@ says whether it fits, how much slower writing would probably be, and when it is 
 are estimates from the model file, the memory that was free at the last load and published tests, not promises. Each
 model keeps its own size until you choose Automatic. If it does not fit at a later load, the most that fits is used.
 
+**Long chats are shortened by themselves** once they fill three quarters of the context. Old file contents and command output
+become one line each, which the model can read again, and long older replies keep their beginning. If that is not enough, the
+oldest parts are left out. Your first message and the last four steps stay. A note says when it happens. `compactTrigger` changes the limit.
+
 **Free up memory** (Windows, in the sidebar) lists programs that use memory. Launchers and helpers without work to lose
 (Steam, Epic Games, widgets, updaters) are ticked and get closed. Other programs with a window can be ticked too, but are
 only asked to close, so they can offer to save. Your browser is listed too, as tokencode does not need it. Windows itself, drivers and security software are never
@@ -387,7 +391,7 @@ See `config.example.json` for every key. The important ones:
 | `endpoint` | `http://localhost:8080/v1/chat/completions` | chat-completions URL |
 | `model` | `Qwen4-35B-A3B` | model id |
 | `maxContextTokens` | `16384` | engine-side compaction budget (keep ≤ your `--ctx-size`) |
-| `compactTrigger` | `0.85` | compact when estimated tokens exceed this fraction |
+| `compactTrigger` | `0.75` | shorten the chat when it fills more than this part of the context |
 | `maxSteps` | `24` | inference→tool iterations per turn |
 | `toolConcurrency` | `8` | parallel tool executions per batch |
 | `shellTimeoutMs` | `120000` | foreground command timeout |

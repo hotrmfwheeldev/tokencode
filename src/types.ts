@@ -252,6 +252,8 @@ export interface TurnResult {
   truncated: boolean;
   wallMs: number;
   finalText: string;
+  /** The chat was shortened after the reply, so the model has not read it in this form. */
+  shortened: boolean;
   error?: string;
 }
 

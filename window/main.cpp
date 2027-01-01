@@ -176,6 +176,7 @@ static void event(const J &e) {
   } else if (t == "note") { Item &i = add(Item::Note, e["text"].s); i.t = Text(W(i.src), Small); }
   else if (t == "tune") { Item *i = nullptr; for (auto &x : items) if (x->k == Item::Note && x->live) i = x.get(); if (!i) i = &add(Item::Note); i->live = (bool)e["live"]; i->src = e["text"].s; i->t = Text(W(i->src), Small); i->fresh = true; }
   else if (t == "error") fault(e["text"].s);
+  else if (t == "filled") used = e["tokens"].n;
   else if (t == "stats") { if (cur) cur->live = false; stream = -1; speed = U(num(e["tokensPerSec"].n)); if (e["contextTokens"]) used = e["contextTokens"].n; }
   else if (t == "approval") { Item &i = add(Item::Ask, e["command"].s); i.id = (int)e["id"].n; i.path = e["reason"].s; i.t = Text(W(i.src), Mono); follow = true; FlashWindow(win, TRUE); }
   else if (t == "answered") { for (auto &x : items) if (x->k == Item::Ask && x->id == (int)e["id"].n) { x->k = Item::Note; x->src = (e["ok"] ? "Allowed: " : "Denied: ") + x->src; x->t = Text(W(x->src), Small); x->fresh = true; } }

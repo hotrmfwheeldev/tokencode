@@ -25,6 +25,8 @@ export class ContextManager {
   private msgs: StoredMessage[] = [];
   private turnCounter = 0;
   private stepCounter = 0;
+  /** What the engine counted beyond the estimate: tool descriptions, and text that takes more tokens than usual. */
+  private extra = 0;
 
   constructor(
     private cfg: Config,
@@ -95,6 +97,7 @@ export class ContextManager {
     this.msgs = this.msgs.filter((m) => m.kind === "system" || m.kind === "env");
     this.turnCounter = 0;
     this.stepCounter = 0;
+    this.extra = 0;
   }
 
   /** Materialized message list for the API request. */
@@ -118,6 +121,15 @@ export class ContextManager {
       }
     }
     return total;
+  }
+
+  /** The engine counted `real` tokens where `tokens()` said `estimate`. Some servers count only what was not read before, hence the limit. */
+  measured(real: number, estimate: number): void {
+    this.extra = Math.max(-estimate / 5, real - estimate);
+  }
+  /** How much of the context the next request fills. */
+  filled(): number {
+    return Math.round(this.tokens() + this.extra);
   }
 
   get currentTurn(): number {
@@ -144,7 +156,7 @@ export class ContextManager {
     const maxCtx = this.cfg.maxContextTokens;
     const trigger = opts?.force ? -1 : Math.floor(maxCtx * this.cfg.compactTrigger);
     const target = Math.floor(maxCtx * (opts?.force ? 0.3 : 0.55));
-    const before = this.tokens();
+    const before = this.filled();
     if (before <= trigger) return null;
 
     const maxStep = this.stepCounter;
@@ -177,7 +189,7 @@ export class ContextManager {
     }
 
     let droppedTurns = 0;
-    let after = this.tokens();
+    let after = this.filled();
     if (after > target) {
       // Pass 2: drop whole oldest step-groups (user/note + assistant + tools).
       // The current turn is protected in normal operation; a forced compact
@@ -196,14 +208,14 @@ export class ContextManager {
           if (firstIdx === -1) continue;
           this.msgs.splice(firstIdx, sheddable.length);
           droppedTurns += 1;
-          after = this.tokens();
+          after = this.filled();
           continue;
         }
         const firstIdx = this.msgs.indexOf(g.messages[0]);
         if (firstIdx === -1) continue;
         this.msgs.splice(firstIdx, g.messages.length);
         droppedTurns += 1;
-        after = this.tokens();
+        after = this.filled();
       }
       if (droppedTurns > 0) {
         // Insert a tombstone note at the oldest surviving position.
@@ -218,11 +230,12 @@ export class ContextManager {
 
     const report: CompactionReport = {
       tokensBefore: before,
-      tokensAfter: this.tokens(),
+      tokensAfter: this.filled(),
       stubbedToolResults: stubbed,
       truncatedAssistant,
       droppedTurns,
     };
+    if (report.tokensAfter >= before) return null; // everything left is needed
     this.log.event("context.compact", { ...report });
     return report;
   }

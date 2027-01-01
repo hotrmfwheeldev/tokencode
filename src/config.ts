@@ -20,7 +20,7 @@ export const DEFAULT_CONFIG: Config = {
   maxTokens: 16384, // less when the context is small
   maxContextTokens: 16384, // fallback when the server does not say
   autoContext: true,
-  compactTrigger: 0.85,
+  compactTrigger: 0.75,
   maxSteps: 24,
   toolConcurrency: 8,
   shellTimeoutMs: 120_000,

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Layout } from "./gguf";
+import { recallArgs } from "./recall";
 import type { Tuned } from "./tune";
 
 export interface LocalModel { name: string; file: string; bytes: number; mmproj?: string; /** when not llama.cpp */ engine?: string }
@@ -127,6 +128,9 @@ export function findLlamaServer(configured?: string, bundledDir = path.dirname(p
 export function launchArgs(server: string, m: LocalModel, context = 32768, tuned: string[] = []): { full: string[]; minimal: string[] } {
   const minimal = [server, "-m", m.file, "--host", "127.0.0.1", "--port", String(LOCAL_PORT), "--jinja", "-a", m.name.replaceAll(",", " "), "-c", String(context)];
   const full = [...minimal, "-np", "1", ...(tuned.includes("--cache-ram") ? [] : ["--cache-ram", "2048"])];
+  // Models such as Qwen4 save their state (63 MB there) at up to 32 points of a chat. Six are enough, and leave 1.6 GB for the experts.
+  if (os.totalmem() < 24 * 1024 ** 3) full.push("--ctx-checkpoints", "6");
+  full.push(...recallArgs());
   // Never add -ot, -ngl or -ncmoe here: any of them turns off llama.cpp's own fitting to the graphics card. The optimizer
   // may, with values it worked out and timed on this computer.
   if (/qwen4/i.test(m.name) || (modelSettings()[m.file]?.shape?.layout.lazy ?? 0) > 0) full.push("--lazy-mode", "on");

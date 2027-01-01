@@ -81,7 +81,7 @@ concurrency, and background-job notifications.
 
 | tool | notes |
 | --- | --- |
-| `read_file` | line numbers, ranges, or `paths:[...]` to bulk-read up to 20 files in ONE call |
+| `read_file` | whole files as they are, ranges with line numbers, or `paths:[...]` to bulk-read up to 20 files in ONE call |
 | `edit_file` | exact replace (`old_string`/`new_string`, `replace_all`), line-range replace, full rewrite; verifies every write by re-reading the file and restores the original on mismatch |
 | `search_code` | ripgrep when available, TS fallback otherwise; regex, globs, capped results |
 | `run_shell` | cwd-validated, output head+tail capture, timeouts, `background:true` jobs |
@@ -255,11 +255,17 @@ The engine is [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.
 ### What it is doing
 
 A line above the message box says what is going on and for how long: loading a model, reading the conversation (with the
-number of tokens), thinking, writing a change and to which file, running a command, checking, or waiting for you.
+number of tokens and how many it reads per second), thinking, writing a change and to which file, running a command, checking, or waiting for you.
 
 After a model loads or a chat is opened, tokencode lets the server read its instructions and the chat while you type, so
 the first reply starts sooner. With Qwen4 on a 4-core computer without a graphics card the first reply started after 1
 second instead of 67. This happens only with a model server on this computer.
+
+**Nothing is read twice.** When you leave a chat, change the model or its context size, or close tokencode, what the model has
+read of a longer chat (from about 3,000 tokens, tool descriptions not counted) is saved in `~/.tokencode/read`. Opening the chat again with the same model loads it
+back, which took 0.2 seconds with Qwen4, instead of reading everything again. This works for model files that tokencode starts
+with its own settings. The files are large (about 1 GB for 50,000 tokens of Qwen4): all of them together stay under 6 GB, 15 GB of
+the disk stay free, the oldest go first, and deleting a chat deletes its file.
 
 ### Context size and speed
 
@@ -289,7 +295,8 @@ itself after a download. tokencode loads the model several times and times readi
 text already in the conversation, the model's own guesses (if it has them), larger batches, an expert cache on the
 graphics card, experts locked in memory (NVIDIA build), pictures read by the processor, a smaller reserve of graphics
 memory (512 MB instead of 1 GB) and other thread counts. For a mixture of experts on an NVIDIA card it compares whole ways
-to share the card between layers, the expert cache and batches instead, and for Qwen4 35B also the helper model. At every load the winner is fitted to the graphics
+to share the card between layers, the expert cache and batches instead, and for Qwen4 35B also the helper model. Batches of
+4,096 tokens are kept if they read a long text at least 10% quicker and a usual step gets no slower. At every load the winner is fitted to the graphics
 memory that is free then. The window also offers to do this for every other model file that has no settings
 yet. On an NVIDIA card from the GTX 900 to the RTX 40 series (driver 551 or newer), it first downloads the llama.cpp
 made for NVIDIA (785 MB, once, checksum pinned, into `~/.tokencode`), and keeps it for a model only if it is quicker

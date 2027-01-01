@@ -36,13 +36,13 @@ function ctxFor(h: EngineHandle, signal?: AbortSignal): ToolContext {
 }
 
 describe("read_file", () => {
-  test("reads a file with line numbers", async () => {
+  test("reads a whole file as it is, without line numbers", async () => {
     await withEngine(async (h) => {
       const res = await h.registry.get("read_file")!.run({ path: "src/index.ts" }, ctxFor(h));
       expect(res.ok).toBe(true);
       expect(res.output).toContain("src/index.ts");
-      expect(res.output).toContain("1 | export function main(): void {");
-      expect(res.output).toContain("3 | }");
+      expect(res.output).toContain("\nexport function main(): void {\n");
+      expect(res.output).not.toContain(" | ");
     });
   });
 

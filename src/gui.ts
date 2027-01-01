@@ -10,11 +10,12 @@ import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } fro
 import { bundledServer, cudaServer, doryCudaServer, doryServer, findLlamaServer, isDory, modelSettings, saveSettings, type LocalModel } from "./models";
 import * as boost from "./boost";
 import { load as usage } from "./hardware";
-import { contextSize, LEAST, optimize, race, settled, suitsHelper, summary, tryHelper, upToDate, wantsHelper, weigh } from "./tune";
+import { contextSize, LEAST, optimize, race, settled, suitsHelper, summary, helperTimed, tryHelper, upToDate, wantsTiming, weigh } from "./tune";
 import * as helper from "./helper";
 import * as dory from "./dory";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active, stopServer } from "./launcher";
+import { forget, hasRead, keep as keepRead, recall } from "./recall";
 import * as studio from "./studio";
 import { addLauncher, copyRunning, launcherFor, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
@@ -149,13 +150,15 @@ export function startGui(ui: WebUI, d: Deps): string {
       d.root = target;
     }
     addProject(target);
+    stopReading();
+    await keepRead();
     d.ctx.resetConversation();
     if (chat) d.ctx.restore(chat.context as any);
     chatId = chat?.id ?? newId();
     title = chat?.title ?? "";
     last = chat?.events.map((l) => JSON.parse(l)).filter((e) => e.type === "made" && e.file.endsWith(".png")).at(-1)?.file ?? null;
     ui.reset(chat?.events, d.root);
-    if (active()) readAhead(); // only when a model is loaded that tokencode started
+    if (active()) void readAhead(); // only when a model is loaded that tokencode started
   };
   const goalOf = (g: unknown): Goal => (["accuracy", "speed", "context"].includes(String(g)) ? (g as Goal) : "balanced");
   const contextLimit = () => limitOf(d.cfg);
@@ -164,7 +167,15 @@ export function startGui(ui: WebUI, d: Deps): string {
   /** The picture or video model that is loaded, if one is. */
   const drawing = () => { const run = active(); return run?.engine === studio.STUDIO ? studio.maker(run.profile) : undefined; };
   let last: string | null = null; // the picture made last in this chat
-  const readAhead = () => { if (drawing()) return; ahead?.abort(); ahead = new AbortController(); void d.agent.warm(d.ctx, ahead.signal); };
+  /** Gives the model what it had read of this chat before, and lets it read the rest. */
+  const readAhead = async () => {
+    if (drawing()) return;
+    ahead?.abort();
+    const { signal } = (ahead = new AbortController()), chat = chatId, known = await recall(chat);
+    if (signal.aborted) return;
+    hasRead(chat, known);
+    if (await d.agent.warm(d.ctx, signal)) hasRead(chat, d.ctx.tokens());
+  };
   /** The loaded model, if its context can be chosen here: a file that runs with tokencode's own settings. */
   const sizing = () => { const run = active(), m = run?.engine === "local" ? localModel(d.cfg, run.profile) : null; return m && !launcherFor(m.model.file) ? { model: m.model, server: settled(m.model, m.server)?.server ?? m.server } : null; };
   /** Loads the model again with this context. No size: tokencode works it out. */
@@ -235,14 +246,16 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (t) ui.note(t.server === quick ? `The NVIDIA engine is used for Dory: ${one(t.after.fresh)} tokens/s for new text, ${one(t.before.fresh)} with the other.` : `Dory keeps the engine it had, which is the quicker here: ${one(t.before.fresh)} tokens/s for new text.`);
       }
       const fast = cudaServer();
-      if (fast && !tried.has(m.model.file) && (await wantsHelper(fast, m.model))) {
+      if (fast && !tried.has(m.model.file) && (await wantsTiming(fast, m.model))) {
         tried.add(m.model.file); // if this fails, not again until tokencode is restarted
-        if (!helper.ready()) ui.note(`Downloading a helper model for Qwen4 (${Math.round(helper.SIZE / 1e6)} MB), once. It guesses the next words and Qwen4 keeps only the right ones, so the answers stay as good. Both ways are then timed, and the quicker is kept.`);
-        const file = await helper.install(signal, (t) => ui.now(t)).catch((e) => { if (signal.aborted) throw e; ui.note(`Qwen4 runs without its helper model: ${e.message}`); return null; });
-        if (file) {
-          ui.now("Timing Qwen4 with and without its helper model");
+        const settledHelper = helperTimed(m.model), rate = (n: number) => Math.round(n).toLocaleString("en-US");
+        if (!settledHelper && !helper.ready()) ui.note(`Downloading a helper model for Qwen4 (${Math.round(helper.SIZE / 1e6)} MB), once. It guesses the next words and Qwen4 keeps only the right ones, so the answers stay as good. Both ways are then timed, and the quicker is kept.`);
+        const file = settledHelper ? null : await helper.install(signal, (t) => ui.now(t)).catch((e) => { if (signal.aborted) throw e; ui.note(`Qwen4 runs without its helper model: ${e.message}`); return null; });
+        if (file || settledHelper) {
+          ui.now(settledHelper ? "Timing how fast Qwen4 reads long texts, once" : "Timing Qwen4 with and without its helper model, and how fast it reads");
           const t = await tryHelper(fast, m.model, file, { signal, limit: contextLimit() }).catch((e) => { if (signal.aborted) throw e; return null; }), one = (n: number) => n.toFixed(1);
-          if (t) ui.note(t.args.includes("-md") ? `The helper model is used: ${one(t.after.fresh)} tokens/s for new text, ${one(t.before.fresh)} without it.` : `Qwen4 runs without the helper model, which was no help on this computer: ${one(t.before.fresh)} tokens/s for new text.`);
+          if (t && !settledHelper) ui.note(t.args.includes("-md") ? `The helper model is used: ${one(t.after.fresh)} tokens/s for new text, ${one(t.before.fresh)} without it.` : `Qwen4 runs without the helper model, which was no help on this computer: ${one(t.before.fresh)} tokens/s for new text.`);
+          if (t?.after.long) ui.note(`Long texts are read at ${rate(t.after.long)} tokens/s${t.before.long && t.after.long > t.before.long * 1.1 ? `, ${rate(t.before.long)} with the settings from before` : ""}.`);
         }
       } else if (!size && !own) return;
       ui.now(`Loading ${name}`);
@@ -526,6 +539,7 @@ export function startGui(ui: WebUI, d: Deps): string {
             await switchTo(addProject(folder));
           } else if (url.pathname === "/chat/delete") {
             deleteChat(String(body.id));
+            forget(String(body.id));
             if (body.id === chatId) await switchTo(d.root);
           } else await switchTo(String(body.root ?? d.root), url.pathname === "/chat/open" ? String(body.id) : undefined);
         } catch (e: any) {
@@ -545,9 +559,11 @@ export function startGui(ui: WebUI, d: Deps): string {
         const m = drawing();
         if (m) { void draw(m, text, images); return Response.json({ ok: true }); }
         if (images.length && !d.cfg.vision) ui.note("The model server has no vision support, so the image is shown here but not sent. Start llama-server with --mmproj.");
+        const chat = chatId;
+        hasRead(chat, 0);
         void d.agent.runTurn(text, d.ctx, undefined, images)
           .catch((e) => ui.error(String(e?.message ?? e)))
-          .finally(() => { running = false; ui.send("done"); save(); });
+          .finally(() => { hasRead(chat, d.ctx.tokens()); running = false; ui.send("done"); save(); });
       } else return new Response("not found", { status: 404 });
       return Response.json({ ok: true });
     },
@@ -604,7 +620,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       running = false;
       loading = null;
       ui.send("done");
-      if (good) readAhead();
+      if (good) void readAhead();
     }
   }
 }

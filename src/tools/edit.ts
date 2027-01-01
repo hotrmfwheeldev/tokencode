@@ -71,7 +71,7 @@ function findWhitespaceNearMatch(content: string, needle: string): string | null
 export const editFileTool: ToolDef = {
   name: "edit_file",
   description:
-    "Edit a file in the workspace. Modes: (a) exact replace {path, old_string, new_string, replace_all?}; (b) line-range replace {path, start_line, end_line, replacement}; (c) full rewrite {path, content}; (d) add to the end of a file {path, append: true, content}, for files too long for one reply. Reads the file back after writing to verify the change landed.",
+    "Edit a file in the workspace. Modes: (a) exact replace {path, old_string, new_string, replace_all?}; (b) line-range replace {path, start_line, end_line, replacement}, only with line numbers you were shown; (c) full rewrite {path, content}; (d) add to the end of a file {path, append: true, content}, for files too long for one reply. Reads the file back after writing to verify the change landed.",
   kind: "write",
   parameters: {
     type: "object",

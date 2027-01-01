@@ -182,6 +182,8 @@ test("any context can be typed in, and is weighed before it is used", async () =
   expect(await say("96k")).toMatchObject({ fits: true, level: "good" });
   expect(await say("240k")).toMatchObject({ fits: true, level: "slow", context: 240 * K });
   expect((await say("240k"))!.text).toMatch(/^Fits, and takes 3\.\d GB\. Writing would be about \d+% slower .* more than about 100k/);
+  expect((await say("240k"))!.text).toContain("New text would be read about 30% slower"); // batches of 1024 instead of 2048
+  expect((await say("96k"))!.text).not.toContain("slower");
   expect(await say("240k", { ...free, memory: 2 * GiB })).toMatchObject({ fits: true, level: "bad" }); // much would come from disk
   expect(await say("800k")).toMatchObject({ fits: false, level: "bad" });
   expect((await say("800k"))!.text).toContain("The most that fits right now is");
@@ -242,6 +244,31 @@ test("the card is filled by what llama.cpp really left free, and the helper mode
   for (const f of [file, cudaDir()]) fs.rmSync(f, { recursive: true });
   const ready = { context: 98304, note: "", whole: false, layout: qwen4, args: [], free: full, kv: [] };
   expect(safe(best.args, ready).join(" ")).not.toMatch(/-md|dflash|--spec-draft/);
+});
+test("long texts are read in larger batches when that is quicker on this card, and nothing else gets slower", async () => {
+  const m = { ...model, file: "/nowhere/long.gguf" }, cuda = path.join(cudaDir(), process.platform === "win32" ? "llama-server.exe" : "llama-server"), signal = new AbortController().signal;
+  fs.mkdirSync(cudaDir(), { recursive: true });
+  for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
+  const batch = (a: string[]) => num(a, "-ub"), seen: string[][] = [];
+  const run = async (gain: number, writing: number, free = full) => {
+    saveSettings(m.file, { shape: { bytes: m.bytes, layout: qwen4, v: 3 }, speed: undefined });
+    return tryHelper(cuda, m, null, { free, signal, trial: async (a) => { seen.push(a); const big = batch(a) === 4096; return { read: 900, long: big ? 1000 * gain : 1000, fresh: big ? 40 * writing : 40, edit: big ? 40 * writing : 40 }; } });
+  };
+  const won = await run(1.25, 0.99);
+  expect(won.args.join(" ")).toMatch(/-ub 4096.* -b 4096/);
+  expect(won).toMatchObject({ batches: true, after: { long: 1250 }, before: { long: 1000 } });
+  expect(won.helper).toBeUndefined(); // still to be timed
+  for (const flag of ["-ub", "-b"]) expect(won.args.filter((x) => x === flag)).toHaveLength(1);
+  expect(batch((await run(1.25, 0.9)).args)).toBe(2048); // writing would suffer
+  expect(batch((await run(1.05, 1)).args)).toBe(2048); // hardly quicker
+  seen.length = 0;
+  expect(batch((await run(1.25, 1, { ...full, vram: 4.6 * GiB })).args)).toBeLessThan(4096);
+  expect(seen).toHaveLength(1); // no room, so it is not tried
+  // with less free later on, the batches shrink again
+  const less = safe(won.args, { context: 98304, note: "", whole: false, layout: qwen4, args: ["standard"], free: { ...full, vram: 5.2 * GiB }, kv: [] });
+  expect(batch(less)).toBeLessThan(4096);
+  expect(less).not.toContain("-b");
+  fs.rmSync(cudaDir(), { recursive: true });
 });
 test("two engines are raced once, and the quicker is used from then on", async () => {
   const quick = path.join(home, "quick-server"), old = path.join(home, "old-server"), m = { ...model, file: "/nowhere/race.gguf" };

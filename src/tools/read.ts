@@ -1,8 +1,8 @@
 /**
  * tokencode — read_file tool.
  *
- * Reads text files with 1-based line numbers, optional ranges, and optional
- * multi-file mode (`paths`) so the model can bulk-read in ONE tool call.
+ * Reads text files, optional ranges, and optional multi-file mode (`paths`) so the model can bulk-read in ONE tool call.
+ * Only a range gets line numbers: with Qwen4's tokenizer they made source files 36% longer to read.
  * Binary files are refused. Output is capped (lines + chars).
  */
 import fs from "node:fs";
@@ -18,7 +18,7 @@ export interface ReadOutputLine {
   body: string;
 }
 
-async function readSingleFile(absPath: string, root: string, offset: number, limit: number): Promise<ToolResult> {
+async function readSingleFile(absPath: string, root: string, offset: number, limit: number, numbers: boolean): Promise<ToolResult> {
   let stat;
   try {
     stat = await fsp.stat(absPath);
@@ -65,10 +65,10 @@ async function readSingleFile(absPath: string, root: string, offset: number, lim
     };
   }
   const slice = allLines.slice(start - 1, end);
-  const body = numberLines(slice, start);
+  const body = numbers ? numberLines(slice, start) : slice.join("\n");
   const shown = { text: body, truncated: false };
   const capped = headTail(shown.text, 60_000);
-  const header = `${relTo(root, absPath)} · ${total} lines · ${fmtBytes(stat.size)} · showing ${start}-${end}`;
+  const header = `${relTo(root, absPath)} · ${total} lines · ${fmtBytes(stat.size)} · showing ${start}-${end}${numbers ? ", numbered" : ""}`;
   const footer = end < total ? `\n[truncated — use offset ${end + 1} to continue]` : "";
   return {
     ok: true,
@@ -80,7 +80,7 @@ async function readSingleFile(absPath: string, root: string, offset: number, lim
 export const readFileTool: ToolDef = {
   name: "read_file",
   description:
-    "Read one or more text files with 1-based line numbers. Pass `path` for a single file or `paths` to read several files in one call (more efficient). Use offset/limit for ranges instead of re-reading whole files.",
+    "Read one or more text files. Pass `path` for a single file or `paths` to read several files in one call (more efficient). Use offset/limit for ranges instead of re-reading whole files; only a range shows line numbers ('N | ' is not part of the file).",
   kind: "read",
   parameters: {
     type: "object",
@@ -101,7 +101,7 @@ export const readFileTool: ToolDef = {
   },
   async run(args: any, ctx: ToolContext): Promise<ToolResult> {
     const limit = Math.min(Math.max(1, Math.floor(args?.limit ?? ctx.cfg.readLineCap)), ctx.cfg.readLineCap);
-    const offset = Math.max(1, Math.floor(args?.offset ?? 1));
+    const offset = Math.max(1, Math.floor(args?.offset ?? 1)), numbers = args?.offset != null;
 
     if (Array.isArray(args?.paths) && args.paths.length > 0) {
       const list: string[] = args.paths.slice(0, 20); // hard cap: one call = up to 20 files
@@ -116,7 +116,7 @@ export const readFileTool: ToolDef = {
       }
       if (resolved.length === 0) return { ok: false, output: "paths array contained no valid strings" };
       const results = await Promise.all(
-        resolved.map((p) => readSingleFile(p, ctx.root, offset, limit).catch((e) => ({ ok: false, output: `read failed: ${e?.message ?? e}` })))
+        resolved.map((p) => readSingleFile(p, ctx.root, offset, limit, numbers).catch((e) => ({ ok: false, output: `read failed: ${e?.message ?? e}` })))
       );
       const okCount = results.filter((r) => r.ok).length;
       const body = results.map((r) => r.output).join("\n\n");
@@ -136,6 +136,6 @@ export const readFileTool: ToolDef = {
     } catch (err: any) {
       return { ok: false, output: err?.message ?? String(err) };
     }
-    return readSingleFile(abs, ctx.root, offset, limit);
+    return readSingleFile(abs, ctx.root, offset, limit, numbers);
   },
 };

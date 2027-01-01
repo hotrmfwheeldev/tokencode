@@ -49,7 +49,7 @@ See README.md for features.
   four (`DORY_LOOPS`). One pass is no gain: by NVIDIA's numbers it writes about half as many tokens again.
 - llama.cpp keeps 1 GB of the card free and moves layers to the processor for it, so `chooseContext` leaves that room (`SPARED`)
   for models that can be on the card whole, and `usual()` then forces them there.
-- `usual()` reads in batches of 2048 when there is room: on 8 GB cards that doubled reading (lowvramlab.com: 725 to 1,500 tokens/s;
+- `usual()` starts with batches of 2048 when there is room: on 8 GB cards that doubled reading (lowvramlab.com: 725 to 1,500 tokens/s;
   pepitedata.com: first token after half the time), and costs about 0.5 GB. `--moe-cache-fit` does nothing next to any `-ot` or
   `-ncmoe`, so `layouts()` times whole alternatives. `draft-mtp` helped one user with an 8 GB card and slowed two others.
   `refit()` adjusts saved settings to what is free: 64 MB past the card's end cost 11-15% writing and 3.5 times reading.
@@ -66,6 +66,16 @@ See README.md for features.
 - Qwen4 scores its whole context for every token it reads, so its working memory is batch x (0.115 MiB + 3.51 bytes x context):
   909 MiB at 96k and 1920 at 240k with batches of 2048 (measured, `working()`). While it writes, llama.cpp keeps experts there,
   but only for a few layers, so `usual()` takes smaller batches before that becomes most of the cache.
+- Reading (`time()`): up to 0.11.0 it was timed with 1,900 tokens right after loading, when the memory is locked or read from disk for
+  the first time, so those numbers are too low. `Speed.long` is timed with about 9,000 tokens once warm. A batch costs about half a second
+  for bringing in the experts plus the tokens themselves (from 725 and 1,500 tokens/s with 512 and 2048, lowvramlab.com), hence
+  the trial with 4096. Nobody timed it on a card here.
+- `src/recall.ts` saves and loads the engine's state of a chat (`--slot-save-path`). Checked with the real Qwen4, its helper and another
+  context size: 724 tokens, 0.2 s each way, the next answer right. llama.cpp does not check that it is the same model file, so the
+  name holds a hash of it. Qwen4 saves 63 MB at each checkpoint, up to 32 by default (2 GB), hence `--ctx-checkpoints 6`.
+- Whole files are sent without line numbers: with Qwen4's tokenizer `N | ` made five source files of this project 36% longer. Ranges keep them.
+- llama.cpp pull request 33946 (a draft, 8 December 2026, "layer-wise prefill") brings the experts in once per large batch, also for
+  Qwen4. Left out: it switches itself off when a helper model is used, and cannot be tested here. Look again when it is merged.
 - A context chosen by hand is `wish` in model-settings.json. `place()` decides, `weigh()` says what a size would mean. Its
   slowdown comes from `fetching()`, a curve through replayed expert choices, not from a card. That answers suffer beyond about
   100k comes from published studies of other models (trychroma.com/research/context-rot); nobody tested it for Qwen4.

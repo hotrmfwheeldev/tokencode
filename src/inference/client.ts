@@ -28,7 +28,7 @@ export interface ChatParams {
   /** settings for this request only */
   sampling?: Record<string, unknown>;
   /** tokens of the prompt read so far, as llama.cpp reports them */
-  onRead?: (done: number, total: number) => void;
+  onRead?: (done: number, total: number, perSecond: number) => void;
   /** a tool call is being written: its name and the arguments so far */
   onCall?: (name: string, args: string) => void;
 }
@@ -105,7 +105,7 @@ export class InferenceClient {
   }
 
   /** Lets the server read this conversation ahead of time, so that the next message starts sooner. */
-  async warm(messages: ChatMessage[], tools: OpenAIToolSpec[], signal: AbortSignal, onRead?: (done: number, total: number) => void): Promise<void> {
+  async warm(messages: ChatMessage[], tools: OpenAIToolSpec[], signal: AbortSignal, onRead?: ChatParams["onRead"]): Promise<void> {
     await this.attemptOnce({ messages: [...messages, { role: "user", content: "." }], tools, signal, onRead }, { onFirstToken() {}, onDelta() {}, onUsage() {}, onDone() {} }, 1);
   }
 
@@ -267,7 +267,7 @@ export class InferenceClient {
           if (chunk?.usage) hooks.onUsage(chunk.usage);
           if (chunk?.timings?.predicted_ms > 0) writingMs = chunk.timings.predicted_ms; // measured by llama.cpp itself
           const read = chunk?.prompt_progress;
-          if (read?.total > 0) params.onRead?.(read.processed ?? 0, read.total);
+          if (read?.total > 0) params.onRead?.(read.processed ?? 0, read.total, read.time_ms > 200 ? ((read.processed - (read.cache ?? 0)) * 1000) / read.time_ms : 0);
           const choice = chunk?.choices?.[0];
           if (!choice) return;
           const delta = choice.delta ?? {};

@@ -5,9 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { isWindows, killTree, shellArgs } from "./shellcmd";
 
-export interface Running { key: string; engine: string; profile: string; base: string; child: ChildProcess; log: string; /** the command ended, but the server it started carries on */ left?: { pid?: number } }
+export interface Running { key: string; engine: string; profile: string; base: string; child: ChildProcess; log: string; command: string | string[]; /** the command ended, but the server it started carries on */ left?: { pid?: number } }
 let running: Running | null = null;
 let hooked = false;
+let leave: (() => Promise<unknown>) | null = null;
+/** Runs before a server that is still up is stopped. */
+export const onLeave = (f: () => Promise<unknown>) => void (leave = f);
 
 const ended = (c: ChildProcess) => c.exitCode !== null || c.signalCode !== null;
 export const active = () => (running && (running.left || !ended(running.child)) ? running : null);
@@ -20,6 +23,7 @@ function listener(base: string): number | undefined {
 }
 
 export async function stopServer(): Promise<void> {
+  if (active()) await leave?.();
   const r = running;
   running = null;
   if (!r) return;
@@ -82,7 +86,7 @@ export async function startServer(o: StartOptions): Promise<void> {
   let spawnError = "";
   child.on("error", (e) => (spawnError = e.message));
   fs.closeSync(fd);
-  running = { key, engine: o.engine, profile: o.profile, base: o.base, child, log };
+  running = { key, engine: o.engine, profile: o.profile, base: o.base, child, log, command: o.command };
   if (!hooked) {
     hooked = true;
     process.on("exit", () => {

@@ -34,6 +34,8 @@ import { Updater, VERSION as NUMBER } from "./update";
 import { startGui, WebUI } from "./gui";
 import { currentEngine, detectContext, engines, listModels, selectModel } from "./engines";
 import { findLlamaServer, findModels, lastModel, pickModel } from "./models";
+import { stopServer } from "./launcher";
+import { keep } from "./recall";
 import { savedVerify } from "./speed";
 import { projects } from "./chats";
 import { inWindow, noModelsHelp, openBrowser, pickFolder } from "./app";
@@ -243,9 +245,14 @@ async function main(): Promise<number> {
     const url = startGui(gui, { updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, root: rootArg, port: Number(args.port ?? 0), autoload, notice, screen, hub: new Hub(() => findLlamaServer(cfg.llamaServer)) });
     if (args.app === true && !inWindow) openBrowser(url);
     process.stdout.write(`tokencode is running at ${url}\nPress Ctrl+C to stop.\n`);
-    const stop = () => {
+    let stopping = false;
+    const stop = async () => {
+      if (stopping) return process.exit(0);
+      stopping = true;
       agent.cancel();
       jobs.disposeAll();
+      // Save what the model has read of this chat, and let the engine end, or the next start finds it still there. The window waits 15 s.
+      await Promise.race([keep(8000).then(stopServer), Bun.sleep(12_000)]);
       log.close();
       process.exit(0);
     };

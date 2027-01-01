@@ -41,6 +41,6 @@ test("named file is attached, the edit is checked automatically, two requests in
   await agent.runTurn("fix sum.js", new ContextManager(cfg, log));
   server.stop(true);
   expect(sent.length).toBe(2);
-  expect(JSON.stringify(sent[0].messages)).toContain("1| module.exports");
+  expect(JSON.stringify(sent[0].messages)).toContain("=== sum.js\\nmodule.exports");
   expect(JSON.stringify(sent[1].messages)).toContain("PASSED");
 });

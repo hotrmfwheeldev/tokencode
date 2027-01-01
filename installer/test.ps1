@@ -36,6 +36,12 @@ Check (-not $foreign.HasExited) 'the other app is still running'
 Stop-Process $foreign
 Check ((& "$app\tokencode.exe" --version) -eq "tokencode $Version") "tokencode $Version is installed"
 Check (-not (Test-Path "$app\llama\left-over.dll")) 'no old files are left'
+# llama-server ends with an error when it does not know an option or cannot find the folder
+New-Item -ItemType Directory -Force "$data\read" | Out-Null
+foreach ($folder in "$data\read", "$data\gone") {
+  $p = Start-Process "$app\llama\llama-server.exe" "--slot-save-path `"$folder`" --ctx-checkpoints 6 -b 4096 -ub 4096 --version" -Wait -PassThru -WindowStyle Hidden
+  Check (($p.ExitCode -eq 0) -eq (Test-Path $folder)) "the engine takes the options for saved chats: $(Split-Path $folder -Leaf)"
+}
 Check (-not (Test-Path "$forge\forge.exe") -and -not (Test-Path "$forge\llama") -and -not (Test-Path "$keys\forge") -and -not (Test-Path "$desktop\forge.lnk")) 'forge is removed'
 Check (Test-Path "$forge\keep.txt") 'a file that is not ours stays'
 Check (Test-Path "$data\test-chat.txt") 'chats stay'

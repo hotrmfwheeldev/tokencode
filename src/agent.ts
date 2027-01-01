@@ -70,6 +70,8 @@ export interface AgentDeps {
   log: Logger;
 }
 
+const amount = (done: number, total: number, rate: number) => `${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} tokens${rate >= 1 ? `, ${Math.round(rate).toLocaleString("en-US")} per second` : ""}`;
+
 export class Agent {
   private controller: AbortController | null = null;
   private lastSig = "";
@@ -132,12 +134,14 @@ export class Agent {
   }
 
   /** Reads the conversation ahead while the user is still typing. Only for a server on this computer, where it is free. */
-  async warm(ctxMgr: ContextManager, signal: AbortSignal): Promise<void> {
+  /** True once it has read everything. */
+  async warm(ctxMgr: ContextManager, signal: AbortSignal): Promise<boolean> {
     const { cfg, client, registry } = this.deps;
-    if (!/^(127\.0\.0\.1|localhost|\[::1\])$/.test(new URL(cfg.endpoint).hostname)) return;
+    if (!/^(127\.0\.0\.1|localhost|\[::1\])$/.test(new URL(cfg.endpoint).hostname)) return false;
     try {
-      await client.warm(ctxMgr.messages(), registry.toOpenAI(), signal, (done, total) => !signal.aborted && this.ui.now?.(`Reading ahead while you type, ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} tokens`, done / total));
-    } catch { /* only a head start */ } finally { if (!signal.aborted) this.ui.now?.(""); }
+      await client.warm(ctxMgr.messages(), registry.toOpenAI(), signal, (done, total, rate) => !signal.aborted && this.ui.now?.(`Reading ahead while you type, ${amount(done, total, rate)}`, done / total));
+      return !signal.aborted;
+    } catch { return false; /* only a head start */ } finally { if (!signal.aborted) this.ui.now?.(""); }
   }
 
   async runTurn(userText: string, ctxMgr: ContextManager, ctxOverrides?: Partial<ToolContext>, images?: string[]): Promise<TurnResult> {
@@ -220,7 +224,7 @@ export class Agent {
             sampling: loops ? LOOSER[loops - 1] : undefined,
             onContent: (d) => { this.ui.now?.("Writing the reply"); this.ui.streamDelta(d); },
             onReasoning: (d) => { this.ui.now?.("Thinking"); this.ui.reasoningDelta(d); },
-            onRead: (done, total) => this.ui.now?.(`Reading the conversation, ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} tokens`, done / total),
+            onRead: (done, total, rate) => this.ui.now?.(`Reading the conversation, ${amount(done, total, rate)}`, done / total),
             onCall: (name, args) => this.ui.now?.(writingCall(name, args)),
           });
         } catch (err: any) {

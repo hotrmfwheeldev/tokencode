@@ -21,7 +21,7 @@ export function mentioned(root: string, text: string): string[] {
   return [...out];
 }
 
-/** Whole small files only, numbered like read_file output, within a fixed budget. */
+/** Whole small files only, within a fixed budget. */
 export function attachment(root: string, text: string, maxChars = MAX_ATTACH): string {
   let room = maxChars;
   const parts: string[] = [];
@@ -31,16 +31,14 @@ export function attachment(root: string, text: string, maxChars = MAX_ATTACH): s
       if (fs.statSync(abs).size > room) continue;
       const body = fs.readFileSync(abs, "utf8");
       if (body.includes("\0")) continue;
-      const numbered = body.replace(/\n$/, "").split("\n").map((l, i) => `${i + 1}| ${l}`).join("\n");
-      if (numbered.length > room) continue;
-      parts.push(`=== ${file}\n${numbered}`);
-      room -= numbered.length;
+      parts.push(`=== ${file}\n${body.replace(/\n$/, "")}`);
+      room -= body.length;
     } catch {
       /* unreadable: the model can ask */
     }
   }
   return parts.length
-    ? `<attached_files note="already read in full; use directly. 'N| ' prefixes are not part of the file">\n${parts.join("\n")}\n</attached_files>`
+    ? `<attached_files note="already read in full; use directly">\n${parts.join("\n")}\n</attached_files>`
     : "";
 }
 

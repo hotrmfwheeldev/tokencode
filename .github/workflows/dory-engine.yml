@@ -1,15 +1,17 @@
 # Builds the llama.cpp that can run Dory 2.0, which no llama.cpp release can yet. The source is the exact revision
-# NVIDIA's model card names. The result is pinned by checksum in src/dory.ts. Not a version of tokencode: never "latest".
+# NVIDIA's model card names, with installer/dory-vulkan.patch: without it, part of every Dory layer runs on the processor on
+# any card that is not driven by CUDA. The result is pinned by checksum in src/dory.ts. Not a version of tokencode: never "latest".
 name: dory engine
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [.github/workflows/dory-engine.yml]
+    paths: [.github/workflows/dory-engine.yml, installer/dory-vulkan.patch]
 permissions:
   contents: read
 env:
   REVISION: c7a2009584dce855eb7dece379010e89f1ceb521
+  VERSION: c7a200958-2
   VULKAN_VERSION: 1.4.357.0
 jobs:
   build:
@@ -21,6 +23,12 @@ jobs:
           repository: shan18/llama.cpp
           ref: c7a2009584dce855eb7dece379010e89f1ceb521
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: own
+          sparse-checkout: installer
+          persist-credentials: false
+      - run: git apply --ignore-whitespace own/installer/dory-vulkan.patch && git diff --stat
       - name: Vulkan SDK and Ninja
         shell: powershell
         run: |
@@ -46,7 +54,7 @@ jobs:
           Copy-Item LICENSE out\LICENSE-llama.cpp.txt
           Get-ChildItem out | Format-Table Name, Length | Out-Host
           if (-not (Test-Path out\ggml-vulkan.dll)) { throw "no Vulkan" }
-          7z a -tzip "llama-dory-$($env:REVISION.Substring(0,9))-win-vulkan-x64.zip" .\out\*
+          7z a -tzip "llama-dory-$env:VERSION-win-vulkan-x64.zip" .\out\*
       - name: It answers with Dory
         shell: powershell
         run: |
@@ -78,4 +86,4 @@ jobs:
           name: engine
       - run: |
           sha256sum llama-dory-*.zip
-          gh release create "dory-engine-${REVISION:0:9}" llama-dory-*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --prerelease --title "llama.cpp for Dory 2.0" --notes "Not a version of tokencode. tokencode downloads it when you choose Dory 2.0. Built from https://github.com/shan18/llama.cpp/tree/$REVISION, which NVIDIA's model card names, until llama.cpp itself supports Dory 2.0."
+          gh release create "dory-engine-$VERSION" llama-dory-*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --prerelease --title "llama.cpp for Dory 2.0" --notes "Not a version of tokencode. tokencode downloads it when you choose Dory 2.0. Built from https://github.com/shan18/llama.cpp/tree/$REVISION, which NVIDIA's model card names, with installer/dory-vulkan.patch, until llama.cpp itself supports Dory 2.0."

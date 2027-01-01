@@ -808,13 +808,6 @@ $("tunebtn").onclick = async () => {
   if (!res.ok) on.error({ text: await res.text() });
 };
 
-/* In its own window on Windows, which cannot open links and asks before closing during a task */
-if (window.tokencodeState) {
-  const tell = () => tokencodeState(document.body.classList.contains("busy"));
-  new MutationObserver(tell).observe(document.body, { attributeFilter: ["class"] }); tell();
-  document.addEventListener("click", e => { const a = e.target.closest("a[target=_blank]"); if (a) { e.preventDefault(); tokencodeOpen(a.href); } });
-}
-
 /* Memory in use, as it decides how fast a model runs */
 async function showLoad() {
   if (!document.hidden) {

@@ -19,8 +19,9 @@ To release: raise `version` in `package.json` and push to `main`. The workflow p
 See README.md for features.
 
 ## Never verified
-- The app window (`installer/window.cpp`) is started, photographed and closed on GitHub's Windows machine before each
-  release. Not tested: first start with the folder picker, an update while it is open, a PC without WebView2.
+- The app window (`window/`) is started, typed in, photographed and measured on GitHub's Windows machine before each
+  release (`installer/test-window.ts`). Not tested: first start with the folder picker, an update while it is open,
+  screens with other scaling than 100%, pasting and dropping images.
 - Windows: `installer/test.ps1` runs on a GitHub Windows machine before each release (install over an old version, start the
   page, grade, uninstall). Not tested there (folder picker, taskkill,
   Git Bash/cmd quoting, bundled Vulkan llama.cpp b13806, shutdown on console close).

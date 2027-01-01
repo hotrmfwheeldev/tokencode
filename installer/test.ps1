@@ -51,12 +51,12 @@ Stop-Process $gui
 
 # Its own window
 $win = Start-Process "$app\tokencode-window.exe" -PassThru
-for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $win.Refresh(); if ($win.HasExited -or $win.MainWindowTitle -eq 'tokencode control') { break } }
+for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $win.Refresh(); if ($win.HasExited -or $win.MainWindowTitle -like 'tokencode control*') { break } }
 Start-Sleep 3
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $s.Width, $s.Height
-[Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$PWD\window.png")
-Check (-not $win.HasExited -and $win.MainWindowTitle -eq 'tokencode control') 'the window shows the page'
+[Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$PWD\window-start.png")
+Check (-not $win.HasExited -and $win.MainWindowTitle -like 'tokencode control*') 'the window opens the project'
 function Tree($id) { $id; Get-CimInstance Win32_Process -Filter "ParentProcessId=$id" | ForEach-Object { Tree $_.ProcessId } }
 $tree = @(Tree $win.Id); $own = @(Get-Process -Id $tree | Where-Object Name -ne 'tokencode')
 Write-Host ("ok: the window uses {0:n0} MB of memory of its own" -f (($own | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB))

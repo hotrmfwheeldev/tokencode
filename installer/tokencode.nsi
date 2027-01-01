@@ -66,6 +66,7 @@ Section
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\forge"
   noforge:
 
+  RMDir /r "$APPDATA\tokencode-window.exe" ; caches of the web view that version 0.7.0 had
   SetOutPath "$INSTDIR"
   File "..\dist\tokencode.exe"
   File "..\dist\tokencode-window.exe"
@@ -94,6 +95,5 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$LOCALAPPDATA\tokencode-window.dat"
-  RMDir /r "$APPDATA\tokencode-window.exe" ; what the window kept: caches
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\tokencode"
 SectionEnd

@@ -159,9 +159,11 @@ Token counts use a chars/3.5 estimator locally; when the server returns
 - Benchmark (`bench.ts`): one throwaway agent per task. `grade()` runs the checks in a separate process with
   `BUN_BE_BUN=1`, which makes the compiled program act as Bun. Each task needs a reference solution in
   `test/bench.test.ts`. Changing a task makes old results incomparable.
-- App window (`installer/window.cpp`, built by `installer/window.sh`): starts `tokencode.exe --app` with
-  `TOKENCODE_WINDOW=1`, reads the page's address from its output, and shows it in WebView2. Closing the window closes
-  tokencode's input, which makes it stop. The page finds the window by `tokencodeState` and `tokencodeOpen`.
+- App window (`window/`, built by `window/build.sh`): a C++ program on Direct2D and DirectWrite, drawn on the processor.
+  It starts `tokencode.exe --app` with `TOKENCODE_WINDOW=1`, reads the server's address from its output and uses the same
+  addresses as `gui.html`: change both together. Everything is drawn anew from state at each change; `hit()` makes a place
+  clickable. Closing the window closes tokencode's input, which makes it stop. `--connect <address>` shows a server that
+  already runs on this computer, also in Wine (start that with a clean environment). `text.h` has its own Markdown.
 - Drawing replies (`gui.html`): `settledEnd()` finds the finished blocks, which are drawn once. It must never cut inside
   a list, table or code block, or the result differs from drawing the whole text.
 - Updates (`update.ts`): trust rests on the GitHub repository; the installer is not signed. One automatic attempt per

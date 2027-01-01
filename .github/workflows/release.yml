@@ -36,6 +36,11 @@ jobs:
           name: installer
           path: dist/tokencode-setup.exe
           compression-level: 0
+      - if: steps.v.outputs.new == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-exe
+          path: dist/tokencode-window.exe
   windows:
     needs: build
     if: needs.build.outputs.new == 'yes'
@@ -47,19 +52,24 @@ jobs:
         with:
           name: installer
           path: new
+      - uses: actions/download-artifact@v4
+        with:
+          name: window-exe
+          path: native
       - shell: powershell
         run: |
           gh release download --pattern tokencode-setup.exe --dir old
           installer\test.ps1 -Old old\tokencode-setup.exe -New new\tokencode-setup.exe -Version ${{ needs.build.outputs.version }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun installer/test-window.ts native\tokencode-window.exe
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: window
-          path: window.png
+          path: window*.png
           if-no-files-found: ignore
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
       - run: bun installer/test-boost.ts
       - run: bun installer/test-cuda.ts
   release:

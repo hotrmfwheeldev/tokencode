@@ -93,9 +93,9 @@ single response**; the scheduler executes them concurrently.
 ## Windows: one-click install
 
 Run `tokencode-setup.exe`, then use the desktop shortcut. It asks for a project folder, opens in
-its own window and loads an installed model. No browser is needed: the page is drawn by WebView2, a part of Windows, on
-the processor, so graphics memory stays free for the model. Close the window to stop everything. On a PC without
-WebView2 the page opens in the browser. `tokencode.exe` in the install folder is the terminal version.
+its own window and loads an installed model. The window is a native Windows program without web parts. It is drawn on the
+processor, so graphics memory stays free for the model. Close the window to stop everything. Screen readers can read only
+its text fields so far; `tokencode.exe --gui` gives the same interface as a page for the browser. `tokencode.exe` in the install folder is the terminal version.
 
 Models are found in `~/models`, Downloads, LM Studio, Ollama, Hugging Face and llama.cpp caches, Jan and
 Atomic Chat folders. Add others with `"modelDirs": ["D:/models"]`. A llama.cpp Vulkan build is included;

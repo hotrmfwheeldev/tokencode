@@ -18,4 +18,10 @@ const own = await dory.install(new AbortController().signal);
 const { supports } = await import("../src/hub");
 if (own !== doryServer() || !supports(own, "dory2")) throw new Error("the engine for Dory 2.0 is not in use");
 console.log("ok: the engine for Dory 2.0 is set up at", own);
+if (dory.cudaBuilt) {
+  const { doryCudaServer, doryCudaDir } = await import("../src/models");
+  const quick = await dory.installCuda(new AbortController().signal, () => {}, false);
+  if (quick !== doryCudaServer() || !supports(quick, "dory2") || fs.existsSync(path.join(doryCudaDir(), "ggml-vulkan.dll"))) throw new Error("Dory's engine for NVIDIA cards is not complete");
+  console.log("ok: Dory's engine for NVIDIA cards is set up at", quick);
+}
 process.exit(0);

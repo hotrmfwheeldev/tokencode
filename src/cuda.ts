@@ -9,7 +9,7 @@ import { parseNvidia, run, type Gpu } from "./hardware";
 import { claim, fetchFile, room, type HubFile, type Progress } from "./hub";
 import { bundledServer, CUDA_VERSION, cudaDir, cudaReady, cudaServer } from "./models";
 
-const SITE = `https://github.com/ggml-org/llama.cpp/releases/download/${CUDA_VERSION}/`;
+export const SITE = `https://github.com/ggml-org/llama.cpp/releases/download/${CUDA_VERSION}/`;
 export const PARTS: HubFile[] = [
   { path: `llama-${CUDA_VERSION}-bin-win-cuda-12.4-x64.zip`, bytes: 393_075_793, sha256: "c68c41eb99becff861cc4d0022fdfcf879ce3b69235057c1f1df6b2503c9e539" },
   { path: "cudart-llama-bin-win-cuda-12.4-x64.zip", bytes: 391_443_627, sha256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6" },
@@ -20,11 +20,16 @@ export const SIZE = PARTS.reduce((n, p) => n + p.bytes, 0);
 export const suits = (cards: Gpu[]) => cards.some((g) => Number(g.arch) >= 5 && Number(g.arch) < 12 && parseInt(g.driver ?? "") >= 551);
 
 let cards: Promise<Gpu[]> | null = null;
-/** Should it be fetched? Only in place of the bundled build: a llama.cpp you chose yourself stays. */
-export async function missing(server: string | null): Promise<boolean> {
-  if (process.platform !== "win32" || process.arch !== "x64" || !server || cudaServer() || path.resolve(server) !== path.resolve(bundledServer())) return false;
+/** Is there an NVIDIA card here that the CUDA builds run on? */
+export async function hasCard(): Promise<boolean> {
+  if (process.platform !== "win32" || process.arch !== "x64") return false;
   cards ??= run("nvidia-smi", ["--query-gpu=index,name,memory.total,driver_version,compute_cap", "--format=csv,noheader,nounits"], 15_000).then((r) => (r.code === 0 ? parseNvidia(r.out) : []));
   return suits(await cards);
+}
+/** Should it be fetched? Only in place of the bundled build: a llama.cpp you chose yourself stays. */
+export async function missing(server: string | null): Promise<boolean> {
+  if (!server || cudaServer() || path.resolve(server) !== path.resolve(bundledServer())) return false;
+  return hasCard();
 }
 
 /** Download, check, unpack, and ask it for the card. Throws and leaves nothing in use when any of that fails. */

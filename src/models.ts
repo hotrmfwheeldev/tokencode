@@ -84,13 +84,16 @@ export function cudaServer(): string | null {
   return fs.existsSync(cudaReady()) && fs.existsSync(file) ? file : null;
 }
 /** The llama.cpp for Dory 2.0, once `dory.ts` has set it up. */
-export const DORY_VERSION = "c7a200958";
+export const DORY_VERSION = "c7a200958-2";
 export const doryDir = () => path.join(process.env.TOKENCODE_HOME ?? path.join(home, ".tokencode"), `llama-dory-${DORY_VERSION}`);
 export const doryReady = () => path.join(doryDir(), ".tokencode-ready");
 export function doryServer(): string | null {
   const file = path.join(doryDir(), win ? "llama-server.exe" : "llama-server");
   return fs.existsSync(doryReady()) && fs.existsSync(file) ? file : null;
 }
+/** The same for NVIDIA cards. */
+export const doryCudaDir = () => `${doryDir()}-cuda`;
+export const doryCudaServer = () => { const f = path.join(doryCudaDir(), "llama-server.exe"); return fs.existsSync(path.join(doryCudaDir(), ".tokencode-ready")) && fs.existsSync(f) ? f : null; };
 /** The model type is the first entry of a GGUF file. Kept, as the model menu asks often. */
 const types = new Map<string, boolean>();
 export function isDory(file: string): boolean {

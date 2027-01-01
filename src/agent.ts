@@ -8,6 +8,7 @@
  * The loop continues WITHOUT user input after tool results. Cancellation,
  * repeated-call loop guards and compaction happen at safe points.
  */
+import { typoNote, typos } from "./typos";
 import { finishCall } from "./inference/cutoff";
 import { LOOSER } from "./inference/loops";
 import fs from "node:fs";
@@ -182,6 +183,11 @@ export class Agent {
       ctxMgr.addUser(userText, cfg.vision ? images : undefined);
       const attached = attachment(toolCtx.root, userText);
       if (attached) ctxMgr.addNote(attached);
+      const slips = typos(userText, repo.current?.mapText);
+      if (slips.length) {
+        ctxMgr.addNote(typoNote(slips));
+        this.ui.note(`Read ${slips.map((t) => `"${t.typed}" as ${t.meant}`).join(", ")}.`);
+      }
 
       const system = systemMessage(cfg, cfg.fallbackToolParse);
       if (ctxMgr.all().length === 0 || (ctxMgr.all()[0] as any)?.kind !== "system") {

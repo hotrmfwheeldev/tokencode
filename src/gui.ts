@@ -7,14 +7,14 @@ import type { JobManager } from "./jobs";
 import type { ScreenControl } from "./screen";
 import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
 import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
-import { bundledServer, cudaServer, findLlamaServer, isDory, modelSettings } from "./models";
+import { bundledServer, cudaServer, doryCudaServer, doryServer, findLlamaServer, isDory, modelSettings } from "./models";
 import * as boost from "./boost";
 import { load as usage } from "./hardware";
 import { optimize, summary, upToDate } from "./tune";
 import * as dory from "./dory";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
-import { addLauncher, copyRunning, launchers, pickLauncher, useFor } from "./launchers";
+import { addLauncher, copyRunning, launcherFor, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
 import { addProject, deleteChat, listChats, loadChat, newId, projects, saveChat } from "./chats";
 import { pickFolder } from "./app";
@@ -162,7 +162,7 @@ export function startGui(ui: WebUI, d: Deps): string {
   const stopReading = () => { ahead?.abort(); ahead = null; };
   let bench: Progress | null = null;
   let benchNote = "";
-  let hinted = false;
+  let noQuick = false;
   /** Each model in turn, then back to the one that was in use. */
   const runBench = async (models: { engine: string; model: string }[]) => {
     const stop = (loading = new AbortController()), steps = TASKS.length + 1, run = active();
@@ -195,6 +195,25 @@ export function startGui(ui: WebUI, d: Deps): string {
     running = false;
     ui.send("done");
   };
+  /** On an NVIDIA card the llama.cpp made for it runs every model. It is fetched once, when the first model is loaded. */
+  const quickEngine = async (name: string, signal: AbortSignal) => {
+    const m = localModel(d.cfg, name);
+    if (!m || noQuick || launcherFor(m.model.file)) return; // your own start file brings its own engine
+    try {
+      const own = isDory(m.model.file), usual = localModels(d.cfg)!.server;
+      if (own && dory.missing(usual)) await dory.install(signal, (t) => ui.now(t));
+      const size = own ? await dory.cudaSize(dory.serverFor(usual, m.model.file)) : (await cudaMissing(usual)) ? CUDA_SIZE : 0;
+      if (!size) return;
+      ui.note(`Downloading the engine made for NVIDIA cards (${Math.round(size / 1e6)} MB), once. It is much quicker.`);
+      await (own ? dory.installCuda : installCuda)(signal, (t) => ui.now(t));
+      rescan(d.cfg);
+      ui.now(`Loading ${name}`);
+    } catch (e: any) {
+      if (signal.aborted) throw e;
+      noQuick = true; // not again until tokencode is restarted
+      ui.note(`The engine made for NVIDIA cards is not used: ${e.message}`);
+    }
+  };
   /** Find the quickest settings for these model files one after another, then load the first. */
   const tune = async (names: string[]) => {
     if (!names.some((n) => localModel(d.cfg, n))) return load("local", names[0]!);
@@ -210,6 +229,8 @@ export function startGui(ui: WebUI, d: Deps): string {
         await installCuda(stop.signal, live);
         rescan(d.cfg);
       }
+      const own = picked.find((m) => isDory(m.model.file)) && localModel(d.cfg, picked.find((m) => isDory(m.model.file))!.model.name)!.server;
+      if (own && (await dory.cudaSize(own))) await dory.installCuda(stop.signal, live);
     } catch (e: any) {
       ui.send("tune", { text: stop.signal.aborted ? stopped : `An engine could not be set up: ${e.message}` });
     }
@@ -217,9 +238,10 @@ export function startGui(ui: WebUI, d: Deps): string {
     for (const [i, name] of names.entries()) {
       const found = localModel(d.cfg, name);
       if (!found || stop.signal.aborted) continue;
-      const cuda = found.server === cudaServer() && fs.existsSync(bundledServer()) ? found.server : undefined; // compared with the bundled one
+      const plain = found.server === cudaServer() ? bundledServer() : found.server === doryCudaServer() ? doryServer() : null;
+      const other = plain && fs.existsSync(plain) ? plain : null, cuda = other ? found.server : undefined; // the two are compared
       try {
-        const t = await optimize(cuda ? bundledServer() : found.server, found.model, { cuda, signal: stop.signal, limit: contextLimit(), progress: (text) => live(names.length > 1 ? `Model ${i + 1} of ${names.length}. ${text}` : text) });
+        const t = await optimize(other ?? found.server, found.model, { cuda, signal: stop.signal, limit: contextLimit(), progress: (text) => live(names.length > 1 ? `Model ${i + 1} of ${names.length}. ${text}` : text) });
         ui.send("tune", { text: names.length > 1 ? `${name}: ${summary(t)}` : summary(t) });
       } catch (e: any) {
         ui.send("tune", { text: stop.signal.aborted ? stopped : `${name} could not be optimized: ${e.message}` });
@@ -301,7 +323,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (url.pathname === "/optimize" && req.method === "GET") {
         const run = active(), m = run?.engine === "local" ? localModel(d.cfg, run.profile)?.model : null;
         const all = localModels(d.cfg);
-        return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !upToDate(x, dory.serverFor(all.server, x.file))).map((x) => x.name), download: (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
+        return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !upToDate(x, dory.serverFor(all.server, x.file))).map((x) => x.name), download: isDory(m.file) ? await dory.cudaSize(dory.serverFor(all.server, m.file)) : (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
       }
       if (url.pathname === "/load") return Response.json(await usage());
       if (url.pathname === "/boost" && req.method === "GET") {
@@ -472,13 +494,10 @@ export function startGui(ui: WebUI, d: Deps): string {
     ui.now(`Loading ${model || engine}`);
     try {
       if (["local", "basalt"].includes(engine) || launchers().some((l) => l.name === engine)) { const t = await boost.auto(); if (t) ui.note(t); }
+      if (engine === "local") await quickEngine(model, loading.signal);
       await selectModel(d.cfg, engine, model || undefined, { own: true, signal: loading.signal, status: (t) => (/^(Starting|Still loading) /.test(t) ? undefined : ui.note(t)) });
       good = true;
       ui.note(`Ready: ${d.cfg.model} on ${d.cfg.engine}.`);
-      if (engine === "local" && !hinted && (await cudaMissing(localModels(d.cfg)?.server ?? null))) {
-        hinted = true;
-        ui.note("There is a faster engine for your NVIDIA card. Press the lightning button to download it and find the quickest settings.");
-      }
     } catch (e: any) {
       ui.error(e.message);
     } finally {

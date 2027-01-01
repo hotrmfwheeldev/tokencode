@@ -220,6 +220,9 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
   [source NVIDIA's model card names](https://github.com/shan18/llama.cpp/tree/c7a2009584dce855eb7dece379010e89f1ceb521).
 - The model menu has an uncensored Dory 2.0 4B in 4 bits (2.7 GB, made by a community member, not by NVIDIA) as a one-click
   download.
+- On an NVIDIA card from the GTX 900 to the RTX 40 series, tokencode downloads the llama.cpp made for NVIDIA cards (785 MB)
+  when you first load a model, and uses it for every model. A model that fits is put on the card whole. Of a larger
+  mixture-of-experts model, all layers go on the card, with the experts that do not fit in memory and a cache for busy ones.
 - Models that need a Hugging Face account or approval cannot be downloaded.
 - `maxContextTokens` in your config caps the context size.
 

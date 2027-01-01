@@ -41,9 +41,19 @@ See README.md for features.
   `draft-mtp`, no card); free graphics memory has only been read from sample output.
 - The loop guard (`inference/loops.ts`) is tested with made-up text, never with a real model that got stuck.
 - Dory 2.0 (`dory2`) is in no llama.cpp release (pull request 32766, checked 1 January 2027). `src/dory.ts` fetches a build of
-  the revision NVIDIA names, made by `.github/workflows/dory-engine.yml`, which answers a question with the real file on
-  Windows before it is published. Once the bundled llama.cpp supports `dory2`, `serverFor()` stops using it and it can go.
-  Two passes instead of the file's four (`DORY_LOOPS`). Never run on a graphics card.
+  the revision NVIDIA names, made by `.github/workflows/dory-engine.yml` with `installer/dory-vulkan.patch`, and its CUDA part
+  from `dory-cuda.yml`. The patch lets Vulkan run `GATED_DELTA_NET` with 64x32 states; without it 35 layers went to the
+  processor (71 graph splits per token, 3 with it; a user measured 10 tokens/s on an RTX 4060). Checked with
+  `test-backend-ops` on llvmpipe (106 of 106). Dory has 4526 graph nodes per token, so CUDA graphs should matter.
+  Once the bundled llama.cpp supports `dory2`, `serverFor()` stops using this and it can go. Two passes instead of the file's
+  four (`DORY_LOOPS`). One pass is no gain: by NVIDIA's numbers it writes about half as many tokens again.
+- llama.cpp keeps 1 GB of the card free and moves layers to the processor for it, so `chooseContext` leaves that room (`SPARED`)
+  for models that can be on the card whole, and `usual()` then forces them there.
+- `usual()` follows the launcher of a user with an RTX 4060 (Qwen4 IQ1_S: 32 layers of experts in memory, found by hand; the
+  formula gives 34). Nobody has timed tokencode's own version of it on a card yet.
+- Typos: `src/typos.ts` tells the model what a misspelled tool name means. `WORDS` holds the English words that are one slip
+  from a name; after adding a name, compare it with a word list again. Dory 4B still took "fabrioc" for an unknown tool with
+  only the rule in the prompt.
 - Strata was considered as a bundled engine (December 2026 reports: 15-50% quicker on 8 GB cards). Left out: it locks the
   model in memory, and nobody reported it on 16 GB. It still works as the `strata` engine when installed by hand.
 - CUDA build of llama.cpp: download and unpacking run on a Windows machine without a card before each release. It has never

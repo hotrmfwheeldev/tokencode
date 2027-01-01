@@ -32,6 +32,14 @@ test("context stops growing when it would push a dense model off the card", () =
   expect(roomy).toBeLessThan(65536); // 131072 fits in memory, but would be much slower
   expect(chooseContext(dense, free(24, 20)).context).toBe(131072);
 });
+test("a small model stays on the card whole, with the gigabyte that llama.cpp wants free", () => {
+  const dory: Layout = { ...dense, resident: 2.5 * GiB, perToken: 36864, passes: 1.46 };
+  for (const v of [5, 6, 7, 7.6]) {
+    const { context } = chooseContext(dory, free(v, 9));
+    expect(context).toBeGreaterThanOrEqual(32768);
+    if (v >= 6) expect(dory.resident + context * dory.perToken + 1.3 * GiB).toBeLessThanOrEqual(v * GiB);
+  }
+});
 test("your own limit and a model's own limit hold", () => {
   expect(chooseContext(moe, free(20, 30), 20000).context).toBe(20000);
   expect(chooseContext({ ...moe, context: 8192 }, free(20, 30)).context).toBe(8192);
@@ -92,8 +100,17 @@ test("the NVIDIA engine is for cards from the GTX 900 to the RTX 40 series with 
 });
 test("before optimizing, the expert cache is used only on CUDA and when the experts fit in memory", () => {
   const l = { ...moe, mtp: true };
-  expect(usual(l, false, free(6, 12), true)).toEqual(["--moe-cache-fit", "--spec-type", "draft-mtp"]);
-  for (const [whole, mem, cuda] of [[false, 12, false], [false, 8, true], [true, 12, true]] as const) expect(usual(l, whole, free(6, mem), cuda)).toEqual([]);
+  // Qwen4 in 1 bit on an 8 GB card. Its owner found 32 by hand.
+  const qwen: Layout = { ...moe, resident: 10.36e9, experts: 8.33e9, lazy: 11e9, perToken: 12_800, layers: 41 };
+  const args = usual(qwen, false, free(7, 9), true, 81920), away = Number(args[args.indexOf("-ncmoe") + 1]);
+  expect(away).toBeGreaterThanOrEqual(31);
+  expect(away).toBeLessThanOrEqual(35);
+  expect(args.join(" ")).toContain("-ngl 99 -fa on");
+  expect(args.join(" ")).toContain("-lm none -ot per_layer_token_embd=CPU");
+  expect(usual(qwen, false, free(7, 3), true, 81920)).not.toContain("-lm"); // not enough memory to hold them
+  expect(usual(qwen, false, free(3, 9), true, 81920)).toEqual([]);
+  expect(usual(qwen, false, free(7, 9), false)).toEqual([]);
+  expect(usual(dense, true, free(24, 9), false)).toEqual(["-ngl", "99", "-fa", "on"]);
   expect(usual(dense, false, free(3, 12), true)).toEqual([]);
 });
 test("both engines are compared, and the winner is used from then on", async () => {
@@ -147,6 +164,11 @@ test("the new trials run only where they can help", () => {
   for (const a of ["-lm", "--no-mmproj-offload", "--fit-target"]) { expect(names(false, "/c")).toContain(a); expect(names(true, "/c")).not.toContain(a); }
   expect(names(false)).not.toContain("-lm");
 });
+test("settings saved before models were forced onto the card get that too", () => {
+  const r = { context: 32768, note: "", whole: true, layout: dense, args: ["-ngl", "99", "-fa", "on"], free: free(24, 9), kv: [] };
+  expect(safe(["-ub", "1024"], r)).toEqual(["-ngl", "99", "-fa", "on", "-ub", "1024"]);
+  expect(safe(["-ub", "1024"], { ...r, whole: false })).toEqual(["-ub", "1024"]);
+});
 test("results of an older set of trials are used, but offered again", async () => {
   const m = { ...model, file: "/nowhere/three.gguf" };
   saveSettings(m.file, { speed: { args: ["-ub", "1024"], before: base, after: base, at: 1 } });
@@ -166,6 +188,6 @@ test("a context in 8 bits is used when it buys clearly more room", async () => {
   const plain = await at({ ...qwen, perTokenSmall: undefined }, free(6, 8)), small = await at(qwen, free(6, 8));
   expect(plain).toMatchObject({ context: 49152, kv: [] });
   expect(small).toMatchObject({ context: 98304, kv: ["-ctk", "q8_0", "-ctv", "q8_0"] });
-  expect((await at(qwen, free(6, 8), 32768)).kv).toEqual([]); // the limit is reached anyway
+  expect((await at(qwen, free(6, 8), 32768)).kv).toEqual(["-ctk", "q8_0", "-ctv", "q8_0"]); // more of the card for the experts
   expect((await at(qwen, free(24, 30))).kv).toEqual([]); // room enough
 });

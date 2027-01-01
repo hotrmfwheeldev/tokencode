@@ -26,5 +26,5 @@ jobs:
       - run: bun install --frozen-lockfile && bun x tsc --noEmit && bun test
       - if: steps.v.outputs.new == 'yes'
         run: |
-          installer/build.sh
+          bash installer/build.sh
           gh release create "${{ steps.v.outputs.tag }}" dist/tokencode-setup.exe --target "$GITHUB_SHA" --generate-notes

@@ -1,0 +1,24 @@
+# Publishes the engine that run 53191749720 of dory-cuda.yml built. Its last check took two section names for functions.
+name: publish the dory engine for NVIDIA cards
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/dory-cuda-publish.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NAME: llama-dory-c7a200958-win-cuda-12.4-x64.zip
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cuda
+          run-id: 53191749720
+          github-token: ${{ github.token }}
+      - run: |
+          echo "6ea736545b83a84aa4360866680241ba37d2d1fefdb2abbe394e780fc0868b2a  $NAME" | sha256sum -c
+          gh release upload dory-engine-c7a200958 "$NAME" --repo "$GITHUB_REPOSITORY"

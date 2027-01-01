@@ -1,0 +1,80 @@
+# Builds the llama.cpp that can run Dory 2.0, which no llama.cpp release can yet. The source is the exact revision
+# NVIDIA's model card names. The result is pinned by checksum in src/dory.ts. Not a version of tokencode: never "latest".
+name: dory engine
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/dory-engine.yml]
+permissions:
+  contents: read
+env:
+  REVISION: c7a2009584dce855eb7dece379010e89f1ceb521
+  VULKAN_VERSION: 1.4.357.0
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: shan18/llama.cpp
+          ref: c7a2009584dce855eb7dece379010e89f1ceb521
+          persist-credentials: false
+      - name: Vulkan SDK and Ninja
+        shell: powershell
+        run: |
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\vulkan.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & "$env:RUNNER_TEMP\vulkan.exe" --accept-licenses --default-answer --confirm-command install | Out-Host
+          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" >> $env:GITHUB_ENV
+          "C:\VulkanSDK\$env:VULKAN_VERSION\bin" >> $env:GITHUB_PATH
+          "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y }
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_VULKAN=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF || exit /b 1
+          cmake --build build --config Release --target llama-server ggml-vulkan || exit /b 1
+          cmake --build build --config Release || exit /b 1
+      - name: Pack
+        shell: powershell
+        run: |
+          mkdir out | Out-Null
+          Copy-Item build\bin\Release\*.dll, build\bin\Release\llama-server.exe out
+          Copy-Item LICENSE out\LICENSE-llama.cpp.txt
+          Get-ChildItem out | Format-Table Name, Length | Out-Host
+          if (-not (Test-Path out\ggml-vulkan.dll)) { throw "no Vulkan" }
+          7z a -tzip "llama-dory-$($env:REVISION.Substring(0,9))-win-vulkan-x64.zip" .\out\*
+      - name: It answers with Dory
+        shell: powershell
+        run: |
+          curl.exe -fsSL -o dory.gguf https://huggingface.co/javiermtinez/NVIDIA-Nemotron-Labs-Dory2.0-4B-abliterated-GGUF/resolve/main/NVIDIA-Nemotron-Labs-Dory2.0-4B-abliterated-Q4_K_M.gguf
+          if ((Get-FileHash dory.gguf).Hash -ne "db5385bfb08b0341a4fa6017387dad723045fb3a8e636f030cbdcf5315d14462") { throw "another file" }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $p = Start-Process out\llama-server.exe -ArgumentList "-m dory.gguf --port 18950 -c 4096 -np 1 --jinja --reasoning off" -PassThru -RedirectStandardError server.log -RedirectStandardOutput server.out
+          for ($i = 0; $i -lt 120; $i++) { Start-Sleep 1; if ($p.HasExited) { Get-Content server.log -Tail 40; throw "it stopped" }; try { Invoke-RestMethod http://127.0.0.1:18950/health | Out-Null; break } catch {} }
+          $r = Invoke-RestMethod http://127.0.0.1:18950/v1/chat/completions -Method Post -ContentType application/json -TimeoutSec 300 -Body '{"messages":[{"role":"user","content":"What is 17 * 23? Answer with the number."}],"max_tokens":60}'
+          Stop-Process -Id $p.Id
+          $t = $r.choices[0].message.content
+          Write-Host "answer: $t"
+          if ($t -notmatch "391") { Get-Content server.log -Tail 40; throw "wrong answer" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine
+          path: llama-dory-*.zip
+          compression-level: 0
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine
+      - run: |
+          sha256sum llama-dory-*.zip
+          gh release create "dory-engine-${REVISION:0:9}" llama-dory-*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --prerelease --title "llama.cpp for Dory 2.0" --notes "Not a version of tokencode. tokencode downloads it when you choose Dory 2.0. Built from https://github.com/shan18/llama.cpp/tree/$REVISION, which NVIDIA's model card names, until llama.cpp itself supports Dory 2.0."

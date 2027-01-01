@@ -4,7 +4,9 @@ import type { Agent, AgentUI } from "./agent";
 import type { ContextManager } from "./context";
 import type { JobManager } from "./jobs";
 import type { ScreenControl } from "./screen";
-import { choices, currentEngine, rescan, selectModel } from "./engines";
+import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel } from "./engines";
+import { modelSettings } from "./models";
+import { optimize, summary } from "./tune";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
 import { saveVerify, suggestVerify } from "./speed";
@@ -127,7 +129,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     ui.reset(chat?.events, d.root);
   };
   const goalOf = (g: unknown): Goal => (["accuracy", "speed", "context"].includes(String(g)) ? (g as Goal) : "balanced");
-  const contextLimit = () => (d.cfg.autoContext ? Infinity : d.cfg.maxContextTokens);
+  const contextLimit = () => limitOf(d.cfg);
   let loading: AbortController | null = null;
   let bench: Progress | null = null;
   let benchNote = "";
@@ -161,6 +163,20 @@ export function startGui(ui: WebUI, d: Deps): string {
     loading = null;
     running = false;
     ui.send("done");
+  };
+  /** Find the quickest settings for a model file, then load it. */
+  const tune = async (name: string) => {
+    const found = localModel(d.cfg, name);
+    if (!found) return load("local", name);
+    const stop = (loading = new AbortController());
+    running = true;
+    ui.send("busy");
+    try {
+      ui.send("tune", { text: summary(await optimize(found.server, found.model, { signal: stop.signal, limit: contextLimit(), progress: (text) => ui.send("tune", { text, live: true }) })) });
+    } catch (e: any) {
+      ui.send("tune", { text: stop.signal.aborted ? "Stopped. The settings were not changed." : `The model could not be optimized: ${e.message}` });
+    }
+    await load("local", name);
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -232,6 +248,10 @@ export function startGui(ui: WebUI, d: Deps): string {
         const list = bench ? [] : (await choices(d.cfg)).flatMap((e) => (e.models ?? []).map((model) => ({ engine: e.name, model })));
         return Response.json({ progress: bench, note: benchNote, busy: running && !bench, models: list, results: results(), tasks: TASKS.map((t) => t.name) });
       }
+      if (url.pathname === "/optimize" && req.method === "GET") {
+        const run = active(), m = run?.engine === "local" ? localModel(d.cfg, run.profile)?.model : null;
+        return Response.json(m ? { model: m.name, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
+      }
       if (url.pathname === "/update" && req.method === "GET") return Response.json(d.updater?.state() ?? null);
       if (url.pathname === "/undo" && req.method === "GET") return Response.json(running ? null : d.agent.undoable());
       if (url.pathname === "/screen" && req.method === "GET") return Response.json({ available: d.screen?.available ?? false, on: d.screen?.on ?? false, vision: d.cfg.vision });
@@ -262,7 +282,8 @@ export function startGui(ui: WebUI, d: Deps): string {
         void d.hub.install(String(body.repo), String(body.name), goalOf(body.goal), contextLimit()).then(async (m) => {
           rescan(d.cfg);
           if (running) ui.note(`${m.name} is ready. Choose it in the model menu.`);
-          else await load(m.engine ?? "local", m.name);
+          else if (m.engine) await load(m.engine, m.name);
+          else await tune(m.name);
         }).catch(() => {}); // the browser shows the reason from its progress
       }
       else if (url.pathname === "/screen") {
@@ -306,6 +327,12 @@ export function startGui(ui: WebUI, d: Deps): string {
         setTimeout(() => d.quit?.(), 300); // after this reply
       }
       else if (url.pathname === "/kill") d.jobs.kill(String(body.id));
+      else if (url.pathname === "/optimize") {
+        if (running) return new Response("Wait for the current task to finish.", { status: 409 });
+        const run = active();
+        if (run?.engine !== "local") return new Response("Load a model file first.", { status: 400 });
+        void tune(run.profile);
+      }
       else if (url.pathname === "/model") {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });
         // Only names from your config are accepted here, never a URL or command from the page.

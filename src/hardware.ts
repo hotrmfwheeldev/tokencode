@@ -39,6 +39,26 @@ export function parseNvidia(text: string): Gpu[] {
     .map((c) => ({ index: Number(c[0]), name: c[1]!, bytes: Number(c[2]) * 1024 ** 2, driver: c[3], arch: c[4] }));
 }
 
+export interface Free { vram: number; memory: number }
+/** What a model may use at this moment, after 1 GiB per card that llama.cpp keeps clear and 2 GiB for other programs. */
+export function judgeFree(devices: string, smi: string, available: number): Free {
+  const nvidia = new Map(smi.split("\n").map((l) => l.split(",").map((s) => s.trim())).filter((c) => c.length === 2 && /^\d+$/.test(c[1]!)).map((c) => [c[0]!, Number(c[1])]));
+  const cards = [...devices.matchAll(/^\s+\w+: (.+) \((\d+) MiB, (\d+) MiB free\)/gm)].map((m) => ({ name: m[1]!, free: Number(m[3]) * 1024 ** 2 })).filter((g) => !SHARED.test(g.name));
+  const own = cards.filter((g) => !UNIFIED.test(g.name)), memory = Math.max(0, available - 2 * GiB);
+  if (!own.length && cards.length) return { vram: Math.min(Math.max(0, cards[0]!.free - GiB), memory), memory: 0 };
+  // Vulkan may report only its own use as taken; NVIDIA's tool counts every program.
+  return { vram: own.reduce((n, g) => n + Math.max(0, Math.min(g.free, (nvidia.get(g.name) ?? Infinity) * 1024 ** 2) - GiB), 0), memory };
+}
+export async function freeNow(server: string): Promise<Free> {
+  const [devices, smi] = await Promise.all([
+    run(server, ["--list-devices"], 20_000), run("nvidia-smi", ["--query-gpu=name,memory.free", "--format=csv,noheader,nounits"], 15_000),
+  ]);
+  let available = os.freemem();
+  if (process.platform === "linux") try { available = Number(fs.readFileSync("/proc/meminfo", "utf8").match(/^MemAvailable:\s+(\d+)/m)![1]) * 1024; } catch { /* keep the other number */ }
+  if (process.platform === "darwin") available = Math.max(available, os.totalmem() * 0.6); // it counts files kept in memory as used
+  return judgeFree(devices.out, smi.code === 0 ? smi.out : "", available);
+}
+
 export interface Raw { devices: Gpu[]; nvidia: Gpu[]; ram: number; disk: number; cpu: string; cores: number; platform: string; cpuArch: string }
 
 /** `vram` and `memory` are what a model may use, after room for the system, a browser and the screen. */

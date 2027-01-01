@@ -2,8 +2,9 @@
 import type { Config } from "./types";
 
 import { BASALT_PORT, profiles } from "./basalt";
-import { active, startServer } from "./launcher";
-import { findLlamaServer, findModels, launchArgs, LOCAL_PORT, modelSettings, rememberModel } from "./models";
+import { active, serving, startServer, stopServer } from "./launcher";
+import { fit } from "./tune";
+import { findLlamaServer, findModels, launchArgs, LOCAL_PORT, modelSettings, rememberModel, type LocalModel } from "./models";
 
 export interface Engine { name: string; base: string; apiKey?: string; start?: string; models?: Record<string, string | string[]>; fallback?: Record<string, string[]> }
 
@@ -21,7 +22,7 @@ function remember(cfg: Config) {
   return o;
 }
 
-const scans = new WeakMap<Config, { at: number; engine: Engine | null }>();
+const scans = new WeakMap<Config, { at: number; engine: Engine | null; server: string | null; found: LocalModel[] }>();
 
 /** Look again now, for example after a download. */
 export const rescan = (cfg: Config) => void scans.delete(cfg);
@@ -32,19 +33,25 @@ function localEngine(cfg: Config): Engine | null {
   if (hit && Date.now() - hit.at < 10_000) return hit.engine;
   const server = findLlamaServer(cfg.llamaServer);
   const found = server ? findModels(cfg.modelDirs) : [];
-  const settings = modelSettings();
-  const context = (m: { file: string }) => (cfg.autoContext ? settings[m.file]?.context ?? 32768 : cfg.maxContextTokens);
+  const context = cfg.autoContext ? 32768 : remember(cfg).maxContextTokens; // selectModel works out the real one
   const engine: Engine | null = found.length
     ? {
         name: "local",
         base: `http://127.0.0.1:${LOCAL_PORT}/v1`,
-        models: Object.fromEntries(found.map((m) => [m.name, launchArgs(server!, m, context(m)).full])),
-        fallback: Object.fromEntries(found.map((m) => [m.name, launchArgs(server!, m, context(m)).minimal])),
+        models: Object.fromEntries(found.map((m) => [m.name, launchArgs(server!, m, context).full])),
+        fallback: Object.fromEntries(found.map((m) => [m.name, launchArgs(server!, m, context).minimal])),
       }
     : null;
-  scans.set(cfg, { at: Date.now(), engine });
+  scans.set(cfg, { at: Date.now(), engine, server, found });
   return engine;
 }
+/** A model file of the "local" engine, with the llama.cpp that runs it. */
+export function localModel(cfg: Config, name: string): { server: string; model: LocalModel } | null {
+  localEngine(cfg);
+  const s = scans.get(cfg), model = s?.found.find((m) => m.name === name);
+  return s?.server && model ? { server: s.server, model } : null;
+}
+export const contextLimit = (cfg: Config) => (cfg.autoContext ? Infinity : remember(cfg).maxContextTokens); // not the size of the last model
 
 export function engines(cfg: Config): Engine[] {
   const o = remember(cfg);
@@ -153,10 +160,18 @@ export async function selectModel(
   const command = own ?? (engine.start && !(await listModels(engine)) ? engine.start : undefined);
   if (!command) return useModel(cfg, name, model);
   const start = (cmd: string | string[]) => startServer({ engine: name, profile: profile ?? name, base: engine.base, apiKey: engine.apiKey, command: cmd, ...opts });
+  const local = name === "local" && profile ? localModel(cfg, profile) : null;
+  let tuned = command, plain = profile ? engine.fallback?.[profile] : undefined;
+  if (local && !(await serving(name, profile!))) {
+    await stopServer(); // first, so that its memory counts as free
+    const f = await fit(local.server, local.model, contextLimit(cfg));
+    if (f.note) opts.status?.(f.note);
+    tuned = launchArgs(local.server, local.model, f.context, modelSettings()[local.model.file]?.speed?.args).full;
+    plain = launchArgs(local.server, local.model, Math.max(8192, Math.floor(f.context / 2))).minimal;
+  }
   try {
-    await start(command);
+    if (!local || !(await serving(name, profile!))) await start(tuned);
   } catch (err: any) {
-    const plain = profile ? engine.fallback?.[profile] : undefined;
     if (!plain || opts.signal?.aborted) throw err;
     opts.status?.("That llama.cpp rejected the tuned settings; retrying with basic ones…");
     await start(plain);

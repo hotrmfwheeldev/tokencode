@@ -2,6 +2,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { Layout } from "./gguf";
+import type { Tuned } from "./tune";
 
 export interface LocalModel { name: string; file: string; bytes: number; mmproj?: string; /** when not llama.cpp */ engine?: string }
 export const LOCAL_PORT = 8737; // not 8080, so it never collides with a server you run yourself
@@ -87,23 +89,24 @@ export function findLlamaServer(configured?: string, bundledDir = path.dirname(p
 }
 
 /** Arguments are passed without a shell, so paths with spaces need no quoting. */
-export function launchArgs(server: string, m: LocalModel, context = 32768): { full: string[]; minimal: string[] } {
-  const minimal = [server, "-m", m.file, "--host", "127.0.0.1", "--port", String(LOCAL_PORT), "--jinja", "-c", String(context)];
+export function launchArgs(server: string, m: LocalModel, context = 32768, tuned: string[] = []): { full: string[]; minimal: string[] } {
+  const minimal = [server, "-m", m.file, "--host", "127.0.0.1", "--port", String(LOCAL_PORT), "--jinja", "-a", m.name.replaceAll(",", " "), "-c", String(context)];
   const full = [...minimal, "-np", "1", "--cache-ram", "2048"];
   // Never add -ot, -ngl or -ncmoe here: any of them turns off llama.cpp's own fitting to the graphics card.
   if (/qwen4/i.test(m.name)) full.push("--lazy-mode", "on");
   if (m.mmproj) full.push("--mmproj", m.mmproj);
-  return { full, minimal };
+  return { full: [...full, ...tuned], minimal };
 }
 
-/** Settings worked out by the model browser, by file. */
+/** What tokencode worked out about each model file. */
+export interface Settings { context?: number; shape?: { bytes: number; layout: Layout }; speed?: Tuned }
 const settingsFile = () => path.join(process.env.TOKENCODE_HOME ?? path.join(home, ".tokencode"), "model-settings.json");
-export function modelSettings(): Record<string, { context: number }> {
+export function modelSettings(): Record<string, Settings> {
   try { return JSON.parse(fs.readFileSync(settingsFile(), "utf8")) ?? {}; } catch { return {}; }
 }
-export function saveSettings(file: string, s: { context: number }): void {
+export function saveSettings(file: string, s: Settings): void {
   fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
-  fs.writeFileSync(settingsFile(), JSON.stringify({ ...modelSettings(), [file]: s }, null, 2));
+  fs.writeFileSync(settingsFile(), JSON.stringify({ ...modelSettings(), [file]: { ...modelSettings()[file], ...s } }, null, 2));
 }
 
 const stateFile = () => path.join(home, ".tokencode", "last-model.json");

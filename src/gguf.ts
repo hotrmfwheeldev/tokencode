@@ -19,6 +19,8 @@ export interface Layout {
   window: number;
   /** How often the average layer runs per token: above 1 for looped models. */
   passes: number;
+  /** Has layers that guess the next tokens. */
+  mtp?: boolean;
 }
 
 class NeedMore extends Error {}
@@ -116,7 +118,7 @@ export function layout(headers: Header[]): Layout {
     arch, context: max(get("context_length")) || 32768, resident, experts, lazy,
     active: total && used ? used / total : 1,
     bits: count ? (resident * 8) / count : 0,
-    perToken, window, passes: layers ? runs / layers : 1,
+    perToken, window, passes: layers ? runs / layers : 1, mtp: max(get("nextn_predict_layers")) > 0,
   };
 }
 

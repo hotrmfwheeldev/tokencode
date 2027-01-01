@@ -136,6 +136,10 @@ Token counts use a chars/3.5 estimator locally; when the server returns
   `llama-fit-params` measures the real context memory. Layers are placed by llama.cpp's own fitting, so
   `launchArgs` must not pass `-ngl`, `-ot` or `-ncmoe`. Model support is checked by looking for the architecture
   name inside the llama.cpp library.
+- Fitting (`tune.ts`): `selectModel` stops the old server first, because its memory must count as free, then `fit()` picks
+  the context from `freeNow()`. `optimize()` is a greedy search; the winner and the standard settings are timed again at
+  the end, since a warm laptop or another program changes timings. Prompts go to `/completion` with `ignore_eos`, so
+  every trial writes the same number of tokens.
 - Hardware (`hardware.ts`): `judge()` turns raw facts into usable memory and an engine, and is where to add a new
   kind of computer. `nvidia-smi` gives the driver and compute capability (12.0 is RTX 50); `llama-server
   --list-devices` covers other makers. Built-in graphics add no memory; Apple and similar chips share one pool.

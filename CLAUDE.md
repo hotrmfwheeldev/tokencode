@@ -33,6 +33,8 @@ See README.md for features.
   llama-fit-params within 3 MB for that model.
 - Basalt: setup, self-check, configs and its server in mock mode were run on Linux without a card. Never with a
   model, a card or on Windows. Which file fits comes from its guides, not from a measurement.
+- Optimizer: run with a real 1.5B model on Linux without a card (edits 21 → 88 tokens/s). Never with a graphics card, a
+  mixture of experts or `--moe-cache-fit`; free graphics memory has only been read from sample output.
 - Benchmark: run with scripted models only, never a real one.
 - Updates: download and checksum tested with the real v0.2.1 release, install and reopen in Wine. Never on Windows.
 - No speed or success-rate comparison with OpenCode.

@@ -115,10 +115,10 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
 textarea{display:block;width:100%;border:0;background:none;resize:none;padding:9px 10px;max-height:38vh;outline:0;font-size:16px;line-height:1.5}
 .bar{display:flex;gap:4px;align-items:center}
 .bar .gap{flex:1}
-#model{border:0;background:none;padding:6px;border-radius:8px;max-width:240px;font-size:14px;color:var(--dim);cursor:pointer;text-overflow:ellipsis}#model:hover{background:var(--hover);color:var(--ink)}#model option,#model optgroup{background:var(--raise);color:var(--ink)}
+#model{min-width:0;border:0;background:none;padding:6px;border-radius:8px;max-width:240px;font-size:14px;color:var(--dim);cursor:pointer;text-overflow:ellipsis}#model:hover{background:var(--hover);color:var(--ink)}#model option,#model optgroup{background:var(--raise);color:var(--ink)}
 #checkbtn,#screenbtn{font-size:14px;color:var(--dim);padding:6px 10px;max-width:220px}#screenbtn[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600}#screenbtn:disabled{opacity:.6}#checkbtn span,#screenbtn span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#checkbtn.on{color:var(--good)}
 #checkbox{padding:8px 10px;border-top:1px solid var(--line);margin-top:4px;font-size:13.5px;color:var(--dim)}#checkbox input{margin-top:5px;font:13px var(--mono);color:var(--ink)}
-#send,#stop{width:38px;height:38px;padding:0;justify-content:center;border-radius:50%}
+#send,#stop{flex:none;width:38px;height:38px;padding:0;justify-content:center;border-radius:50%}
 #stop{background:var(--ink);color:var(--panel)}#stop svg{fill:currentColor;width:14px}
 #thumbs{display:flex;gap:8px;padding:6px 8px 0}#thumbs:empty{display:none}
 #thumbs button{padding:0;border-radius:8px;overflow:hidden;border:1px solid var(--line)}#thumbs img{height:56px;display:block}
@@ -212,6 +212,7 @@ dialog .acts{margin-top:20px}
 <symbol id="doc" viewBox="0 0 20 20"><path d="M5 3h6l4 4v10H5zM11 3v4h4"/></symbol>
 <symbol id="panel" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></symbol>
 <symbol id="gauge" viewBox="0 0 20 20"><path d="M3.500 15a7.500 7.500 0 1 1 13 0M10 11.500l3.500-4"/></symbol>
+<symbol id="bolt" viewBox="0 0 20 20"><path d="M11 2.500 4.500 11.500H10l-1 6 6.500-9H10z"/></symbol>
 <symbol id="menu" viewBox="0 0 20 20"><path d="M3 6h14M3 10h14M3 14h14"/></symbol>
 <symbol id="shield" viewBox="0 0 20 20"><path d="M10 3 4 5v5c0 4 3 6 6 7 3-1 6-3 6-7V5zM7.500 10l2 2 3.500-4"/></symbol>
 <symbol id="map" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.500"/><path d="m13 13 4 4"/></symbol>
@@ -245,6 +246,7 @@ dialog .acts{margin-top:20px}
         <button type="button" id="checkbtn" aria-expanded="false" aria-controls="checkbox" title="Run a command after edits"><svg class="i"><use href="#shield"/></svg><span></span></button>
         <button type="button" id="screenbtn" aria-label="Screen control" aria-pressed="false" title="Let tokencode see and control your screen" hidden><svg class="i"><use href="#screen"/></svg><span>Screen</span></button>
         <span class="gap"></span>
+        <button type="button" class="icon" id="tunebtn" aria-label="Optimize speed" title="Find the quickest settings for this model" hidden><svg class="i"><use href="#bolt"/></svg></button>
         <button type="button" class="icon" id="hubbtn" aria-label="Get models" title="Get models from Hugging Face" hidden><svg class="i"><use href="#cube"/></svg></button>
         <select id="model" aria-label="Engine and model"></select>
         <button class="go" id="send" aria-label="Send" title="Send (Enter)"><svg class="i"><use href="#up"/></svg></button>
@@ -577,7 +579,7 @@ const loadUndo = () => get("/undo").then(u => {
 let waiting;
 function refresh() { // a reopened chat replays many events: fetch once
   clearTimeout(waiting);
-  waiting = setTimeout(() => { loadModels(); loadChats(); loadFiles(); loadUndo(); loadScreen(); if (shown) preview(shown, undefined, true); }, 30);
+  waiting = setTimeout(() => { loadModels(); loadChats(); loadFiles(); loadUndo(); loadScreen(); loadTune(); if (shown) preview(shown, undefined, true); }, 30);
 }
 
 const LABELS = { read_file: "Read", edit_file: "Edit", search_code: "Search", run_shell: "Run", check_job: "Check job", outline: "Outline", list_files: "List files", view_image: "View image", verify: "Check", screen_look: "Look at screen", screen_do: "Control", rough_cut: "Cut video" };
@@ -646,6 +648,7 @@ const on = {
   },
   image: e => { add(thumb(e.path)); if (!narrow.matches) preview(e.path); },
   note: e => { add(el("div", "note", e.text)); },
+  tune: e => { const d = $("tuning") || add(el("div", "note")); d.id = e.live ? "tuning" : ""; d.textContent = e.text; },
   error: e => { add(el("div", "error", e.text)); },
   stats: e => { stream = null; $("stats").textContent = e.tokensPerSec.toFixed(1) + " tok/s"; if (e.contextTokens) { used = e.contextTokens; meter(); } },
   approval: e => {
@@ -760,6 +763,18 @@ $("hubbtn").onclick = async () => {
   findHub();
 };
 get("/hub/progress").then(() => { $("hubbtn").hidden = false; pollHub(); }).catch(() => {});
+
+/* Speed settings */
+const loadTune = () => get("/optimize").then(t => { $("tunebtn").hidden = !t; }).catch(() => {});
+$("tunebtn").onclick = async () => {
+  const t = await get("/optimize").catch(() => null);
+  if (!t || running) return;
+  if (!await ask("Optimize " + t.model + " for speed?", [
+    el("p", "", "tokencode loads the model several times and times different settings on this computer. Only settings that leave the answers as good are tried. It takes up to about 15 minutes, and Stop leaves everything as it was."),
+    ...t.last ? [el("p", "", "Last time: " + t.last)] : []], "Optimize")) return;
+  const res = await post("/optimize");
+  if (!res.ok) on.error({ text: await res.text() });
+};
 
 /* Benchmark */
 const secs = ms => ms < 60000 ? Math.round(ms / 1000) + " s" : Math.floor(ms / 60000) + " min " + Math.round(ms % 60000 / 1000) + " s";

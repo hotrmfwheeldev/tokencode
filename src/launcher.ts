@@ -41,6 +41,12 @@ export interface StartOptions {
   timeoutMs?: number; signal?: AbortSignal; status?: (text: string) => void;
 }
 
+/** Is this model loaded and answering? */
+export const serving = async (engine: string, profile: string): Promise<boolean> => {
+  const r = active();
+  return r?.engine === engine && r.profile === profile && (await probe(r.base)) === "ready";
+};
+
 export async function startServer(o: StartOptions): Promise<void> {
   const key = `${o.engine}\n${o.profile}\n${o.command}`;
   if (active()?.key === key && (await probe(o.base, o.apiKey)) === "ready") return;

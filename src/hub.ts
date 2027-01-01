@@ -60,7 +60,7 @@ const WEIGHTS: Record<Goal, { quality: number; speed: number; context: number }>
 /** 1 = like the original. Small below 3 bits, nearly flat above 5. */
 const qualityOf = (bits: number) => 1 - 0.55 * Math.exp(-(Math.max(1, bits) - 1) * 0.95);
 
-export function estimate(l: Layout, hw: Hardware, context: number): { needs: number; speed: number } {
+export function estimate(l: Layout, hw: { vram: number; memory: number }, context: number): { needs: number; speed: number } {
   const work = WORK, kv = l.perToken * context + l.window, dense = l.resident - l.experts;
   const needs = l.resident + kv + work;
   // The graphics card takes the context and dense layers first, then as many experts as fit.
@@ -405,6 +405,10 @@ export class Hub {
 
 /** Ask llama.cpp itself how much memory the model takes at two sizes, then take the best context that fits. */
 export async function measure(server: string, file: string, l: Layout, hw: Hardware, goal: Goal, limit = Infinity): Promise<number | null> {
+  const real = await measured(server, file, l);
+  return real && (rate(real, hw, goal, limit)?.context ?? null);
+}
+export async function measured(server: string, file: string, l: Layout): Promise<Layout | null> {
   const tool = path.join(path.dirname(server), `llama-fit-params${process.platform === "win32" ? ".exe" : ""}`);
   if (!fs.existsSync(tool)) return null;
   const at = async (c: number) => {
@@ -419,5 +423,5 @@ export async function measure(server: string, file: string, l: Layout, hw: Hardw
   if (!a || !b) return null;
   const MiB = 1024 ** 2, perToken = Math.max(0, ((b.rest - a.rest) * MiB) / (high - low));
   const fixed = Math.max(0, a.rest * MiB - perToken * low - WORK); // windows and buffers beyond the usual
-  return rate({ ...l, resident: Math.max(l.resident, a.model * MiB - l.lazy) + fixed, perToken, window: 0 }, hw, goal, limit)?.context ?? null;
+  return { ...l, resident: Math.max(l.resident, a.model * MiB - l.lazy) + fixed, perToken, window: 0 };
 }

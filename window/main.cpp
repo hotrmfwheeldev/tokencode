@@ -19,10 +19,11 @@ using Fn = std::function<void()>;
 struct Scroll { float pos = 0, to = 0, max = 0; };
 struct Tool { string name, target, note; int state = 0; /* 0 runs, 1 done, 2 failed */ bool edit = false, has = false, open = false; Text out; };
 struct Picture { Ref<IWICBitmapSource> src; Ref<ID2D1Bitmap> bmp; };
+struct Clip { string data; vector<std::pair<size_t, size_t>> frames; double wait = 62.5; ULONGLONG began = 0; int shown = -1; };
 struct Item {
   enum K { User, Reply, Think, Tools, Diff, Note, Error, Ask, Image } k = Note;
   string src, path; Text t; vector<Block> blocks; size_t settled = 0, keep = 0; vector<Tool> tools; vector<Picture> pics; vector<char> marks;
-  bool open = false, live = false, fresh = true; int id = 0, plus = 0, minus = 0; float w = 0, h = 0;
+  bool open = false, live = false, fresh = true; int id = 0, plus = 0, minus = 0; float w = 0, h = 0; std::shared_ptr<Clip> clip;
 };
 struct Hit { string id; Box box; Fn run; wstring tip; };
 struct Pick { Text *t; Box box; };
@@ -115,6 +116,19 @@ static void setNow(string text, double part = -1) {
   if (text.empty() && running) text = "Working"; const string verb = text.substr(0, text.find(','));
   if (verb != nowVerb) { nowVerb = verb; nowSince = GetTickCount64(); } nowText = text; nowPart = part;
 }
+/** A clip is an AVI of JPEG pictures, so it plays here without a codec. */
+static std::shared_ptr<Clip> readClip(const string &s) {
+  auto c = std::make_shared<Clip>(); c->data = s; auto u32 = [&](size_t p) { return p + 4 <= s.size() ? (UINT32)(BYTE)s[p] | (UINT32)(BYTE)s[p + 1] << 8 | (UINT32)(BYTE)s[p + 2] << 16 | (UINT32)(BYTE)s[p + 3] << 24 : 0; };
+  const size_t head = s.find("avih"), list = s.find("movi"); if (head == string::npos || list == string::npos) return nullptr; if (const UINT32 us = u32(head + 8)) c->wait = us / 1000.0;
+  for (size_t p = list + 4; p + 8 <= s.size();) { const size_t n = u32(p + 4); if (!isdigit((BYTE)s[p]) || !isdigit((BYTE)s[p + 1]) || n > s.size() - p - 8) break; if (s[p + 2] == 'd' && n) c->frames.push_back({p + 8, n}); p += 8 + n + n % 2; }
+  return c->frames.empty() ? nullptr : c;
+}
+static void play(const std::shared_ptr<Clip> &c) { c->began = GetTickCount64(); c->shown = -1; SetTimer(win, 4, 15, nullptr); }
+static void playClips() {
+  bool more = false; for (auto &i : items) { if (!i->clip || !i->clip->began) continue; Clip &c = *i->clip; const int last = (int)c.frames.size() - 1, f = std::min(last, (int)((GetTickCount64() - c.began) / c.wait));
+    if (f != c.shown) { c.shown = f; Picture p; p.src = C.decode(c.data.substr(c.frames[f].first, c.frames[f].second)); if (p.src) { if (i->pics.empty()) i->fresh = true; i->pics = {p}; } redraw(); } if (f == last) c.began = 0; else more = true; }
+  if (!more) KillTimer(win, 4);
+}
 static void event(const J &e) {
   static const std::map<string, const wchar_t *> none; const string &t = e["type"].s; Item *cur = stream >= 0 ? items[stream].get() : nullptr;
   if (t == "text") {
@@ -151,6 +165,9 @@ static void event(const J &e) {
     for (auto &l : split(e["diff"].s, '\n')) { if (l == "@@") { if (!first) { s += "\n"; i.marks.push_back('@'); } first = false; continue; } first = false; i.marks.push_back(l.empty() ? ' ' : l[0]); i.plus += l[0] == '+'; i.minus += l[0] == '-'; s += l + "\n"; }
     while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
     i.t = Text(W(s), MonoSmall); i.open = i.marks.size() <= 60;
+  } else if (t == "made") {
+    static int made = 0; Item &i = add(Item::Image); i.src = e["file"].s; const int id = i.id = --made; const bool video = e["kind"].s == "video"; follow = true;
+    N.get("/made?file=" + enc(i.src), [id, video](int c, const string &s) { for (auto &x : items) if (x->k == Item::Image && x->id == id) { if (c == 200 && video && (x->clip = readClip(s))) play(x->clip); else if (c == 200 && !video) { Picture p; p.src = C.decode(s); if (p.src) x->pics = {p}; } if (!x->clip && x->pics.empty()) { x->k = Item::Note; x->t = Text(L"This " + wstring(video ? L"clip" : L"picture") + L" is no longer there.", Small); } x->fresh = true; redraw(); } });
   } else if (t == "image") {
     Item &i = add(Item::Image); i.path = e["path"].s; const int id = i.id = (int)GetTickCount();
     N.get("/file?path=" + enc(i.path), [id](int c, const string &s) { if (c == 200) for (auto &x : items) if (x->k == Item::Image && x->id == id) { Picture p; p.src = C.decode(s); if (p.src) x->pics = {p}; x->fresh = true; redraw(); } });
@@ -312,7 +329,11 @@ static float item(Item &i, int at, float x, float y, float w) {
       auto answer = [n](bool ok) { return [n, ok] { N.send("/approve", body({{"id", std::to_string(n)}, {"ok", ok ? "true" : "false"}})); }; };
       button(id + "deny", {x + 18, by, 84, 34}, L"Deny", nullptr, GO, answer(false)); button(id + "allow", {x + 110, by, 84, 34}, L"Allow", nullptr, LINE, answer(true)); return h;
     }
-    case Item::Image: { const string p = i.path; const float h = i.pics.empty() ? 0 : picture(i.pics[0], x, y, w, 300); if (h) hit(id + "img", {x, y, w / 2, h}, [p] { openFile(p); }); return h; }
+    case Item::Image: if (!i.src.empty()) {
+      const float h = i.pics.empty() ? 0 : picture(i.pics[0], x, y, w, 520); if (!h) return 0; const string f = i.src; const auto c2 = i.clip; UINT pw = 1, ph = 1; i.pics[0].src->GetSize(&pw, &ph);
+      const Fn show = [f] { N.send("/made/show", body({{"file", q(f)}}), orFault()); }; hit(id + "img", {x, y, pw * h / ph, h}, c2 ? Fn([c2] { play(c2); }) : show); float bx = x;
+      if (c2) { button(id + "again", {bx, y + h + 8, 100, 32}, L"Play again", nullptr, LINE, [c2] { play(c2); }); bx += 108; } button(id + "show", {bx, y + h + 8, 130, 32}, L"Show in folder", nullptr, LINE, show); return h + 40;
+    } else { const string p = i.path; const float h = i.pics.empty() ? 0 : picture(i.pics[0], x, y, w, 300); if (h) hit(id + "img", {x, y, w / 2, h}, [p] { openFile(p); }); return h; }
     default: { if (i.live) C.fill({x, y + 5, 9, 9}, c.amber, 2.5f, ticks % 4 < 2 ? 1 : 0.35f); return words(i.t, x + 20, y, w - 20, c.dim); }
   }
 }
@@ -618,7 +639,7 @@ static LRESULT CALLBACK onEdit(HWND h, UINT m, WPARAM a, LPARAM b, UINT_PTR, DWO
   if (m == WM_MOUSEWHEEL) return SendMessageW(win, m, a, b);
   if (m == WM_SETFOCUS || m == WM_KILLFOCUS) { if (m == WM_SETFOCUS) kbd.clear(); redraw(); }
   const LRESULT r = DefSubclassProc(h, m, a, b);
-  if (m == WM_PAINT && !GetWindowTextLengthW(h)) { HDC dc = GetDC(h); HGDIOBJ f = SelectObject(dc, editFont); SetBkMode(dc, TRANSPARENT); const UINT d = C.c.dim; SetTextColor(dc, RGB(d >> 16, d >> 8 & 255, d & 255)); RECT t; GetClientRect(h, &t); DrawTextW(dc, h == msg ? L"Describe a change, or ask about the code" : hint.c_str(), -1, &t, DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE); SelectObject(dc, f); ReleaseDC(h, dc); }
+  if (m == WM_PAINT && !GetWindowTextLengthW(h)) { HDC dc = GetDC(h); HGDIOBJ f = SelectObject(dc, editFont); SetBkMode(dc, TRANSPARENT); const UINT d = C.c.dim; SetTextColor(dc, RGB(d >> 16, d >> 8 & 255, d & 255)); RECT t; GetClientRect(h, &t); DrawTextW(dc, h == msg ? (engines["makes"].s == "video" ? L"Describe a short clip" : engines["makes"].has() ? L"Describe a picture" : L"Describe a change, or ask about the code") : hint.c_str(), -1, &t, DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE); SelectObject(dc, f); ReleaseDC(h, dc); }
   return r;
 }
 static void setLook() {
@@ -633,6 +654,7 @@ static void setScale(float s) {
 static UINT32 letterAt(const Pick &p, float x, float y) { BOOL tail = FALSE, in = FALSE; DWRITE_HIT_TEST_METRICS m{}; if (!p.t->l) return 0; p.t->l->HitTestPoint(x - p.box.x, y - p.box.y, &tail, &in, &m); return m.textPosition + (tail ? m.length : 0); }
 static void tick() {
   ticks++; const bool away = IsIconic(win); if (!ready) return;
+  static string makes; if (engines["makes"].s != makes) { makes = engines["makes"].s; InvalidateRect(msg, nullptr, TRUE); } // the hint in the empty box
   if (!running && !nowText.empty() && !away) redraw();
   if (running) { memmove(rate, rate + 1, sizeof rate - sizeof *rate); rate[31] = (float)arrived; if (!away) redraw(); } else if (arrived) arrived = 0; arrived = 0;
   if (refreshAt && ticks >= refreshAt) { refreshAt = 0; refresh(); }
@@ -674,7 +696,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     case WM_LINES: { picks.clear(); for (auto &l : N.take()) event(J::parse(l)); if (sel.t) { bool has = false; for (auto &i : items) { has |= sel.t == &i->t; for (auto &k : i->blocks) { has |= sel.t == &k.t; for (auto &r : k.rows) for (auto &t : r) has |= sel.t == &t; } for (auto &k : i->tools) has |= sel.t == &k.out; } for (auto &l : lines) has |= sel.t == &l; if (!has) sel.t = nullptr; } static DWORD last = 0; if (GetTickCount() - last > 40) { last = GetTickCount(); redraw(); } else SetTimer(h, 3, 40, nullptr); return 0; } // at most 25 times a second: the processor is for the model
     case WM_APP + 3: SetFocus(field); return 0;
     case WM_TIMER:
-      if (a == 1) tick(); else if (a == 3) { KillTimer(h, 3); redraw(); }
+      if (a == 1) tick(); else if (a == 4) playClips(); else if (a == 3) { KillTimer(h, 3); redraw(); }
       else if (a == 2) { bool more = false; for (Scroll *s : {&logS, &sideS, &fileS, &viewS, &jobS, &modalS, &menuS}) { const float d = s->to - s->pos; if (std::fabs(d) > 0.5f) { s->pos += d * 0.35f; more = true; } else s->pos = s->to; } if (!more) KillTimer(h, 2); redraw(); }
       return 0;
     case WM_MOUSEWHEEL: { POINT p{GET_X_LPARAM(b), GET_Y_LPARAM(b)}; ScreenToClient(h, &p); scrollBy(p.x / C.scale, p.y / C.scale, -GET_WHEEL_DELTA_WPARAM(a) / 120.f * 96, GetKeyState(VK_SHIFT) < 0); return 0; }

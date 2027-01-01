@@ -226,6 +226,27 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
 - Models that need a Hugging Face account or approval cannot be downloaded.
 - `maxContextTokens` in your config caps the context size.
 
+### Pictures and video
+
+The model menu offers two more models. Each downloads with one click, together with an engine for them (24 MB, or about
+1 GB for an NVIDIA card), and everything is made on your computer.
+
+| Model | Makes | Download |
+|---|---|---|
+| FLUX.2 klein 4B | pictures from text, and changes to a picture | 5.3 GB |
+| FastWan 2.2 5B | clips of 1 to 5 seconds, without sound, from text or from a picture | 9.3 GB |
+
+Choose one in the menu and describe what you want. It takes the place of your chat model until you choose that again, as
+both do not fit on the graphics card.
+
+- Shape and length come from your words: "portrait", "wide", "1280x720", "vertical", "5 seconds". "seed 42" repeats a result.
+- Attach a picture to change it, or to bring it to life with the video model. "make it blue" or "add a hat" changes the last
+  picture, and "animate it" starts a clip from it.
+- Results are saved in `Pictures/tokencode`: pictures as PNG, clips as AVI.
+- The video model needs about 9 GB of memory and graphics memory together. Close other programs first on a computer with 16 GB.
+
+The engine is [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT). Both models are Apache 2.0.
+
 ### What it is doing
 
 A line above the message box says what is going on and for how long: loading a model, reading the conversation (with the
@@ -253,7 +274,9 @@ touched, and launchers stay open while a game runs. It can repeat your choice ev
 itself after a download. tokencode loads the model several times and times reading, new code and edits with: reuse of
 text already in the conversation, the model's own guesses (if it has them), larger batches, an expert cache on the
 graphics card, experts locked in memory (NVIDIA build), pictures read by the processor, a smaller reserve of graphics
-memory (512 MB instead of 1 GB) and other thread counts. The window also offers to do this for every other model file that has no settings
+memory (512 MB instead of 1 GB) and other thread counts. For a mixture of experts on an NVIDIA card it compares whole ways
+to share the card between layers, the expert cache and batches instead. At every load the winner is fitted to the graphics
+memory that is free then. The window also offers to do this for every other model file that has no settings
 yet. On an NVIDIA card from the GTX 900 to the RTX 40 series (driver 551 or newer), it first downloads the llama.cpp
 made for NVIDIA (785 MB, once, checksum pinned, into `~/.tokencode`), and keeps it for a model only if it is quicker
 than the included one. Mixture-of-experts models such as Qwen4 stand to gain the most. A setting stays only if it makes a typical step at least 5% quicker. Settings

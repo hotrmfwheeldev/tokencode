@@ -49,6 +49,11 @@ See README.md for features.
   four (`DORY_LOOPS`). One pass is no gain: by NVIDIA's numbers it writes about half as many tokens again.
 - llama.cpp keeps 1 GB of the card free and moves layers to the processor for it, so `chooseContext` leaves that room (`SPARED`)
   for models that can be on the card whole, and `usual()` then forces them there.
+- `usual()` reads in batches of 2048 when there is room: on 8 GB cards that doubled reading (lowvramlab.com: 725 to 1,500 tokens/s;
+  pepitedata.com: first token after half the time), and costs about 0.5 GB. `--moe-cache-fit` does nothing next to any `-ot` or
+  `-ncmoe`, so `layouts()` times whole alternatives. `draft-mtp` helped one user with an 8 GB card and slowed two others.
+  `refit()` adjusts saved settings to what is free: 64 MB past the card's end cost 11-15% writing and 3.5 times reading.
+  All of this is from other people's measurements, not from a card here.
 - `usual()` follows the launcher of a user with an RTX 4060 (Qwen4 IQ1_S: 32 layers of experts in memory, found by hand; the
   formula gives 34). Nobody has timed tokencode's own version of it on a card yet.
 - Plain writing: Dory 4B opened `basket.ts` to write a story about a dragon. `src/talk.ts` recognises writing and small talk, and
@@ -64,6 +69,11 @@ See README.md for features.
   run a model or found a card here. That it is quicker on 8 GB cards comes from other people's reports.
 - Start files: the owner's own one shows a `choice` menu, then runs a PowerShell script that opens OpenCode. That script was
   not available; a made-up chain like it runs on GitHub's Windows machine before each release.
+- Pictures and video (`src/studio.ts`): `sd-server` runs as the one active server, so loading a chat model ends it. AVI holds
+  JPEG frames, which the page and the window read themselves. Run here with the real models and no card: a 384x384 picture, and a fox in
+  832x480 with the tiny decoder (`taew2_2`). The same recipe at 256x160 gives only coloured noise, so `wish()` always asks for
+  the full size. Decoding a clip without tiles took all 15 GB of memory.
+  Never run on a graphics card; the engines only start on GitHub's Windows machine (`installer/test-studio.ts`).
 - Benchmark: run with scripted models only, never a real one.
 - Updates: download and checksum tested with the real v0.2.1 release, install and reopen in Wine. Never on Windows.
 - No speed or success-rate comparison with OpenCode.

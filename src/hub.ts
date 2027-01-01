@@ -303,6 +303,20 @@ export class Hub {
   cancel(): void { this.stop?.abort(); }
   get busy(): boolean { return !!this.stop; }
 
+  /** A download that is not a GGUF model, shown and stopped like the others. */
+  async other(name: string, fetch: (p: Progress, signal: AbortSignal) => Promise<void>): Promise<void> {
+    if (this.stop) throw new Error("Another download is running.");
+    const stop = (this.stop = new AbortController()), p: Progress = (this.progress = { name, state: "downloading", done: 0, total: 0, perSecond: 0 });
+    try {
+      await fetch(p, stop.signal);
+      Object.assign(p, { name, state: "done", model: name });
+    } catch (e: any) {
+      p.state = stop.signal.aborted ? "cancelled" : "failed";
+      p.message = stop.signal.aborted ? "Stopped. Download it again to continue where it left off." : e.message;
+      throw e;
+    } finally { this.stop = null; }
+  }
+
   /** Download, check, measure. Interrupted downloads continue where they stopped. */
   async install(repo: string, name: string, goal: Goal, limit = Infinity): Promise<LocalModel> {
     if (this.stop) throw new Error("Another download is running.");

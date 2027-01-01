@@ -73,6 +73,7 @@ jobs:
       - run: bun installer/test-launcher.ts
       - run: bun installer/test-boost.ts
       - run: bun installer/test-cuda.ts
+      - run: bun installer/test-studio.ts
   release:
     needs: [build, windows]
     runs-on: ubuntu-latest

@@ -14,6 +14,7 @@ import { optimize, summary, upToDate } from "./tune";
 import * as dory from "./dory";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
+import * as studio from "./studio";
 import { addLauncher, copyRunning, launcherFor, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
 import { addProject, deleteChat, listChats, loadChat, newId, projects, saveChat } from "./chats";
@@ -151,6 +152,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     if (chat) d.ctx.restore(chat.context as any);
     chatId = chat?.id ?? newId();
     title = chat?.title ?? "";
+    last = chat?.events.map((l) => JSON.parse(l)).filter((e) => e.type === "made" && e.file.endsWith(".png")).at(-1)?.file ?? null;
     ui.reset(chat?.events, d.root);
     if (active()) readAhead(); // only when a model is loaded that tokencode started
   };
@@ -158,7 +160,10 @@ export function startGui(ui: WebUI, d: Deps): string {
   const contextLimit = () => limitOf(d.cfg);
   let loading: AbortController | null = null;
   let ahead: AbortController | null = null;
-  const readAhead = () => { ahead?.abort(); ahead = new AbortController(); void d.agent.warm(d.ctx, ahead.signal); };
+  /** The picture or video model that is loaded, if one is. */
+  const drawing = () => { const run = active(); return run?.engine === studio.STUDIO ? studio.maker(run.profile) : undefined; };
+  let last: string | null = null; // the picture made last in this chat
+  const readAhead = () => { if (drawing()) return; ahead?.abort(); ahead = new AbortController(); void d.agent.warm(d.ctx, ahead.signal); };
   const stopReading = () => { ahead?.abort(); ahead = null; };
   let bench: Progress | null = null;
   let benchNote = "";
@@ -280,6 +285,10 @@ export function startGui(ui: WebUI, d: Deps): string {
           cancel() { off(); },
         }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
       }
+      if (url.pathname === "/made") {
+        const file = studio.made(url.searchParams.get("file") ?? "");
+        return file ? new Response(Bun.file(file), { headers: { "x-content-type-options": "nosniff", "cache-control": "max-age=86400" } }) : new Response("That file is no longer there.", { status: 404 });
+      }
       if (url.pathname === "/files") return Response.json(listProject(d.root, "**/*", 1500));
       if (url.pathname === "/file") {
         try {
@@ -301,8 +310,10 @@ export function startGui(ui: WebUI, d: Deps): string {
       }
       if (url.pathname === "/engines") {
         const run = active();
-        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: d.cfg.maxContextTokens, list: await choices(d.cfg),
-          get: d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [] });
+        const own = studio.available() && d.hub ? studio.MAKERS : [], here = own.filter(studio.installed), list = await choices(d.cfg);
+        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, makes: drawing()?.kind,
+          list: here.length ? [...list, { name: studio.STUDIO, base: "", models: here.map((m) => m.name), running: null }] : list,
+          get: [...own.filter((m) => !here.includes(m)).map((m) => ({ label: `${m.kind === "video" ? "Video" : "Pictures"}: ${m.name}`, repo: studio.STUDIO, name: m.name, bytes: studio.missing(m), runs: true })), ...(d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [])] });
       }
       if (url.pathname === "/verify" && req.method === "GET") return Response.json({ command: d.cfg.verify ?? "", suggestion: suggestVerify(d.root) });
       if (d.hub && url.pathname.startsWith("/hub/") && req.method === "GET") {
@@ -358,6 +369,11 @@ export function startGui(ui: WebUI, d: Deps): string {
       else if (d.hub && url.pathname === "/hub/cancel") d.hub.cancel();
       else if (d.hub && url.pathname === "/hub/download") {
         if (d.hub.busy) return new Response("Another download is running.", { status: 409 });
+        const own = body.repo === studio.STUDIO ? studio.maker(String(body.name)) : undefined;
+        if (own) {
+          void d.hub.other(own.name, (p, signal) => studio.install(own, p, signal)).then(() => (running ? ui.note(`${own.name} is ready. Choose it in the model menu.`) : load(studio.STUDIO, own.name))).catch(() => {}); // the page shows the reason
+          return Response.json({ ok: true });
+        }
         void d.hub.install(String(body.repo), String(body.name), goalOf(body.goal), contextLimit()).then(async (m) => {
           rescan(d.cfg);
           if (running) ui.note(`${m.name} is ready. Choose it in the model menu.`);
@@ -443,6 +459,11 @@ export function startGui(ui: WebUI, d: Deps): string {
           return Response.json({ ok: true, engine: l.name, model: l.label });
         } catch (e: any) { return new Response(e.message, { status: 400 }); }
       }
+      else if (url.pathname === "/made/show") {
+        const file = studio.made(String(body.file));
+        if (!file) return new Response("That file is no longer there.", { status: 404 });
+        studio.show(file);
+      }
       else if (url.pathname === "/launcher/off") {
         const m = localModel(d.cfg, String(body.model))?.model;
         if (m) useFor(m.file, null);
@@ -473,6 +494,8 @@ export function startGui(ui: WebUI, d: Deps): string {
         stopReading();
         title ||= text.replace(/\s+/g, " ").slice(0, 60);
         ui.send("user", { text, images });
+        const m = drawing();
+        if (m) { void draw(m, text, images); return Response.json({ ok: true }); }
         if (images.length && !d.cfg.vision) ui.note("The model server has no vision support, so the image is shown here but not sent. Start llama-server with --mmproj.");
         void d.agent.runTurn(text, d.ctx, undefined, images)
           .catch((e) => ui.error(String(e?.message ?? e)))
@@ -485,6 +508,24 @@ export function startGui(ui: WebUI, d: Deps): string {
   if (d.autoload) void load(d.autoload.engine, d.autoload.model);
   return `http://127.0.0.1:${server.port}/?t=${token}`;
 
+  /** One message to a picture or video model. */
+  async function draw(m: studio.Maker, text: string, images: string[]) {
+    const stop = (loading = new AbortController()), start = Date.now();
+    try {
+      const from = images.length ? images : last && studio.isChange(text) && studio.made(last) ? [`data:image/png;base64,${fs.readFileSync(studio.made(last)!).toString("base64")}`] : [];
+      const w = studio.wish(text, m.kind, from[0] ? studio.shapeOf(from[0]) : undefined);
+      if (!images.length && from.length) ui.note(m.kind === "video" ? "Starting from the last picture." : "Changing the last picture. For a new one, describe it from the start.");
+      const r = await studio.make(m, text, w, from, stop.signal, (t, part) => ui.now(t, part));
+      if (m.kind === "picture") last = r.file;
+      ui.send("made", { file: r.file, kind: m.kind, text });
+      const s = Math.round(r.seconds);
+      ui.note(`${w.width} × ${w.height}${m.kind === "video" ? `, ${w.seconds} s` : ""}, seed ${r.seed}, made in ${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}. Saved as ${r.file} in ${studio.gallery()}.`);
+    } catch (e: any) {
+      if (stop.signal.aborted) ui.note(`Stopped after ${Math.round((Date.now() - start) / 1000)} s.`);
+      else ui.error(active() ? e.message : `The engine for pictures and video ended. Choose ${m.name} in the model menu to start it again. If this repeats, close other programs or ask for a smaller size.`);
+    } finally { running = false; loading = null; ui.send("done"); save(); }
+  }
+
   async function load(engine: string, model: string) {
     running = true;
     loading = new AbortController();
@@ -493,7 +534,15 @@ export function startGui(ui: WebUI, d: Deps): string {
     ui.send("busy");
     ui.now(`Loading ${model || engine}`);
     try {
-      if (["local", "basalt"].includes(engine) || launchers().some((l) => l.name === engine)) { const t = await boost.auto(); if (t) ui.note(t); }
+      if (["local", "basalt", studio.STUDIO].includes(engine) || launchers().some((l) => l.name === engine)) { const t = await boost.auto(); if (t) ui.note(t); }
+      const maker = engine === studio.STUDIO ? studio.maker(model) : undefined;
+      if (maker) {
+        if (!studio.installed(maker)) throw new Error(`${maker.name} is not downloaded yet.`);
+        await studio.load(maker, loading.signal);
+        ui.note(maker.kind === "video" ? `Ready: ${maker.name}. Describe a clip, or attach a picture to bring it to life. Say "vertical" or "5 seconds" for another shape or length. To write code again, choose a chat model.`
+          : `Ready: ${maker.name}. Describe a picture, or attach one and say what to change. Say "portrait", "wide" or "1280x720" for another shape. To write code again, choose a chat model.`);
+        return;
+      }
       if (engine === "local") await quickEngine(model, loading.signal);
       await selectModel(d.cfg, engine, model || undefined, { own: true, signal: loading.signal, status: (t) => (/^(Starting|Still loading) /.test(t) ? undefined : ui.note(t)) });
       good = true;

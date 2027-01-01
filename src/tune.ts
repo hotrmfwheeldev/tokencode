@@ -49,18 +49,46 @@ async function shape(server: string, m: LocalModel): Promise<Layout> {
   return layout;
 }
 
+/** What to make room for. `cache` in MiB, or Infinity: all experts stay in memory and the cache gets what is free. */
+export interface Want { cache?: number; /** tokens read at once */ batch?: number; /** bytes for something else */ spare?: number }
 /**
  * What to use before `optimize` has run. On an NVIDIA card this is what a user with Qwen4 on an 8 GB card had found by
  * hand, and reported as several times quicker: every layer on the card, the experts of as many as do not fit in memory,
- * and a cache on the card for the busy ones, with nothing worked out by the processor.
+ * and a cache on the card for the busy ones, with nothing worked out by the processor. Batches of 2048 come from two
+ * published tests on 8 GB cards: experts are copied once per batch, so a prompt is read twice as fast as with 512.
  */
-export function usual(l: Layout, whole: boolean, free: Free, cuda: boolean, context = USUAL): string[] {
+export function usual(l: Layout, whole: boolean, free: Free, cuda: boolean, context = USUAL, want: Want = {}): string[] {
   if (whole) return free.vram ? ON_CARD : []; // or llama.cpp may still move layers off it
-  if (!cuda || !l.experts || !l.layers) return [];
-  const cache = 1536, room = free.vram - (l.resident - l.experts) - l.perToken * context - l.window - cache * 1024 ** 2 - 1.2 * GiB;
-  if (room < 0) return []; // too tight for this: llama.cpp works it out
-  const away = Math.max(0, l.layers - Math.floor(room / (l.experts / l.layers)));
-  return [...ON_CARD, "-ncmoe", String(away), "--moe-cache-mib", String(cache), "--moe-cache-cpu-share", "0", ...((l.experts * away) / l.layers <= free.memory ? ["-lm", "none"] : []), ...(l.lazy ? ["-ot", "per_layer_token_embd=CPU"] : [])];
+  const layers = l.layers;
+  if (!cuda || !l.experts || !layers) return [];
+  const each = l.experts / layers, all = want.cache === Infinity;
+  const plans = (want.batch ? [want.batch] : [2048, 512]).flatMap((batch) => {
+    const buffers = (batch > 1024 ? 1.7 : 1.2) * GiB; // and what Windows wants to keep; past the card's end everything crawls
+    const room = free.vram - (l.resident - l.experts) - l.perToken * context - l.window - buffers - (want.spare ?? 0);
+    const cache = all ? Math.floor(room / MiB / 64) * 64 : want.cache ?? 1536, left = all ? 0 : room - cache * MiB;
+    return left < 0 || cache < 512 ? [] : [{ batch, cache, away: Math.max(0, layers - Math.floor(left / each)) }];
+  });
+  const held = (p: { away: number }, spare = 0) => p.away * each + spare <= free.memory;
+  const p = plans.find((x) => held(x, GiB)) ?? plans.findLast((x) => held(x)) ?? plans[0]; // with memory short, rather the one that keeps less there
+  if (!p) return []; // too tight for this: llama.cpp works it out
+  return [...ON_CARD, "-ncmoe", String(p.away), "--moe-cache-mib", String(p.cache), "--moe-cache-cpu-share", "0", ...(p.batch === 512 ? [] : ["-ub", String(p.batch)]), ...(held(p) ? ["-lm", "none"] : []), ...(l.lazy ? ["-ot", "per_layer_token_embd=CPU"] : [])];
+}
+const MiB = 1024 ** 2;
+/** The model's own guesses need a context and a layer of their own. Without room for them they make it slower. */
+const GUESS = ["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "3"];
+const guessing = (l: Layout, context: number) => 16384 * context + l.experts / (l.layers || 1) + 0.2 * GiB;
+/** Ways to share an NVIDIA card between layers, cache and batches, for `optimize` to time. Each replaces the others. */
+export function layouts(l: Layout, free: Free, context: number): Trial[] {
+  const of = (want?: Want) => usual(l, false, free, true, context, want);
+  const out: Trial[] = [
+    { name: "all layers on the card, with a cache for busy experts", args: of() },
+    { name: "smaller batches, with more experts on the card", args: of({ batch: 512 }) },
+    { name: "the largest cache for busy experts", args: of({ cache: Infinity }) },
+    { name: "a cache sized by llama.cpp", args: [...ON_CARD, "-cmoe", "--moe-cache-fit", "--fit-target", "512"] }, // any -ot or -ncmoe would switch this off
+  ];
+  const guess = of({ cache: 1024, batch: 512, spare: guessing(l, context) });
+  if (l.mtp && guess.length) out.push({ name: "the model's own guesses, with room made for them", args: [...guess, ...GUESS] });
+  return out.filter((t, i) => t.args.length && out.findIndex((x) => x.args.join() === t.args.join()) === i).map((t) => ({ ...t, instead: true }));
 }
 const ON_CARD = ["-ngl", "99", "-fa", "on"];
 
@@ -81,9 +109,24 @@ export function locked(l: Layout, free: Free, context: number, ram = os.totalmem
 /** Locked memory must really be free. When it is not, the usual settings are safer than the saved ones. */
 export function safe(args: string[], r: Ready): string[] {
   if (r.whole && !args.includes("-ngl")) args = [...r.args, ...args]; // saved before models were forced onto the card
-  if (!args.includes("-lm") || !r.layout) return args;
+  if (!r.layout || !(args.includes("-lm") || args.includes("--moe-cache-mib"))) return args;
+  if (args.includes("--moe-cache-mib") && args.includes("-ncmoe")) return refit(args, r, r.layout);
   const n = Number(args[args.indexOf("-ncmoe") + 1]), share = args.includes("-ncmoe") && r.layout.layers ? Math.min(1, n / r.layout.layers) : 1;
   return r.layout.experts * share <= r.free.memory + GiB / 2 ? args : r.args;
+}
+
+/** The same split of the card, for what is free now. Other programs may hold more of it than when it was timed. */
+function refit(args: string[], r: Ready, l: Layout): string[] {
+  const at = (flag: string) => args.lastIndexOf(flag) + 1, value = (flag: string) => (at(flag) ? Number(args[at(flag)]) : undefined);
+  const away = value("-ncmoe")!, cache = value("--moe-cache-mib")!, all = away >= (l.layers ?? Infinity);
+  const now = usual(l, false, r.free, true, r.context, { batch: value("-ub") ?? 512, cache: all ? Infinity : cache, spare: args.some((a) => a.includes("draft-mtp")) ? guessing(l, r.context) : 0 });
+  if (!now.length) return r.args;
+  const out = [...args];
+  if (all) out[at("--moe-cache-mib")] = String(Math.min(cache, Number(now[now.indexOf("--moe-cache-mib") + 1])));
+  else out[at("-ncmoe")] = String(Math.max(away, Number(now[now.indexOf("-ncmoe") + 1])));
+  const lm = at("-lm");
+  if (lm && !now.includes("-lm")) out.splice(lm - 1, 2); // no longer enough memory to hold them
+  return out;
 }
 
 export interface Ready { context: number; note: string; whole: boolean; layout: Layout | null; args: string[]; free: Free; /** how the context is stored */ kv: string[] }
@@ -117,10 +160,10 @@ export async function fit(server: string, m: LocalModel, limit = Infinity, free?
 export interface Speed { read: number; fresh: number; edit: number }
 export interface Tuned { args: string[]; before: Speed; after: Speed; at: number; /** the llama.cpp that won, and all that were compared */ server?: string; servers?: string[]; /** which set of trials was run */ trials?: number }
 /** Raise this when `rounds` gains trials worth repeating the work for. */
-const TRIALS = 4;
+const TRIALS = 5;
 export const upToDate = (m: LocalModel, server: string) => !!settled(m, server) && modelSettings()[m.file]!.speed!.trials === TRIALS;
 /** `needs` and `unless` name a setting that must or must not be in use already. */
-export interface Trial { name: string; args: string[]; server?: string; needs?: string; unless?: string }
+export interface Trial { name: string; args: string[]; server?: string; needs?: string; unless?: string; /** use `args` in place of the settings so far */ instead?: boolean }
 
 /** Saved settings, if they were found with the llama.cpp that is used now. */
 export function settled(m: LocalModel, server: string): { server: string; args: string[] } | null {
@@ -138,18 +181,19 @@ const quicker = (a: Speed, b: Speed): Speed => ({ read: Math.max(a.read, b.read)
 const FIXED = ["-ngl", "99", "-ncmoe", "999", "--moe-cache-mib", "1536", "--moe-cache-cpu-share", "0", "-lm", "none", "-ot", "per_layer_token_embd=CPU"];
 
 /** Rounds of alternatives. The winner of one round is the starting point of the next. */
-export function rounds(l: Layout | null, whole: boolean, threads = os.availableParallelism(), cuda?: string, more: { locked?: string[] | null; image?: boolean; fixed?: string[] } = {}): Trial[][] {
+export function rounds(l: Layout | null, whole: boolean, threads = os.availableParallelism(), cuda?: string, more: { locked?: string[] | null; image?: boolean; layouts?: Trial[] } = {}): Trial[][] {
   const guess: Trial[] = [{ name: "reusing text from the conversation", args: ["--spec-type", "ngram-map-k"] }, { name: "reusing longer text", args: ["--spec-default"] }];
   if (l?.mtp) guess.push({ name: "the model's own guesses", args: ["--spec-type", "draft-mtp"] }, { name: "both kinds of guesses", args: ["--spec-type", "draft-mtp,ngram-mod"] });
   const cache = "--moe-cache-fit", experts = !whole && !!l?.experts; // it picks batches and threads itself
   const out: Trial[][] = [guess];
   if (l?.mtp) out.push([{ name: "shorter guesses", args: ["--spec-draft-n-max", "1"], needs: "draft-mtp" }, { name: "longer guesses", args: ["--spec-draft-n-max", "6"], needs: "draft-mtp" }]);
   out.push([{ name: "larger batches", args: ["-ub", "1024"], unless: cache }, { name: "the largest batches", args: ["-ub", "2048"], unless: cache }]);
-  if (experts) out.unshift([{ name: "keeping busy experts on the graphics card", args: [cache], unless: cache }, { name: "all layers on the graphics card, with a fixed expert cache", args: more.fixed?.length ? more.fixed : FIXED, unless: "-ncmoe" }], [{ name: "sharing the experts with the processor", args: ["--moe-cache-cpu-share", "0.5"], needs: cache }]);
+  if (experts) out.unshift([{ name: "keeping busy experts on the graphics card", args: [cache], unless: cache }, { name: "all layers on the graphics card, with a fixed expert cache", args: FIXED, unless: "-ncmoe" }], [{ name: "sharing the experts with the processor", args: ["--moe-cache-cpu-share", "0.5"], needs: cache }]);
   if (experts && cuda && more.locked) out.splice(1, 0, [{ name: "locking the experts in memory", args: more.locked, needs: cache }]);
   if (!whole && more.image) out.push([{ name: "reading pictures on the processor", args: ["--no-mmproj-offload"] }]);
   if (!whole) out.push([{ name: "using more of the graphics memory", args: ["--fit-target", "512"] }]);
-  if (cuda) out.unshift([{ name: "the engine made for NVIDIA cards", args: [], server: cuda }, ...(experts ? [{ name: "the NVIDIA engine with busy experts on the card", args: [cache], server: cuda }, ...(more.fixed?.length ? [{ name: "the NVIDIA engine with all layers on the card", args: more.fixed, server: cuda }] : [])] : [])]);
+  if (cuda) out.unshift([{ name: "the engine made for NVIDIA cards", args: [], server: cuda }, ...(experts ? [{ name: "the NVIDIA engine with busy experts on the card", args: [cache], server: cuda }] : [])]);
+  if (experts && more.layouts?.length) return [more.layouts.map((t) => ({ ...t, server: cuda })), guess.slice(0, 2).map((t) => ({ ...t, unless: GUESS[1] })), ...(more.image ? [[{ name: "reading pictures on the processor", args: ["--no-mmproj-offload"] }]] : [])];
   if (whole) return out; // the rest is about the part that runs on the processor
   const counts = [...new Set([Math.floor(threads / 2), threads - 2])].filter((n) => n >= 2);
   out.push(counts.map((n) => ({ name: `${n} processor threads`, args: ["-t", String(n)], unless: cache })));
@@ -199,12 +243,12 @@ async function time(signal: AbortSignal): Promise<Speed> {
   return { read: edit.prompt_per_second, edit: edit.predicted_per_second, fresh: fresh.predicted_per_second };
 }
 
-export interface TuneOptions { signal: AbortSignal; progress?: (text: string) => void; limit?: number; budgetMs?: number; /** compare with this build too */ cuda?: string; /** for tests */ trial?: (args: string[], signal: AbortSignal, server: string) => Promise<Speed> }
+export interface TuneOptions { signal: AbortSignal; progress?: (text: string) => void; limit?: number; budgetMs?: number; /** compare with this build too */ cuda?: string; /** for tests */ free?: Free; trial?: (args: string[], signal: AbortSignal, server: string) => Promise<Speed> }
 
 /** Takes some minutes. Leaves no server running. Throws when stopped; nothing is saved then. */
 export async function optimize(server: string, m: LocalModel, o: TuneOptions): Promise<Tuned> {
   await stopServer();
-  const ready = await fit(server, m, o.limit);
+  const ready = await fit(server, m, o.limit, o.free);
   const trial = o.trial ?? (async (args: string[], signal: AbortSignal, server: string) => {
     const command = launchArgs(server, m, ready.context, [...ready.kv, ...args]).full;
     try {
@@ -212,7 +256,7 @@ export async function optimize(server: string, m: LocalModel, o: TuneOptions): P
       return await time(signal);
     } finally { await stopServer(); }
   });
-  const until = Date.now() + (o.budgetMs ?? 20 * 60_000), plan = rounds(ready.layout, ready.whole, undefined, o.cuda, { locked: ready.layout && locked(ready.layout, ready.free, ready.context), image: !!m.mmproj, fixed: ready.layout && o.cuda && !ready.whole ? usual(ready.layout, false, ready.free, true, ready.context) : undefined }), total = plan.flat().length + 2;
+  const until = Date.now() + (o.budgetMs ?? 20 * 60_000), plan = rounds(ready.layout, ready.whole, undefined, o.cuda, { locked: ready.layout && locked(ready.layout, ready.free, ready.context), image: !!m.mmproj, layouts: ready.layout?.experts && !ready.whole && ready.free.vram && (o.cuda || server === cudaServer()) ? layouts(ready.layout, ready.free, ready.context) : undefined }), total = plan.flat().length + 2;
   let step = 1;
   const say = (text: string) => o.progress?.(`Optimizing ${m.name}, test ${step} of ${total}: ${text}`);
   say("the standard settings");
@@ -225,7 +269,8 @@ export async function optimize(server: string, m: LocalModel, o: TuneOptions): P
       step++;
       if (Date.now() > until || (t.needs && !from.args.some((a) => a.includes(t.needs!))) || (t.unless && from.args.includes(t.unless))) continue;
       say(t.name);
-      const args = [...from.args, ...t.args], on = t.server ?? from.server;
+      const args = t.instead ? t.args : [...from.args, ...t.args], on = t.server ?? from.server;
+      if (on === server && args.join() === ready.args.join()) continue; // timed already
       try {
         let speed = await trial(args, limited(), on);
         // Other programs and heat make single timings unreliable, so a close result is timed again.
@@ -239,9 +284,9 @@ export async function optimize(server: string, m: LocalModel, o: TuneOptions): P
   if (best.args.length || best.server !== server) {
     step = total;
     say("comparing the winner with the standard settings again");
-    before = quicker(first, await trial([], o.signal, server));
+    before = quicker(first, await trial(ready.args, o.signal, server));
     best.speed = quicker(best.speed, await trial(best.args, o.signal, best.server));
-    if (seconds(best.speed) > seconds(before) * 0.97) best = { args: [], speed: before, server };
+    if (seconds(best.speed) > seconds(before) * 0.97) best = { args: ready.args, speed: before, server };
   }
   if (o.signal.aborted) throw new Error("Stopped. The settings were not changed.");
   const result = { args: best.args, before, after: best.speed, at: Date.now(), server: best.server, servers: [server, ...(o.cuda ? [o.cuda] : [])], trials: TRIALS };
@@ -251,7 +296,7 @@ export async function optimize(server: string, m: LocalModel, o: TuneOptions): P
 
 export function summary(t: Tuned): string {
   const changed = !!t.server && t.server !== t.servers?.[0];
-  if (!t.args.length && !changed) return `The standard settings are already the quickest: ${t.after.fresh.toFixed(1)} tokens/s for new code.`;
+  if (!changed && seconds(t.before) / seconds(t.after) < 1.03) return `The standard settings are already the quickest: ${t.after.fresh.toFixed(1)} tokens/s for new code.`;
   const part = (what: string, a: number, b: number) => `${what} ${a.toFixed(a < 100 ? 1 : 0)} → ${b.toFixed(b < 100 ? 1 : 0)}`;
   return `${changed ? "The engine made for NVIDIA cards is quicker and is now used. " : ""}A typical step is ${(seconds(t.before) / seconds(t.after)).toFixed(1)} times as fast. Tokens/s: ${[part("reading", t.before.read, t.after.read), part("new code", t.before.fresh, t.after.fresh), part("edits", t.before.edit, t.after.edit)].join(", ")}.`;
 }

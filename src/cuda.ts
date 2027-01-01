@@ -20,12 +20,13 @@ export const SIZE = PARTS.reduce((n, p) => n + p.bytes, 0);
 export const suits = (cards: Gpu[]) => cards.some((g) => Number(g.arch) >= 5 && Number(g.arch) < 12 && parseInt(g.driver ?? "") >= 551);
 
 let cards: Promise<Gpu[]> | null = null;
-/** Is there an NVIDIA card here that the CUDA builds run on? */
-export async function hasCard(): Promise<boolean> {
-  if (process.platform !== "win32" || process.arch !== "x64") return false;
-  cards ??= run("nvidia-smi", ["--query-gpu=index,name,memory.total,driver_version,compute_cap", "--format=csv,noheader,nounits"], 15_000).then((r) => (r.code === 0 ? parseNvidia(r.out) : []));
-  return suits(await cards);
+/** NVIDIA cards, as their driver lists them. */
+export async function cardsHere(): Promise<Gpu[]> {
+  if (process.platform !== "win32" || process.arch !== "x64") return [];
+  return (cards ??= run("nvidia-smi", ["--query-gpu=index,name,memory.total,driver_version,compute_cap", "--format=csv,noheader,nounits"], 15_000).then((r) => (r.code === 0 ? parseNvidia(r.out) : [])));
 }
+/** Is there one that the CUDA builds run on? */
+export const hasCard = async () => suits(await cardsHere());
 /** Should it be fetched? Only in place of the bundled build: a llama.cpp you chose yourself stays. */
 export async function missing(server: string | null): Promise<boolean> {
   if (!server || cudaServer() || path.resolve(server) !== path.resolve(bundledServer())) return false;

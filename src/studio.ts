@@ -1,0 +1,213 @@
+/**
+ * Pictures and video, made on this computer by stable-diffusion.cpp (MIT). Engine and models are pinned by checksum and
+ * fetched once, when a model is chosen. They live in ~/.tokencode, away from the chat models: one of the files is a
+ * language model that would otherwise show up in the model menu.
+ */
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { cardsHere } from "./cuda";
+import { run } from "./hardware";
+import { claim, fetchFile, room, type HubFile, type Progress } from "./hub";
+import { startServer } from "./launcher";
+
+export const STUDIO = "Pictures and video";
+const VERSION = "master-1352-400a530";
+const SITE = `https://github.com/leejet/stable-diffusion.cpp/releases/download/${VERSION}/`;
+const HF = "https://huggingface.co/";
+const VULKAN: HubFile[] = [{ path: "sd-master-400a530-bin-win-vulkan-x64.zip", bytes: 23_999_917, sha256: "8deed846e8ca3d3aff009f64bbde37b23719b9484e8fd091382640bfecce694a" }];
+const CUDA: HubFile[] = [
+  { path: "sd-master-400a530-bin-win-cuda12-x64.zip", bytes: 469_140_199, sha256: "5418d1f04722f90dcbe6355371769899b677ada42e02af088ad62c6f86093b54" },
+  { path: "cudart-sd-bin-win-cu12-x64.zip", bytes: 563_452_046, sha256: "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d" },
+];
+
+/** `flag` is how the engine is told about a file; `url` is a fixed revision. */
+interface Part extends HubFile { flag: string; url: string }
+export interface Maker { name: string; kind: "picture" | "video"; about: string; args: string[]; parts: Part[] }
+const part = (flag: string, repo: string, rev: string, file: string, bytes: number, sha256: string): Part =>
+  ({ flag, url: `${HF}${repo}/resolve/${rev}/${file}`, path: path.posix.basename(file), bytes, sha256 });
+
+/** Both are Apache 2.0 and need no account. They draw in 4 and 3 steps, where others need 20 to 50. */
+export const MAKERS: Maker[] = [
+  { name: "FLUX.2 klein 4B", kind: "picture", about: "Pictures from text, and changes to a picture you attach.", args: [], parts: [
+    part("--diffusion-model", "leejet/FLUX.2-klein-4B-GGUF", "3b1f5a9dc3abb32238b053aeb3d823c30afdacbd", "flux-2-klein-4b-Q4_0.gguf", 2_460_378_560, "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4"),
+    part("--llm", "unsloth/Qwen3-4B-GGUF", "22c9fc8a8c7700b76a1789366280a6a5a1ad1120", "Qwen3-4B-Q4_K_M.gguf", 2_497_281_312, "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a"),
+    part("--vae", "Comfy-Org/vae-text-encorder-for-flux-klein-4b", "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965", "split_files/vae/flux2-vae.safetensors", 336_211_292, "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"),
+  ] },
+  { name: "FastWan 2.2 5B", kind: "video", about: "Short clips from text, or from a picture you attach.", args: [], parts: [
+    part("--diffusion-model", "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "3e8fe5537b1200654868aa24ea8d0f4012fb3a1e", "FastWan2.2-TI2V-5B-q6_k.gguf", 4_210_247_200, "416a87e30f2328dbefd7666ac90b395ead74f443748ff31c83483ac4ac6121cc"),
+    part("--t5xxl", "city96/umt5-xxl-encoder-gguf", "b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7", "umt5-xxl-encoder-Q4_K_M.gguf", 3_655_145_312, "17cf97a5bbbc60a646d6105b832b6f657ce904a8a1ad970e4b59df0c67584a40"),
+    part("--vae", "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "5df3a4a3ed0628002308022198249dbbbd045d09", "split_files/vae/wan2.2_vae.safetensors", 1_409_400_960, "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156"),
+  ] },
+];
+export const maker = (name: string) => MAKERS.find((m) => m.name === name);
+
+// ---- what is here
+
+const home = () => process.env.TOKENCODE_HOME ?? path.join(os.homedir(), ".tokencode");
+const win = process.platform === "win32" && process.arch === "x64";
+const folder = () => path.join(home(), "studio");
+const size = (f: string) => { try { return fs.statSync(f).size; } catch { return 0; } };
+const at = (p: HubFile) => path.join(folder(), p.path);
+const engineDir = (cuda: boolean) => path.join(home(), `sd-${VERSION}-${cuda ? "cuda" : "vulkan"}`);
+/** The fetched engine. Elsewhere than on Windows, one that is installed already. */
+export function engine(): string | null {
+  for (const cuda of [true, false]) { const f = path.join(engineDir(cuda), "sd-server.exe"); if (fs.existsSync(path.join(engineDir(cuda), ".tokencode-ready")) && fs.existsSync(f)) return f; }
+  return win ? null : Bun.which("sd-server");
+}
+export const available = () => win || !!engine();
+export const installed = (m: Maker) => m.parts.every((p) => size(at(p)) === p.bytes);
+/** Bytes still to fetch for the model itself. */
+export const missing = (m: Maker) => m.parts.reduce((n, p) => n + (size(at(p)) === p.bytes ? 0 : p.bytes), 0);
+
+/** Its CUDA build covers the GTX 1000 to the RTX 50 series. */
+const suits = async () => win && (await cardsHere()).some((g) => Number(g.arch) >= 6.1 && parseInt(g.driver ?? "") >= 551);
+
+// ---- fetching
+
+export async function unpack(cuda: boolean, kit: string, p: Progress, signal: AbortSignal, needsCard = true): Promise<void> {
+  const parts = cuda ? CUDA : VULKAN;
+  const dir = engineDir(cuda);
+  for (const f of parts) await fetchFile(SITE + f.path, f, path.join(kit, f.path), p, signal);
+  p.state = "setup";
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    for (const f of parts) {
+      const r = await run(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-xf", path.join(kit, f.path), "-C", dir], 300_000);
+      if (r.code !== 0) throw new Error(`The engine for pictures could not be unpacked. ${r.out.trim().slice(-300)}`);
+    }
+    const r = await run(path.join(dir, "sd-server.exe"), ["--list-devices"], 120_000);
+    if (r.code !== 0 || (cuda && needsCard && !/^CUDA\d+\t/m.test(r.out))) throw new Error(`The engine for pictures does not start. ${r.out.trim().slice(-300)}`);
+    if (signal.aborted) throw new Error("cancelled");
+    fs.writeFileSync(path.join(dir, ".tokencode-ready"), VERSION);
+  } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e; }
+}
+
+/** The engine first, as it is what can fail, then the model. Interrupted downloads continue where they stopped. */
+export async function install(m: Maker, p: Progress, signal: AbortSignal): Promise<void> {
+  const kit = path.join(home(), "sd-download");
+  fs.mkdirSync(folder(), { recursive: true });
+  fs.mkdirSync(kit, { recursive: true });
+  const one = claim(folder());
+  try {
+    const two = claim(kit);
+    try {
+      const cuda = !engine() && (await suits()), parts = engine() ? [] : cuda ? CUDA : VULKAN, bytes = parts.reduce((n, f) => n + f.bytes, 0);
+      const partly = m.parts.reduce((n, f) => n + (size(at(f)) === f.bytes ? 0 : size(`${at(f)}.part`)), 0);
+      p.total = bytes + m.parts.reduce((n, f) => n + f.bytes, 0);
+      room(folder(), bytes * 3 + missing(m) - partly);
+      if (parts.length) {
+        p.name = "the engine for pictures and video";
+        const before = p.done;
+        try { await unpack(cuda, kit, p, signal); } catch (e) {
+          if (!cuda || signal.aborted) throw e;
+          p.done = before; // the CUDA build does not run here; Vulkan works on any card
+          p.total += VULKAN[0]!.bytes - bytes;
+          await unpack(false, kit, p, signal);
+        }
+        fs.rmSync(kit, { recursive: true, force: true });
+      }
+      p.name = m.name;
+      for (const f of m.parts) await fetchFile(f.url, f, at(f), p, signal);
+    } finally { two(); }
+  } finally { one(); }
+}
+
+// ---- making
+
+export const PORT = 8739;
+const BASE = `http://127.0.0.1:${PORT}`;
+/** What goes on the card and what waits in memory is worked out by the engine itself, from what is free. */
+export const command = (server: string, m: Maker) => [server, ...m.parts.flatMap((p) => [p.flag, at(p)]), "--listen-port", String(PORT), "--no-media-view", "--output-dir", path.join(home(), "studio", "out"), ...m.args];
+export async function load(m: Maker, signal: AbortSignal, status?: (text: string) => void): Promise<void> {
+  const server = engine();
+  if (!server) throw new Error("The engine for pictures and video is not installed. Download the model again from the model menu.");
+  await startServer({ engine: STUDIO, profile: m.name, base: `${BASE}/v1`, command: command(server, m), signal, status });
+}
+
+export interface Wish { width: number; height: number; seconds: number; seed: number }
+/** Width and height of a PNG or JPEG in a data URL. */
+export function shapeOf(url: string): { width: number; height: number } | undefined {
+  const b = Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
+  if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+  if (b.length < 4 || b.readUInt16BE(0) !== 0xffd8) return undefined;
+  for (let p = 2; p + 9 < b.length && b[p] === 0xff; p += 2 + b.readUInt16BE(p + 2)) if (b[p + 1]! >= 0xc0 && b[p + 1]! <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(b[p + 1]!)) return { width: b.readUInt16BE(p + 7), height: b.readUInt16BE(p + 5) };
+  return undefined;
+}
+/** Shape and length from the words of the request, or else the shape of the picture it starts from. Without any, a square picture or three seconds of wide video. */
+export function wish(text: string, kind: Maker["kind"], from?: { width: number; height: number }): Wish {
+  const t = text.toLowerCase(), video = kind === "video", step = video ? 32 : 16;
+  const size = /\b(\d{3,4})\s?[x×]\s?(\d{3,4})\b/.exec(t), tall = /\b(portrait|vertical|tall|phone wallpaper|tiktok|shorts?|reels?|9:16)\b/.test(t), wide = /\b(landscape|widescreen|wide|horizontal|banner|wallpaper|youtube|thumbnail|16:9)\b/.test(t);
+  let [width, height] = video ? (tall ? [480, 832] : [832, 480]) : tall ? [832, 1216] : wide ? [1216, 832] : [1024, 1024];
+  const like = size ? { width: Number(size[1]), height: Number(size[2]) } : tall || wide ? undefined : from;
+  if (like && like.width > 0 && like.height > 0) { // a small video is a bad one: the model knows one size
+    const area = like.width * like.height, k = Math.sqrt((video ? 832 * 480 : size ? Math.min(area, 1536 * 1536) : 1024 * 1024) / area);
+    [width, height] = [like.width, like.height].map((n) => Math.min(2048, Math.max(256, Math.floor((n * k) / step + 0.01) * step))) as [number, number];
+  }
+  const s = /\b(\d{1,2})[\s-]?(s|secs?|seconds?)\b/.exec(t), seed = /\bseed\s*[:=]?\s*(\d{1,9})\b/.exec(t);
+  return { width: width!, height: height!, seconds: Math.min(5, Math.max(1, s ? Number(s[1]) : 3)), seed: seed ? Number(seed[1]) : Math.floor(Math.random() * 1e9) };
+}
+/** Does this ask for a change to the picture made before, instead of a new one? */
+export const isChange = (text: string) => /^\s*(ok(ay)?,?\s+|now,?\s+|and\s+|please\s+|then\s+)*(make (it|him|her|them|the|this|that)|change|add|remove|replace|turn (it|this|that|the)|give (it|him|her|them)|put|same\b|without|animate (it|this|that)|erase|recolou?r)\b/i.test(text);
+
+const FPS = 16;
+export function request(m: Maker, prompt: string, w: Wish, pictures: string[]): { path: string; body: object } {
+  const common = { prompt, width: w.width, height: w.height, seed: w.seed };
+  if (m.kind === "picture") return { path: "/sdcpp/v1/img_gen", body: { ...common, ref_images: pictures, sample_params: { sample_steps: 4, sample_method: "euler", guidance: { txt_cfg: 1 } }, output_format: "png" } };
+  return { path: "/sdcpp/v1/vid_gen", body: { ...common, init_image: pictures[0] ?? null, video_frames: w.seconds * FPS + 1, fps: FPS, // FastWan is trained for exactly these three steps
+    sample_params: { sample_method: "lcm", sample_steps: 3, custom_sigmas: [1, 0.757, 0.522, 0], guidance: { txt_cfg: 1 } }, vae_tiling_params: { enabled: true, tile_size_w: 256, tile_size_h: 256 }, output_format: "avi" } };
+}
+
+const DOING: Record<string, string> = { queued: "Waiting", waiting: "Waiting", loading: "Loading the model", preparing: "Getting ready", conditioning: "Reading your text", vae_encode: "Looking at the picture", vae_decode: "Developing", tiling: "Developing", encoding: "Saving" };
+/** One line on what goes on, and how far it is. */
+export function doing(kind: Maker["kind"], g: any): { text: string; part?: number } {
+  if (g?.stage === "sampling") return { text: `${kind === "video" ? "Filming" : "Drawing"}, step ${Math.min((g.completed ?? 0) + 1, g.total ?? 1)} of ${g.total ?? "?"}`, part: g.total ? (g.completed ?? 0) / g.total : undefined };
+  return { text: DOING[g?.stage] ?? "Working", part: ["vae_decode", "tiling", "loading"].includes(g?.stage) && g.total > 1 ? g.completed / g.total : undefined };
+}
+
+export const gallery = () => path.join(process.env.TOKENCODE_HOME ?? path.join(os.homedir(), "Pictures"), "tokencode");
+/** The file behind a name the page asks for: only plain names, only from the gallery. */
+export function made(name: string): string | null {
+  return /^[\w-]+\.(png|avi)$/.test(name) && fs.existsSync(path.join(gallery(), name)) ? path.join(gallery(), name) : null;
+}
+/** Open its folder, with the file selected where the system can do that. */
+export function show(file: string): void {
+  const cmd = process.platform === "win32" ? ["explorer.exe", `/select,${file}`] : [process.platform === "darwin" ? "open" : "xdg-open", path.dirname(file)];
+  try { spawn(cmd[0]!, cmd.slice(1), { detached: true, stdio: "ignore", windowsVerbatimArguments: false }).on("error", () => {}).unref(); } catch { /* no file manager */ }
+}
+function keep(data: Buffer, prompt: string, ext: string): string {
+  const words = prompt.toLowerCase().normalize("NFD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "untitled";
+  const day = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  fs.mkdirSync(gallery(), { recursive: true });
+  const name = `${day}-${words}.${ext}`;
+  fs.writeFileSync(path.join(gallery(), name), data);
+  return name;
+}
+
+export interface Made { file: string; seconds: number; seed: number }
+export async function make(m: Maker, prompt: string, w: Wish, pictures: string[], signal: AbortSignal, tell: (text: string, part?: number) => void, base = BASE): Promise<Made> {
+  const start = Date.now(), ask = request(m, prompt, w, pictures);
+  const call = async (url: string, body?: object) => {
+    const r = await fetch(base + url, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(60_000) } : { signal: AbortSignal.timeout(60_000) });
+    const j: any = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(`The engine refused: ${j?.error?.message ?? j?.message ?? j?.error ?? `HTTP ${r.status}`}`);
+    return j;
+  };
+  const job = await call(ask.path, ask.body);
+  let asked = false;
+  for (;;) {
+    if (signal.aborted && !asked) { asked = true; tell("Stopping"); await call(`/sdcpp/v1/jobs/${job.id}/cancel`, {}).catch(() => {}); }
+    const s = await call(`/sdcpp/v1/jobs/${job.id}`);
+    if (s.status === "completed" && !asked) {
+      const data = s.result?.b64_json ?? s.result?.images?.[0]?.b64_json;
+      if (!data) throw new Error("The engine returned nothing.");
+      return { file: keep(Buffer.from(data, "base64"), prompt, m.kind === "video" ? "avi" : "png"), seconds: (Date.now() - start) / 1000, seed: w.seed };
+    }
+    if (["completed", "cancelled"].includes(s.status)) throw new Error("Stopped.");
+    if (s.status === "failed") throw new Error(`The ${m.kind} could not be made: ${s.error?.message ?? "unknown reason"}. If memory ran out, close other programs or ask for a smaller size${m.kind === "video" ? " or fewer seconds" : ""}.`);
+    if (!asked) { const d = doing(m.kind, s.progress); tell(d.text, d.part); }
+    await Bun.sleep(400);
+  }
+}

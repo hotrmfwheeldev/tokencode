@@ -65,6 +65,9 @@ header{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 20px;min-hei
 #log>*{max-width:780px;margin:0 auto 16px;overflow-wrap:anywhere}
 .user{width:fit-content;margin-right:max(0px,calc((100% - 780px)/2))!important;max-width:min(620px,88%)!important;background:var(--tint);padding:9px 15px;border-radius:16px 16px 4px 16px;white-space:pre-wrap}
 .user .shot{margin:8px 0 2px}
+.made{margin:10px 0}
+.made img,.made canvas{display:block;max-width:100%;max-height:520px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.made .acts{display:flex;justify-content:flex-start;gap:8px;margin-top:8px}
 .shot{display:block;max-width:220px;max-height:150px;cursor:zoom-in;border:1px solid var(--line);border-radius:8px}
 .reply>*{margin:0 0 12px}.reply>:last-child{margin-bottom:0}
 .reply h3{font-size:17px;line-height:1.3;margin-top:20px}.reply>h3:first-child{margin-top:0}
@@ -297,6 +300,27 @@ const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
 let files = [], stream = null, tools = null, images = [], running = false, contextSize = 0, follow = true, project = "";
 
 /* Conversation scrolling: stay at the end unless the reader scrolled up. */
+/* A clip is an AVI of JPEG pictures, so it plays here without a codec. */
+async function clip(url) {
+  const res = await fetch(url); if (!res.ok) throw new Error();
+  const bytes = await res.arrayBuffer(), v = new DataView(bytes), text = new TextDecoder("latin1").decode(bytes), frames = [];
+  const wait = v.getUint32(text.indexOf("avih") + 8, true) / 1000 || 62.5;
+  for (let p = text.indexOf("movi") + 4; p + 8 <= bytes.byteLength;) {
+    const id = text.slice(p, p + 4), n = v.getUint32(p + 4, true); if (!/^\d\d/.test(id)) break;
+    if (/^\d\dd[bc]$/.test(id) && n) frames.push(new Blob([new Uint8Array(bytes, p + 8, n)], { type: "image/jpeg" }));
+    p += 8 + n + n % 2;
+  }
+  if (!frames.length) throw new Error();
+  let turn = 0;
+  return async view => {
+    const mine = ++turn, start = performance.now(); let shown = -1;
+    while (mine === turn && shown < frames.length - 1) {
+      const i = Math.min(frames.length - 1, Math.floor((performance.now() - start) / wait));
+      if (i > shown) { const b = await createImageBitmap(frames[shown = i]); if (view.width !== b.width || view.height !== b.height) { view.width = b.width; view.height = b.height; if (follow) toEnd(); } view.getContext("2d").drawImage(b, 0, 0); b.close(); }
+      await new Promise(r => setTimeout(r, 8));
+    }
+  };
+}
 const log = $("log");
 const toEnd = () => { log.scrollTop = log.scrollHeight; };
 log.onscroll = () => { follow = log.scrollHeight - log.scrollTop - log.clientHeight < 80; $("latest").hidden = follow; };
@@ -551,6 +575,7 @@ async function loadModels() {
   for (const e of data.list) for (const [m, f] of Object.entries(e.uses || {})) item("Stop using " + f + " for " + m, "off" + m);
   select.append(more);
   contextSize = data.context;
+  $("text").placeholder = data.makes === "video" ? "Describe a short clip" : data.makes ? "Describe a picture" : "Describe a change, or ask about the code";
   if (!data.list.some(e => e.name === data.engine && e.models && e.models.includes(data.model))) {
     const o = el("option", "", data.model + " (not found on " + data.engine + ")");
     o.value = "";
@@ -702,6 +727,20 @@ const on = {
     add(d);
   },
   image: e => { add(thumb(e.path)); if (!narrow.matches) preview(e.path); },
+  made: e => {
+    const d = el("div", "made"), acts = el("div", "acts"), folder = el("button", "line", "Show in folder"), url = "/made?t=" + token + "&file=" + encodeURIComponent(e.file);
+    folder.onclick = () => post("/made/show", { file: e.file });
+    acts.append(folder);
+    if (e.kind === "video") {
+      const again = el("button", "line", "Play again"), view = el("canvas"); view.setAttribute("role", "img"); view.setAttribute("aria-label", e.text); acts.prepend(again);
+      clip(url).then(play => { again.onclick = view.onclick = () => play(view); play(view); }).catch(() => view.replaceWith(el("p", "", "This clip is no longer there.")));
+      d.append(view, acts);
+    } else {
+      const img = el("img"); img.src = url; img.alt = e.text; img.onload = () => follow && toEnd(); img.onclick = folder.onclick; img.onerror = () => img.replaceWith(el("p", "", "This picture is no longer there."));
+      d.append(img, acts);
+    }
+    add(d);
+  },
   note: e => { add(el("div", "note", e.text)); },
   tune: e => { const d = $("tuning") || add(el("div", "note")); d.id = e.live ? "tuning" : ""; d.textContent = e.text; },
   error: e => { add(el("div", "error", e.text)); },

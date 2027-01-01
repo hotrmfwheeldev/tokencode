@@ -263,11 +263,37 @@ test("long texts are read in larger batches when that is quicker on this card, a
   expect(batch((await run(1.05, 1)).args)).toBe(2048); // hardly quicker
   seen.length = 0;
   expect(batch((await run(1.25, 1, { ...full, vram: 4.6 * GiB })).args)).toBeLessThan(4096);
-  expect(seen).toHaveLength(1); // no room, so it is not tried
+  expect(seen.map(batch)).not.toContain(4096); // no room, so it is not tried
   // with less free later on, the batches shrink again
   const less = safe(won.args, { context: 98304, note: "", whole: false, layout: qwen4, args: ["standard"], free: { ...full, vram: 5.2 * GiB }, kv: [] });
   expect(batch(less)).toBeLessThan(4096);
   expect(less).not.toContain("-b");
+  fs.rmSync(cudaDir(), { recursive: true });
+});
+test("the processor's share and repeated text are timed once, and kept only if they help", async () => {
+  const m = { ...model, file: "/nowhere/share.gguf" }, cuda = path.join(cudaDir(), process.platform === "win32" ? "llama-server.exe" : "llama-server"), signal = new AbortController().signal;
+  fs.mkdirSync(cudaDir(), { recursive: true });
+  for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
+  const share = (a: string[]) => num(a, "--moe-cache-cpu-share"), seen: string[][] = [];
+  const run = (gain: number, edit: number, speed?: any) => {
+    saveSettings(m.file, { shape: { bytes: m.bytes, layout: qwen4, v: 3 }, speed });
+    seen.length = 0;
+    return tryHelper(cuda, m, null, { free: full, signal, trial: async (a) => { seen.push(a); const w = share(a) ? 30 * gain : 30; return { read: 900, long: 1000, fresh: w, edit: a.includes("ngram-mod") ? w * edit : w }; } });
+  };
+  const won = await run(1.4, 3);
+  expect(share(won.args)).toBe(0.75);
+  expect(won.args.join(" ")).toContain("--spec-type ngram-mod");
+  expect(won.after).toMatchObject({ fresh: 42, edit: 126 });
+  const same = await run(0.9, 0.9);
+  expect(share(same.args)).toBe(0);
+  expect(same.args).not.toContain("--spec-type");
+  // someone who updates: the helper and the batches are settled, only what is new is timed
+  const old = { ...won, args: same.args, tried: undefined, helper: true };
+  const again = await run(1.4, 1, old);
+  expect(seen).toHaveLength(3);
+  expect(again).toMatchObject({ helper: true, batches: true });
+  const less = safe(won.args, { context: 98304, note: "", whole: false, layout: qwen4, args: ["standard"], free: { ...full, vram: 5.2 * GiB }, kv: [] });
+  expect(share(less)).toBe(0.75);
   fs.rmSync(cudaDir(), { recursive: true });
 });
 test("two engines are raced once, and the quicker is used from then on", async () => {

@@ -29,7 +29,7 @@ struct Hit { string id; Box box; Fn run; wstring tip; };
 struct Pick { Text *t; Box box; };
 struct Row { Text t; wstring note; bool box = false, on = false; };
 struct Card { string name, by, about; vector<string> repos; J plan; string fault; int state = 0; bool open = false; };
-enum Modal { NONE, ASK, HUB, BENCH, MENU, CHECK, CTX };
+enum Modal { NONE, ASK, HUB, BENCH, MENU, CHECK, CTX, THINK };
 
 static Canvas C; static Net N; static HWND win, msg, field; static HINSTANCE app;
 static vector<std::unique_ptr<Item>> items; static int stream = -1, tools = -1;
@@ -470,8 +470,18 @@ static void addStart() {
   if (!GetOpenFileNameW(&o)) return; close();
   N.send("/launcher/add", body({{"path", q(U(f))}}), useStart);
 }
+static float thinkAt = 0;
+static wstring capital(const string &s) { wstring t = W(s); if (!t.empty()) t[0] = (wchar_t)towupper(t[0]); return t; }
 static void drawModal(float W0, float H0) {
   const Theme &c = C.c; hits.clear(); scrolls.clear(); picks.clear(); C.fill({0, 0, W0, H0}, 0x05070d, 0, 0.6f);
+  if (modal == THINK) { // a small menu above its button, one level per line
+    const J &levels = engines["think"]["levels"]; const string now = engines["think"]["level"].s; hit("shade", {0, 0, W0, H0}, close);
+    const float w = 440, h = 62 + 46.f * levels.a.size(); const Box b{std::min(std::max(20.f, thinkAt - 200), W0 - w - 20), std::max(20.f, H0 - 76 - h), w, h}; C.fill(b, c.raise, 12); C.edge(b, c.line, 12); float y = b.y + 8;
+    for (auto &l : levels.a) { const string name = l["name"].s; const bool on = name == now; const Box r{b.x + 8, y, w - 16, 46};
+      if (hit("think" + name, r, [name] { close(); N.send("/thinking", body({{"level", q(name)}}), [](int code, const string &s) { if (code != 200) fault(s); loadModels(); }); })) C.fill(r, c.hover, 8);
+      if (on) C.fill({b.x + 16, y + 17, 9, 9}, c.accent, 2.5f);
+      C.label(capital(name), {b.x + 36, y + 3, w - 60, 21}, c.ink, on ? SmallBold : Small); C.label(W(l["about"].s), {b.x + 36, y + 22, w - 60, 19}, c.dim, Small); y += 46; }
+    C.fill({b.x + 12, y + 5, w - 24, 1}, c.line); C.label(L"After a change the model may read the chat again, once.", {b.x + 16, y + 10, w - 32, 32}, c.dim, Small); return; }
   if (modal == MENU) { hit("shade", {0, 0, W0, H0}, close); float all = 100 + 34 * engines["get"].a.size(); for (auto &e : engines["list"].a) all += 30 + 34 * e["models"].a.size();
     const float h = std::min(all, H0 - 160); const Box b{std::max(20.f, msgBox.x + msgBox.w - 420), H0 - 76 - h, 440, h}; C.fill(b, c.raise, 12); C.edge(b, c.line, 12); C.clip(b.pad(2)); float y = b.y + 6 - menuS.pos;
     for (auto &e : engines["list"].a) { const string en = e["name"].s; C.label(W(en + (e["models"].has() ? "" : " (not running)")), {b.x + 16, y, 400, 30}, c.dim, SmallBold); y += 30;
@@ -597,8 +607,10 @@ static float dock(Box b, bool draw) { // from the bottom up; returns its height
       vector<Row> t{para(L"tokencode can see everything on your screen, and click and type in other programs, until you turn it off. Screenshots stay on this computer.")}; if (!screenState["vision"]) t.push_back(para(L"The model that is loaded cannot read images, so it works from the names of buttons and fields only.")); openAsk("Let tokencode control the screen?", t, "Turn on", flip); }, L"Let tokencode see and control your screen", false, on); l += 104; }
   if (running) button("stop", {r, by, 36, 36}, L"", I_STOP, GO, stopTask, L"Stop (Esc)"); else button("send", {r, by, 36, 36}, L"", I_UP, GO, sendMsg, L"Send (Enter)");
   const string m = engines["model"].s; bool found = false; for (auto &e : engines["list"].a) if (e["name"].s == engines["engine"].s) for (auto &k2 : e["models"].a) found |= k2.s == m;
-  const wstring mt = m.empty() ? L"Choose a model" : W(m) + (found ? L"" : L" (not found)"); const float mw = std::min(std::max(90.f, r - l - 110), std::min(300.f, C.width(mt, SmallBold) + 46)); r -= mw + 8;
+  const string level = engines["think"]["level"].s; const wstring tt = level.empty() ? L"" : w > 760 ? L"Thinking: " + W(level) : capital(level); const float tw = level.empty() ? 0 : C.width(tt, Small) + 34;
+  const wstring mt = m.empty() ? L"Choose a model" : W(m) + (found ? L"" : L" (not found)"); const float mw = std::min(std::max(90.f, r - l - 110 - tw), std::min(300.f, C.width(mt, SmallBold) + 46)); r -= mw + 8;
   { const Box t{r, by, mw, 34}; if (hit("model", t, [] { loadModels(); modal = MENU; menuS = {}; kbd.clear(); SetFocus(win); }, L"Engine and model")) C.fill(t, c.hover, 8); C.label(mt, {t.x + 10, by, mw - 38, 34}, c.ink, SmallBold); icon(I_OPEN, t.x + mw - 24, by + 9, c.dim, 16); }
+  if (tw) { r -= tw + 4; const Box t{r, by, tw, 34}; if (hit("think", t, [r, tw] { thinkAt = r + tw / 2; loadModels(); modal = THINK; kbd.clear(); SetFocus(win); }, L"How long the model thinks")) C.fill(t, c.hover, 8); C.label(tt, {t.x + 8, by, tw - 28, 34}, c.dim, Small); icon(I_OPEN, t.x + tw - 22, by + 9, c.dim, 16); }
   if (canHub) { r -= 38; button("hub", {r, by, 34, 34}, L"", I_CUBE, PLAIN, openHub, L"Get models"); } if (canTune) { r -= 38; button("tune", {r, by, 34, 34}, L"", I_BOLT, PLAIN, openTune, L"Find the quickest settings for this model", running); }
   return h + top + 16;
 }

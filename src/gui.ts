@@ -5,7 +5,8 @@ import { doing, type Agent, type AgentUI } from "./agent";
 import type { ContextManager } from "./context";
 import type { JobManager } from "./jobs";
 import type { ScreenControl } from "./screen";
-import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
+import { chooseThinking, choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
+import { ABOUT, levelsOf, usualLevel } from "./thinking";
 import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
 import { bundledServer, cudaServer, doryCudaServer, doryServer, findLlamaServer, isDory, modelSettings, saveSettings, type LocalModel } from "./models";
 import * as boost from "./boost";
@@ -253,9 +254,10 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (!settledHelper && !helper.ready()) ui.note(`Downloading a helper model for Qwen4 (${Math.round(helper.SIZE / 1e6)} MB), once. It guesses the next words and Qwen4 keeps only the right ones, so the answers stay as good. Both ways are then timed, and the quicker is kept.`);
         const file = settledHelper ? null : await helper.install(signal, (t) => ui.now(t)).catch((e) => { if (signal.aborted) throw e; ui.note(`Qwen4 runs without its helper model: ${e.message}`); return null; });
         if (file || settledHelper) {
-          ui.now(settledHelper ? "Timing how fast Qwen4 reads long texts, once" : "Timing Qwen4 with and without its helper model, and how fast it reads");
+          ui.now(settledHelper ? "Timing Qwen4 with settings that are new in this version, once" : "Timing Qwen4 with its helper model and other settings, once");
           const t = await tryHelper(fast, m.model, file, { signal, limit: contextLimit() }).catch((e) => { if (signal.aborted) throw e; return null; }), one = (n: number) => n.toFixed(1);
           if (t && !settledHelper) ui.note(t.args.includes("-md") ? `The helper model is used: ${one(t.after.fresh)} tokens/s for new text, ${one(t.before.fresh)} without it.` : `Qwen4 runs without the helper model, which was no help on this computer: ${one(t.before.fresh)} tokens/s for new text.`);
+          if (t && settledHelper) ui.note(t.after.fresh > t.before.fresh * 1.03 || t.after.edit > t.before.edit * 1.03 ? `New settings are quicker. Tokens/s for new text: ${one(t.after.fresh)}, before ${one(t.before.fresh)}. For text that stands in the chat already: ${one(t.after.edit)}, before ${one(t.before.edit)}.` : `The settings stay as they were, as the new ones were no quicker here: ${one(t.before.fresh)} tokens/s for new text.`);
           if (t?.after.long) ui.note(`Long texts are read at ${rate(t.after.long)} tokens/s${t.before.long && t.after.long > t.before.long * 1.1 ? `, ${rate(t.before.long)} with the settings from before` : ""}.`);
         }
       } else if (!size && !own) return;
@@ -360,7 +362,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (url.pathname === "/engines") {
         const run = active();
         const own = studio.available() && d.hub ? studio.MAKERS : [], here = own.filter(studio.installed), list = await choices(d.cfg);
-        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), makes: drawing()?.kind,
+        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
           list: here.length ? [...list, { name: studio.STUDIO, base: "", models: here.map((m) => m.name), running: null }] : list,
           get: [...(await Promise.all(own.filter((m) => !here.includes(m)).map(async (m) => ({ label: `${m.kind === "video" ? "Video" : "Pictures"}: ${m.name}`, repo: studio.STUDIO, name: m.name, bytes: await studio.toFetch(m), runs: true })))), ...(d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [])] });
       }
@@ -499,6 +501,10 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });
         // Only names from your config are accepted here, never a URL or command from the page.
         await load(String(body.engine), String(body.model ?? ""));
+      }
+      else if (url.pathname === "/thinking") {
+        if (!(levelsOf(d.cfg.thinks) as string[]).includes(body.level)) return new Response("This model does not have that level of thinking.", { status: 400 });
+        chooseThinking(d.cfg, body.level);
       }
       else if (url.pathname === "/context") {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Layout } from "./gguf";
 import { recallArgs } from "./recall";
+import type { Level } from "./thinking";
 import type { Tuned } from "./tune";
 
 export interface LocalModel { name: string; file: string; bytes: number; mmproj?: string; /** when not llama.cpp */ engine?: string }
@@ -140,7 +141,7 @@ export function launchArgs(server: string, m: LocalModel, context = 32768, tuned
 }
 
 /** What tokencode worked out about each model file. */
-export interface Settings { context?: number; /** the context the user chose, in tokens. Without it the size is worked out */ wish?: number; shape?: { bytes: number; layout: Layout; v?: number }; speed?: Tuned }
+export interface Settings { context?: number; /** the context the user chose, in tokens. Without it the size is worked out */ wish?: number; shape?: { bytes: number; layout: Layout; v?: number }; speed?: Tuned; /** how long it thinks. Kept under the name of the model, not its file */ thinking?: Level }
 const settingsFile = () => path.join(process.env.TOKENCODE_HOME ?? path.join(home, ".tokencode"), "model-settings.json");
 export function modelSettings(): Record<string, Settings> {
   try { return JSON.parse(fs.readFileSync(settingsFile(), "utf8")) ?? {}; } catch { return {}; }

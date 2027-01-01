@@ -5,7 +5,7 @@
 import { describe, test, expect } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { makeEngine, rmTree, type EngineHandle, makeTmpProject } from "./helpers";
+import { makeEngine, rmTree, type EngineHandle, makeTmpProject, withEngine } from "./helpers";
 import type { MockChunk } from "./mock-server";
 
 function scenario(): (body: any, state: { bodies: any[]; count: number }) => MockChunk[] {
@@ -35,21 +35,6 @@ function scenario(): (body: any, state: { bodies: any[]; count: number }) => Moc
       { finish: "stop" },
     ];
   };
-}
-
-async function withEngine(
-  handler: (body: any, state: { bodies: any[]; count: number }) => MockChunk[],
-  cfgOverrides: Record<string, unknown> | undefined,
-  fn: (h: EngineHandle) => Promise<void>
-) {
-  const h = await makeEngine({ handler: handler as any, cfgOverrides: cfgOverrides as any });
-  try {
-    await fn(h);
-  } finally {
-    h.jobs.disposeAll();
-    h.closeMock();
-    await rmTree(h.root);
-  }
 }
 
 describe("agent loop", () => {

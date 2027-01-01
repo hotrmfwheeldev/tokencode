@@ -163,3 +163,19 @@ export async function makeEngine(opts: {
 
 export { createMockServer };
 export type { MockChunk, MockHandlerResult };
+
+/** An engine for one test, cleaned up afterwards. */
+export async function withEngine(
+  handler: (body: any, state: { bodies: any[]; count: number }) => MockChunk[],
+  cfgOverrides: Record<string, unknown> | undefined,
+  fn: (h: EngineHandle) => Promise<void>
+) {
+  const h = await makeEngine({ handler: handler as any, cfgOverrides: cfgOverrides as any });
+  try {
+    await fn(h);
+  } finally {
+    h.jobs.disposeAll();
+    h.closeMock();
+    await rmTree(h.root);
+  }
+}

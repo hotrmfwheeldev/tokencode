@@ -15,6 +15,7 @@ import { LoopWatch } from "./loops";
 import { consumeSSE } from "./sse";
 import { parseTextCalls } from "./strictcalls";
 import { assembleToolCalls, extractTextToolCalls, type RawToolDelta } from "./toolparse";
+import { thinkingFields } from "../thinking";
 import { estimateTokens } from "../util";
 
 export interface ChatParams {
@@ -146,11 +147,13 @@ export class InferenceClient {
         if (this.cfg.sendCachePrompt) body.cache_prompt = true;
         body.return_progress = true;
         body.chat_template_kwargs = { preserve_thinking: true };
+        Object.assign(body, thinkingFields(this.cfg.thinks, this.cfg.thinking));
         if (this.cfg.streamOptionsUsage) body.stream_options = { include_usage: true };
       }
       if (params.sampling) {
         const { chat_template_kwargs, ...plain } = params.sampling;
         Object.assign(body, plain, chat_template_kwargs && body.chat_template_kwargs ? { chat_template_kwargs } : {});
+        if ((chat_template_kwargs as any)?.enable_thinking === false) { delete body.reasoning_effort; delete body.thinking_budget_tokens; } // the two would contradict each other
       }
     } catch (err: any) {
       throw new InferError("parse", `failed to build request: ${err?.message ?? err}`);

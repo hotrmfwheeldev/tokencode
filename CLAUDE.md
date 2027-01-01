@@ -72,6 +72,11 @@ See README.md for features.
   the trial with 4096. Nobody timed it on a card here.
 - A user saw a whole chat of 17,876 tokens read again at the next message (0.12.0): the repo map near the top was rewritten after every
   turn that changed a file. Never change anything in front of the conversation; `test/agent.test.ts` compares whole requests.
+- At the first load `tryHelper()` also times `--moe-cache-cpu-share 0.75` (43 tokens/s instead of 29 on someone's RTX 4060 laptop with
+  Q4, see `sharing()`) and `ngram-mod` next to the helper. In a real session Qwen4 took 467 tokens of its second step from 17 guesses of
+  earlier text. Raise `TRIED` when something new should be timed for everybody.
+- Thinking (`src/thinking.ts`): the levels come from `chat_template_caps` in `/props`. Qwen4's template refuses an effort together with
+  `enable_thinking: false`. Other engines do not say what they can, so there is no menu with them.
 - `src/recall.ts` saves and loads the engine's state of a chat (`--slot-save-path`). Checked with the real Qwen4, its helper and another
   context size: 724 tokens, 0.2 s each way, the next answer right. llama.cpp does not check that it is the same model file, so the
   name holds a hash of it. Qwen4 saves 63 MB at each checkpoint, up to 32 by default (2 GB), hence `--ctx-checkpoints 6`.

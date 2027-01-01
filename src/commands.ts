@@ -1,4 +1,5 @@
-import { choices, currentEngine, selectModel } from "./engines";
+import { choices, chooseThinking, currentEngine, selectModel } from "./engines";
+import { ABOUT, levelsOf, usualLevel, type Level } from "./thinking";
 /**
  * tokencode — slash commands for the interactive session.
  */
@@ -30,6 +31,7 @@ const HELP = `commands:
   /engines         engines and their models
   /engine <name>   switch engine
   /model <id>      switch model
+  /think <level>   how long the model thinks: off, very low, low, high, extra high, ultra
   /jobs            list background jobs
   /kill <id|all>   kill a background job (or all)
   /map             show the repository map + detected project info
@@ -140,6 +142,13 @@ export async function handleCommand(line: string, env: CommandEnv): Promise<bool
       } catch (err: any) {
         env.ui.warn(err.message);
       }
+      return true;
+    }
+    case "/think": {
+      const levels = levelsOf(env.cfg.thinks);
+      if (!levels.length) env.ui.info("This model has no levels of thinking.");
+      else if (!(levels as string[]).includes(arg)) env.ui.info(`Thinking: ${env.cfg.thinking ?? usualLevel(env.cfg.thinks!)}. Choose one of: ${levels.join(", ")}`);
+      else { chooseThinking(env.cfg, arg as Level); env.ui.info(`Thinking: ${arg}. ${ABOUT[arg as Level]}.`); }
       return true;
     }
     case "/cancel": {

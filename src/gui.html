@@ -124,6 +124,7 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
 textarea{display:block;width:100%;border:0;background:none;resize:none;padding:9px 10px;max-height:38vh;outline:0;font-size:16px;line-height:1.5}
 .bar{display:flex;gap:4px;align-items:center}
 .bar .gap{flex:1}
+#think{border:0;background:none;padding:6px 4px;border-radius:8px;font-size:14px;color:var(--dim);cursor:pointer}#think:hover{background:var(--hover);color:var(--ink)}#think option{background:var(--raise);color:var(--ink)}
 #model{min-width:0;border:0;background:none;padding:6px;border-radius:8px;max-width:240px;font-size:14px;color:var(--dim);cursor:pointer;text-overflow:ellipsis}#model:hover{background:var(--hover);color:var(--ink)}#model option,#model optgroup{background:var(--raise);color:var(--ink)}
 #checkbtn,#screenbtn{font-size:14px;color:var(--dim);padding:6px 10px;max-width:220px}#screenbtn[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600}#screenbtn:disabled{opacity:.6}#checkbtn span,#screenbtn span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#checkbtn.on{color:var(--good)}
 #checkbox{padding:8px 10px;border-top:1px solid var(--line);margin-top:4px;font-size:13.5px;color:var(--dim)}#checkbox input{margin-top:5px;font:13px var(--mono);color:var(--ink)}
@@ -195,7 +196,7 @@ dialog .acts{margin-top:20px}
  nav{position:fixed;inset:0 auto 0 0;width:min(300px,86vw);z-index:4;transform:translateX(-101%);visibility:hidden;transition:transform .2s,visibility .2s}
  .menu nav{transform:none;visibility:visible;box-shadow:var(--shadow)}
  .only{display:inline-flex}header{padding-left:8px}#stats,#ctx span{display:none}
- #log{padding-inline:14px}#dock{padding:0 10px 10px}#model{max-width:130px}#checkbtn span,#screenbtn span{display:none}
+ #log{padding-inline:14px}#dock{padding:0 10px 10px}#model{max-width:130px}#think{max-width:84px}#checkbtn span,#screenbtn span{display:none}
  .score summary,.score.head>div{grid-template-columns:repeat(4,minmax(0,1fr)) 16px;gap:2px 8px}.score summary>:first-child{grid-column:1/-1}.score.head>div>:first-child{display:none}.score summary>*,.score.head>div>*{text-align:left}
  .row .x{opacity:1}.rig dl{grid-template-columns:1fr 1fr;gap:8px 14px}.rig p{flex-wrap:wrap}.variants button{grid-template-columns:repeat(3,auto) 1fr;gap:0 16px}.variants button span:first-child{grid-column:1/-1}.model .best{display:block;margin:0}
 }
@@ -259,6 +260,7 @@ dialog .acts{margin-top:20px}
         <span class="gap"></span>
         <button type="button" class="icon" id="tunebtn" aria-label="Optimize speed" title="Find the quickest settings for this model" hidden><svg class="i"><use href="#bolt"/></svg></button>
         <button type="button" class="icon" id="hubbtn" aria-label="Get models" title="Get models from Hugging Face" hidden><svg class="i"><use href="#cube"/></svg></button>
+        <select id="think" aria-label="How long the model thinks" hidden></select>
         <select id="model" aria-label="Engine and model"></select>
         <button class="go" id="send" aria-label="Send" title="Send (Enter)"><svg class="i"><use href="#up"/></svg></button>
         <button type="button" id="stop" aria-label="Stop" title="Stop (Esc)" hidden><svg class="i"><use href="#square"/></svg></button>
@@ -577,6 +579,12 @@ async function loadModels() {
   for (const e of data.list) for (const [m, f] of Object.entries(e.uses || {})) item("Stop using " + f + " for " + m, "off" + m);
   select.append(more);
   contextSize = data.context; $("ctx").disabled = !data.sized;
+  const think = $("think"); think.hidden = !data.think;
+  if (data.think) {
+    think.replaceChildren(...data.think.levels.map(l => { const o = el("option", "", "Thinking: " + l.name); o.value = l.name; o.title = l.about; return o; }));
+    think.value = data.think.level;
+    think.title = data.think.levels.find(l => l.name === data.think.level).about;
+  }
   $("text").placeholder = data.makes === "video" ? "Describe a short clip" : data.makes ? "Describe a picture" : "Describe a change, or ask about the code";
   if (!data.list.some(e => e.name === data.engine && e.models && e.models.includes(data.model))) {
     const o = el("option", "", data.model + " (not found on " + data.engine + ")");
@@ -1118,6 +1126,11 @@ $("verify").onchange = async () => {
   showCheck();
 };
 $("verify").onkeydown = e => { if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); $("verify").blur(); checkOpen(false); $("text").focus(); } };
+$("think").onchange = async () => {
+  const res = await post("/thinking", { level: $("think").value });
+  if (!res.ok) on.error({ text: await res.text() });
+  loadModels(); $("text").focus();
+};
 $("model").onfocus = loadModels;
 $("model").onchange = async () => {
   if (!$("model").value) return;

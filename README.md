@@ -267,6 +267,22 @@ back, which took 0.2 seconds with Qwen4, instead of reading everything again. Th
 with its own settings. The files are large (about 1 GB for 50,000 tokens of Qwen4): all of them together stay under 6 GB, 15 GB of
 the disk stay free, the oldest go first, and deleting a chat deletes its file.
 
+### How long the model thinks
+
+**Thinking** beside the model menu (`/think <level>` in the terminal) sets how long the model thinks before it writes. The choice is kept
+for each model, and only levels the model can do are shown. Qwen4 has all of them:
+
+| Level | What happens |
+|---|---|
+| Off | writes at once; quickest, for small changes |
+| Very low | at most about 160 tokens of thinking per step |
+| Low | short thinking, as the model was trained to |
+| High | the usual |
+| Extra high | the longest the model was trained for |
+| Ultra | extra high, and after changing files it goes through its own work once more |
+
+More thinking is slower. Qwen4 writes the level at the top of the conversation, so after a change it reads the chat once more.
+
 ### Context size and speed
 
 Every time tokencode loads a model file with llama.cpp, it looks at the graphics memory and memory that are free and
@@ -300,7 +316,9 @@ text already in the conversation, the model's own guesses (if it has them), larg
 graphics card, experts locked in memory (NVIDIA build), pictures read by the processor, a smaller reserve of graphics
 memory (512 MB instead of 1 GB) and other thread counts. For a mixture of experts on an NVIDIA card it compares whole ways
 to share the card between layers, the expert cache and batches instead, and for Qwen4 35B also the helper model. Batches of
-4,096 tokens are kept if they read a long text at least 10% quicker and a usual step gets no slower. At every load the winner is fitted to the graphics
+4,096 tokens are kept if they read a long text at least 10% quicker and a usual step gets no slower. The first load of Qwen4 also times
+whether the processor should compute three of four experts that are not on the card (on a similar laptop that wrote 43 instead of 29 tokens/s),
+and reusing text from the conversation together with the helper model. Each stays only if it is quicker on your computer. At every load the winner is fitted to the graphics
 memory that is free then. The window also offers to do this for every other model file that has no settings
 yet. On an NVIDIA card from the GTX 900 to the RTX 40 series (driver 551 or newer), it first downloads the llama.cpp
 made for NVIDIA (785 MB, once, checksum pinned, into `~/.tokencode`), and keeps it for a model only if it is quicker

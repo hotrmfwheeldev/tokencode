@@ -1,9 +1,10 @@
 /**
  * tokencode — shared types.
  *
- * This module is intentionally dependency-free: every other module may import
+ * This module is intentionally dependency-free (types apart): every other module may import
  * from it without creating cycles.
  */
+import type { Level, Thinks } from "./thinking";
 
 // ---------------------------------------------------------------------------
 // Conversation primitives
@@ -82,6 +83,9 @@ export interface Config {
   approval: "risky" | "all" | "off";
   looseToolParse: boolean;
   vision: boolean;
+  /** what the active model can do about thinking, and the level that was chosen */
+  thinks: Thinks | null;
+  thinking: Level | null;
   verify: string;
   llamaServer: string;
   modelDirs: string[];

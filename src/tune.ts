@@ -291,9 +291,11 @@ function fetching(r: Ready): number {
 
 /** Tokens per second: reading, writing new code, and writing code that is largely in the conversation already. */
 export interface Speed { /** a step of a task */ read: number; /** a text of many batches */ long?: number; fresh: number; edit: number; /** graphics memory still free meanwhile */ left?: number }
-export interface Tuned { args: string[]; before: Speed; after: Speed; at: number; /** the llama.cpp that won, and all that were compared */ server?: string; servers?: string[]; /** which set of trials was run */ trials?: number; /** was timed with its helper model */ helper?: boolean; /** was timed with the largest batches */ batches?: boolean }
+export interface Tuned { args: string[]; before: Speed; after: Speed; at: number; /** the llama.cpp that won, and all that were compared */ server?: string; servers?: string[]; /** which set of trials was run */ trials?: number; /** was timed with its helper model */ helper?: boolean; /** was timed with the largest batches */ /** how far the timing at the first load went */ tried?: number; batches?: boolean }
 /** Raise this when `rounds` gains trials worth repeating the work for. */
-const TRIALS = 7;
+const TRIALS = 8;
+/** The same for what is timed by itself at the first load. */
+const TRIED = 2;
 export const upToDate = (m: LocalModel, server: string) => !!settled(m, server) && modelSettings()[m.file]!.speed!.trials === TRIALS;
 /** `needs` and `unless` name a setting that must or must not be in use already. */
 export interface Trial { name: string; args: string[]; server?: string; needs?: string; unless?: string; /** use `args` in place of the settings so far */ instead?: boolean; /** is about long texts */ long?: boolean; /** works out the settings from those so far */ build?: (from: string[]) => string[] | null }
@@ -307,6 +309,15 @@ export function settled(m: LocalModel, server: string): { server: string; args: 
 
 /** Seconds for a typical step of a coding task. */
 export const seconds = (s: Speed) => 1500 / s.read + 200 / s.fresh + 100 / s.edit;
+
+const changed = (a: string[], i: number, value: string) => a.map((x, j) => (j === i ? value : x));
+/**
+ * The processor computes three of four experts that are not on the card, instead of sending them there. On a laptop with an RTX 4060,
+ * where the card has only 8 lanes, that wrote 43 tokens/s instead of 29 (huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/discussions/42).
+ */
+const sharing = (from: string[]): string[] | null => { const i = after(from, "--moe-cache-cpu-share"); return i && from[i] === "0" ? changed(from, i, "0.75") : null; };
+/** Text that stands in the conversation already is written in long steps, such as code that was drafted while thinking. The helper guesses the rest. */
+const reusing = (from: string[]): string[] | null => { const i = after(from, "--spec-type"); return !i ? [...from, "--spec-type", "ngram-mod"] : from[i]!.includes("ngram") ? null : changed(from, i, `${from[i]},ngram-mod`); };
 
 /** Long texts are read at least a tenth quicker, and a usual step is no slower. */
 const readsFaster = (a: Speed, b: Speed) => (a.long ?? 0) > (b.long ?? Infinity) * 1.1 && seconds(a) < seconds(b) * 1.01;
@@ -338,10 +349,11 @@ export function rounds(l: Layout | null, whole: boolean, threads = os.availableP
   if (experts && more.layouts?.length) {
     const own: Trial[] = more.layouts.map((t) => ({ ...t, server: cuda })), kinds = "draft-dflash2";
     const image: Trial[][] = more.image ? [[{ name: "reading pictures on the processor", args: [], build: more.adding?.(["--no-mmproj-offload"]) }]] : [];
+    const share: Trial[][] = [[{ name: "sharing the experts with the processor", args: [], build: sharing }]];
     const long: Trial[][] = more.larger ? [[{ name: "reading long texts in larger steps", args: [], long: true, build: more.larger }]] : [];
-    if (!more.helper) return [own, ...image, guess.slice(0, 2).map((t) => ({ ...t, unless: GUESS[1] })), ...long];
-    return [own.filter((t) => !t.args.includes(GUESS[1]!)), ...image, [{ name: "a helper model that guesses ahead", args: [], build: more.adding?.(helper.flags(more.helper)) }],
-      [{ name: "longer guesses", args: ["--spec-draft-n-max", "5"], needs: kinds }], [{ name: "also reusing text from the conversation", args: [], build: (from) => from.map((x) => (x === kinds ? `${kinds},ngram-mod` : x)), needs: kinds }], ...long];
+    if (!more.helper) return [own, ...share, ...image, guess.slice(0, 2).map((t) => ({ ...t, unless: GUESS[1] })), ...long];
+    return [own.filter((t) => !t.args.includes(GUESS[1]!)), ...share, ...image, [{ name: "a helper model that guesses ahead", args: [], build: more.adding?.(helper.flags(more.helper)) }],
+      [{ name: "longer guesses", args: ["--spec-draft-n-max", "5"], needs: kinds }], [{ name: "also reusing text from the conversation", args: [], build: reusing, needs: kinds }], ...long];
   }
   if (whole) return out; // the rest is about the part that runs on the processor
   const counts = [...new Set([Math.floor(threads / 2), threads - 2])].filter((n) => n >= 2);
@@ -406,7 +418,7 @@ const trials = (m: LocalModel, ready: Ready, stop: AbortSignal) => async (args: 
   } finally { await stopServer(); }
 };
 
-/** Times a model once with and once without its helper model (`file`, null: that is settled), then with larger batches, and remembers the quickest. */
+/** Times a model with its helper model (`file`, null: that is settled) and with whatever else was not timed yet, and remembers the quickest. */
 export async function tryHelper(server: string, m: LocalModel, file: string | null, o: TuneOptions): Promise<Tuned> {
   await stopServer();
   const had = modelSettings()[m.file]?.speed, known = had?.server === server ? had : undefined;
@@ -421,15 +433,17 @@ export async function tryHelper(server: string, m: LocalModel, file: string | nu
     if (speed && won(speed, best.speed)) best = { args: args!, speed };
   };
   if (file) await go(adding(helper.flags(file), ready)(best.args), (a, b) => seconds(a) < seconds(b) * 0.97);
-  await go(larger(ready)(best.args), readsFaster);
-  const result: Tuned = { ...known, args: best.args, before, after: best.speed, at: Date.now(), server, servers: known?.servers ?? [server], batches: true, ...(file || known?.helper ? { helper: true } : {}) };
+  await go(sharing(best.args), (a, b) => seconds(a) < seconds(b) * 0.97);
+  await go(reusing(best.args), (a, b) => seconds(a) < seconds(b) * 0.99 && a.fresh > b.fresh * 0.97);
+  if (!known?.batches) await go(larger(ready)(best.args), readsFaster);
+  const result: Tuned = { ...known, args: best.args, before, after: best.speed, at: Date.now(), server, servers: known?.servers ?? [server], batches: true, tried: TRIED, ...(file || known?.helper ? { helper: true } : {}) };
   saveSettings(m.file, { speed: result });
   return result;
 }
-/** Its helper or larger batches have still to be timed: a model a helper suits, on an NVIDIA card that cannot hold the model whole. */
+/** Its helper or something else has still to be timed: a model a helper suits, on an NVIDIA card that cannot hold the model whole. */
 export async function wantsTiming(server: string, m: LocalModel): Promise<boolean> {
   const won = modelSettings()[m.file]?.speed?.server;
-  return !(helperTimed(m) && modelSettings()[m.file]?.speed?.batches) && (!won || won === server) && (await suitsHelper(server, m));
+  return !(helperTimed(m) && (modelSettings()[m.file]?.speed?.tried ?? 0) >= TRIED) && (!won || won === server) && (await suitsHelper(server, m));
 }
 export const suitsHelper = async (server: string, m: LocalModel) => server === cudaServer() && helper.suits(await shape(server, m).catch(() => null));
 export const helperTimed = (m: LocalModel) => !!modelSettings()[m.file]?.speed?.helper;
@@ -492,7 +506,7 @@ export async function optimize(server: string, m: LocalModel, o: TuneOptions): P
     if (seconds(best.speed) > seconds(before) * 0.97 && !readsFaster(best.speed, before)) best = { args: start, speed: before, server };
   }
   if (o.signal.aborted) throw new Error("Stopped. The settings were not changed.");
-  const result = { args: best.args, before, after: best.speed, at: Date.now(), server: best.server, servers: [server, ...(o.cuda ? [o.cuda] : [])], trials: TRIALS, batches: true, ...(file ? { helper: true } : {}) };
+  const result = { args: best.args, before, after: best.speed, at: Date.now(), server: best.server, servers: [server, ...(o.cuda ? [o.cuda] : [])], trials: TRIALS, batches: true, tried: TRIED, ...(file ? { helper: true } : {}) };
   saveSettings(m.file, { speed: result });
   return result;
 }

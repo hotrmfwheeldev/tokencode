@@ -9,6 +9,7 @@
  * repeated-call loop guards and compaction happen at safe points.
  */
 import { justTalk, TALK } from "./talk";
+import { CHECK } from "./thinking";
 import { typoNote, typos } from "./typos";
 import { finishCall } from "./inference/cutoff";
 import { LOOSER } from "./inference/loops";
@@ -161,6 +162,7 @@ export class Agent {
     let finalText = "";
     let error: string | undefined;
     let overflowRetries = 0;
+    let touched = false, checked = false; // files changed, and "ultra" had the work checked
     let loops = 0;
     let shortened = false;
 
@@ -186,7 +188,7 @@ export class Agent {
       log,
       signal: controller.signal,
       approve: (command, reason) => this.ui.approve?.(command, reason, controller.signal) ?? Promise.resolve(false),
-      markRepoDirty: () => repo.markDirty(),
+      markRepoDirty: () => { touched = true; repo.markDirty(); },
       ...ctxOverrides,
     };
 
@@ -308,6 +310,11 @@ export class Agent {
           if (res.finishReason === "length") {
             truncated = true;
             ctxMgr.addNote("the previous response hit the token limit and was cut off; continue where you left off");
+          } else if (cfg.thinking === "ultra" && touched && !checked && step < cfg.maxSteps) {
+            checked = true;
+            ctxMgr.addNote(CHECK);
+            this.ui.note("Ultra: checking the work again.");
+            continue;
           }
           break;
         }

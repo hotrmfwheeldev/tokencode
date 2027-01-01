@@ -6,8 +6,9 @@ import { launcherFor, launchers, runLauncher, servers, usedPort, useFor, type La
 import { active, serving, startServer, stopServer } from "./launcher";
 import { fit, safe, settled } from "./tune";
 import * as dory from "./dory";
+import { thinksOf, type Level } from "./thinking";
 import path from "node:path";
-import { findLlamaServer, findModels, isDory, launchArgs, LOCAL_PORT, rememberModel, type LocalModel } from "./models";
+import { findLlamaServer, findModels, isDory, launchArgs, LOCAL_PORT, modelSettings, rememberModel, saveSettings, type LocalModel } from "./models";
 
 export interface Engine { name: string; base: string; apiKey?: string; start?: string; models?: Record<string, string | string[]>; fallback?: Record<string, string[]>; /** the user's own start file */ launcher?: Launcher }
 
@@ -101,7 +102,7 @@ export async function listModels(e: Engine): Promise<string[] | null> {
 const size = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 1024 ? v : undefined);
 
 /**
- * Ask the server how much context the active model really has, and apply it. Also refreshes vision.
+ * Ask the server how much context the active model really has, and apply it. Also refreshes vision and the levels of thinking.
  * Training-length fields (n_ctx_train) are ignored: the server may be running with far less.
  */
 export async function detectContext(cfg: Config): Promise<{ size: number; detected: boolean }> {
@@ -119,6 +120,8 @@ export async function detectContext(cfg: Config): Promise<{ size: number; detect
   propsUrl.searchParams.set("model", cfg.model); // llama.cpp router mode
   const props = await get(propsUrl);
   cfg.vision = props?.modalities?.vision === true;
+  cfg.thinks = thinksOf(props);
+  cfg.thinking = cfg.thinks ? modelSettings()[cfg.model]?.thinking ?? null : null;
   let n = size(props?.default_generation_settings?.n_ctx); // per slot
   if (!n) {
     const list: any[] = (await get(`${base}/models`))?.data ?? [];
@@ -128,6 +131,12 @@ export async function detectContext(cfg: Config): Promise<{ size: number; detect
   cfg.maxContextTokens = n ? (cfg.autoContext ? n : Math.min(o.maxContextTokens, n)) : o.maxContextTokens;
   cfg.maxTokens = Math.min(o.maxTokens, Math.max(Math.min(4096, Math.floor(cfg.maxContextTokens / 4)), Math.floor(cfg.maxContextTokens * 0.15))); // the conversation takes up to 75%, and the last step may add to that
   return { size: cfg.maxContextTokens, detected: !!n };
+}
+
+/** How long the active model thinks from now on, also after a restart. */
+export function chooseThinking(cfg: Config, level: Level): void {
+  cfg.thinking = level;
+  saveSettings(cfg.model, { thinking: level });
 }
 
 /** Point tokencode at an engine and model. Returns what was chosen; throws if the engine is not answering. */

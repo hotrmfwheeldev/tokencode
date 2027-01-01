@@ -14,6 +14,8 @@ terminal UI and a browser UI (`--gui`). Target machine: 8 GB VRAM, 16 GB RAM, Qw
     bun run selftest
     installer/build.sh    # dist/tokencode-setup.exe; needs bash, curl, unzip, makensis
 
+To release: raise `version` in `package.json` and push to `main`. The workflow publishes it, and installed copies update.
+
 See README.md for features.
 
 ## Never verified
@@ -31,7 +33,7 @@ See README.md for features.
 - Basalt: setup, self-check, configs and its server in mock mode were run on Linux without a card. Never with a
   model, a card or on Windows. Which file fits comes from its guides, not from a measurement.
 - Benchmark: run with scripted models only, never a real one.
-- Updates: tested against a fake release server. Never with a real GitHub release or on Windows.
+- Updates: download and checksum tested with the real v0.2.1 release, install and reopen in Wine. Never on Windows.
 - No speed or success-rate comparison with OpenCode.
 
 ## Next, in order

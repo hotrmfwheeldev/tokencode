@@ -111,7 +111,7 @@ export function launchArgs(server: string, m: LocalModel, context = 32768, tuned
 }
 
 /** What tokencode worked out about each model file. */
-export interface Settings { context?: number; shape?: { bytes: number; layout: Layout }; speed?: Tuned }
+export interface Settings { context?: number; shape?: { bytes: number; layout: Layout; v?: number }; speed?: Tuned }
 const settingsFile = () => path.join(process.env.TOKENCODE_HOME ?? path.join(home, ".tokencode"), "model-settings.json");
 export function modelSettings(): Record<string, Settings> {
   try { return JSON.parse(fs.readFileSync(settingsFile(), "utf8")) ?? {}; } catch { return {}; }

@@ -1,13 +1,13 @@
 /**
  * Fits a model to this computer. The context size follows the memory that is free right now, at every load.
  * `optimize` times llama.cpp settings on the real model and keeps what is quicker. It only tries settings
- * that leave the answers as good as before: no smaller number formats for the context, for example.
+ * that leave the answers as good as before. The context may be kept in 8 bits, which changes them very little.
  */
 import fs from "node:fs";
 import os from "node:os";
 import { readLayout, type Layout } from "./gguf";
 import { freeNow, type Free } from "./hardware";
-import { estimate, measured } from "./hub";
+import { estimate, measured, SMALL_CONTEXT } from "./hub";
 import { startServer, stopServer } from "./launcher";
 import { cudaServer, launchArgs, LOCAL_PORT, modelSettings, saveSettings, type LocalModel } from "./models";
 
@@ -16,11 +16,11 @@ const GiB = 1024 ** 3, STEP = 4096;
 const SMALL = 16384, USUAL = 32768, MOST = 131072, CACHED = 49152;
 
 /** The largest context that fits in `free` without making replies over 10% slower than the usual size does. */
-export function chooseContext(l: Layout, free: Free, limit = Infinity): { context: number; tight: boolean } {
+export function chooseContext(l: Layout, free: Free, limit = Infinity, cached = CACHED): { context: number; tight: boolean } {
   const top = Math.min(l.context, MOST, limit);
   const at = (c: number) => estimate(l, free, c), fits = (c: number) => at(c).needs <= free.vram + free.memory && roomy(c);
   // Graphics memory that the context takes is lost to the expert cache, which is what makes these models quick.
-  const roomy = (c: number) => !l.experts || !free.vram || c <= CACHED || at(c).needs <= free.vram;
+  const roomy = (c: number) => !l.experts || !free.vram || c <= cached || at(c).needs <= free.vram;
   const sizes = [top];
   for (let c = Math.ceil(top / STEP) * STEP - STEP; c >= SMALL; c -= STEP) sizes.push(c);
   const fitting = sizes.filter(fits);
@@ -29,16 +29,18 @@ export function chooseContext(l: Layout, free: Free, limit = Infinity): { contex
   return { context: fitting.find((c) => at(c).speed >= usual * 0.9)!, tight: false };
 }
 
+/** Raise this when `Layout` gains something, so that files are read again. */
+const SHAPE = 2;
 /** How the file uses memory. Reading and measuring take a few seconds, so the answer is kept. */
 async function shape(server: string, m: LocalModel): Promise<Layout> {
   const saved = modelSettings()[m.file]?.shape;
-  if (saved?.bytes === m.bytes && saved.layout.layers) return saved.layout; // older versions did not note the layers
+  if (saved?.bytes === m.bytes && saved.v === SHAPE) return saved.layout;
   const n = Number(m.file.match(/-00001-of-(\d{5})\.gguf$/i)?.[1] ?? 1);
   const files = Array.from({ length: n }, (_, i) => m.file.replace(/-00001-of-(?=\d{5}\.gguf$)/i, `-${String(i + 1).padStart(5, "0")}-of-`));
   const open = ((file: string) => Promise.resolve(new Response(Bun.file(file).stream()))) as unknown as typeof fetch;
   const plain = await readLayout(files.map((f) => ({ url: f, bytes: fs.statSync(f).size })), open);
   const layout = (await measured(server, m.file, plain)) ?? plain;
-  saveSettings(m.file, { shape: { bytes: m.bytes, layout } });
+  saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: SHAPE } });
   return layout;
 }
 
@@ -72,21 +74,27 @@ export function safe(args: string[], r: Ready): string[] {
   return r.layout.experts * share <= r.free.memory + GiB / 2 ? args : r.args;
 }
 
-export interface Ready { context: number; note: string; whole: boolean; layout: Layout | null; args: string[]; free: Free }
+export interface Ready { context: number; note: string; whole: boolean; layout: Layout | null; args: string[]; free: Free; /** how the context is stored */ kv: string[] }
 /** Call this while no model is loaded, or its memory counts as taken. */
 export async function fit(server: string, m: LocalModel, limit = Infinity, free?: Free): Promise<Ready> {
   try {
-    const l = await shape(server, m), f = { ...(free ?? (await freeNow(server))) };
+    let l = await shape(server, m);
+    const f = { ...(free ?? (await freeNow(server))) };
     const image = m.mmproj ? fs.statSync(m.mmproj).size * 1.2 : 0;
     if (f.vram > image) f.vram -= image; else f.memory -= image;
-    const { context, tight } = chooseContext(l, f, limit);
+    let { context, tight } = chooseContext(l, f, limit), kv: string[] = [];
+    if (l.perTokenSmall && context < Math.min(l.context, MOST, limit)) {
+      // Half the memory per token buys more context, not just more free memory.
+      const small = { ...l, perToken: l.perTokenSmall }, more = chooseContext(small, f, limit, CACHED * 2);
+      if (more.context >= context * 1.25 || (tight && !more.tight)) { ({ context, tight } = more); l = small; kv = SMALL_CONTEXT; }
+    }
     const size = (n: number) => `${(Math.max(0, n) / GiB).toFixed(1)} GB`;
     const had = `${f.vram ? `${size(f.vram)} of graphics memory and ` : ""}${size(f.memory)} of memory`;
     const need = estimate(l, f, context).needs, whole = need <= f.vram, smaller = l.resident + l.lazy - (need - f.vram - f.memory);
     const slow = `This model needs about ${size(need)} of memory and ${size(f.vram + f.memory)} is free, so parts of it are read from disk again and again, which is slow. Close other programs${smaller > l.lazy + GiB ? `, or choose a variant of at most ${size(smaller)} under Find models` : ""}. Context: ${Math.round(context / 1024)}k.`;
-    return { context, layout: l, whole, args: usual(l, whole, f, server === cudaServer()), free: f, note: tight ? slow : `Context: ${Math.round(context / 1024)}k, from ${had} free for the model.` };
+    return { context, layout: l, whole, args: usual(l, whole, f, server === cudaServer()), free: f, kv, note: tight ? slow : `Context: ${Math.round(context / 1024)}k, from ${had} free for the model.` };
   } catch {
-    return { context: Math.min(modelSettings()[m.file]?.context ?? USUAL, limit), note: "", whole: false, layout: null, args: [], free: { vram: 0, memory: 0 } }; // an unusual file: llama.cpp may still read it
+    return { context: Math.min(modelSettings()[m.file]?.context ?? USUAL, limit), note: "", whole: false, layout: null, args: [], free: { vram: 0, memory: 0 }, kv: [] }; // an unusual file: llama.cpp may still read it
   }
 }
 
@@ -182,7 +190,7 @@ export async function optimize(server: string, m: LocalModel, o: TuneOptions): P
   await stopServer();
   const ready = await fit(server, m, o.limit);
   const trial = o.trial ?? (async (args: string[], signal: AbortSignal, server: string) => {
-    const command = launchArgs(server, m, ready.context, args).full;
+    const command = launchArgs(server, m, ready.context, [...ready.kv, ...args]).full;
     try {
       await startServer({ engine: "local", profile: m.name, base: `http://127.0.0.1:${LOCAL_PORT}/v1`, command, signal: o.signal });
       return await time(signal);

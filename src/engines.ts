@@ -173,7 +173,7 @@ export async function selectModel(
     const known = settled(local.model, local.server), server = known?.server ?? local.server;
     const f = await fit(server, local.model, contextLimit(cfg));
     if (f.note) opts.status?.(f.note);
-    tuned = launchArgs(server, local.model, f.context, known ? safe(known.args, f) : f.args).full;
+    tuned = launchArgs(server, local.model, f.context, [...f.kv, ...(known ? safe(known.args, f) : f.args)]).full;
     plain = launchArgs(server, local.model, Math.max(8192, Math.floor(f.context / 2))).minimal;
   }
   try {

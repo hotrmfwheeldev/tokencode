@@ -137,7 +137,7 @@ test("experts are locked in memory only as far as the memory and the card allow"
   expect(locked(l, free(6, 2), 32768, 16 * GiB)).toBeNull();
   expect(locked(dense, free(6, 30), 32768, 64 * GiB)).toBeNull();
   expect(launchArgs("/s", model, 4096, some).full.filter((a) => a === "--cache-ram")).toHaveLength(1);
-  const ready = (memory: number) => ({ context: 1, note: "", whole: false, layout: l, args: ["--moe-cache-fit"], free: free(6, memory) });
+  const ready = (memory: number) => ({ context: 1, note: "", whole: false, layout: l, args: ["--moe-cache-fit"], free: free(6, memory), kv: [] });
   expect(safe(some, ready(8))).toEqual(some);
   expect(safe(some, ready(5))).toEqual(["--moe-cache-fit"]);
   expect(safe(["-ub", "1024"], ready(1))).toEqual(["-ub", "1024"]);
@@ -154,4 +154,18 @@ test("results of an older set of trials are used, but offered again", async () =
   expect(upToDate(m, "/nowhere/llama-server")).toBe(false);
   await optimize("/nowhere/llama-server", m, { signal: new AbortController().signal, trial: async () => base });
   expect(upToDate(m, "/nowhere/llama-server")).toBe(true);
+});
+
+test("a context in 8 bits is used when it buys clearly more room", async () => {
+  const m = { ...model, file: "/nowhere/four.gguf" }, at = async (layout: Layout, f: { vram: number; memory: number }, limit = Infinity) => {
+    saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 2 } });
+    return fit("/nowhere/llama-server", m, limit, f);
+  };
+  // Qwen4 in 2 bits on a card with 8 GB and a computer with 16 GB, after Windows and other programs
+  const qwen = { ...moe, resident: 11.61e9, experts: 9.34e9, active: 8 / 256, perToken: 25_580, perTokenSmall: 13_350 };
+  const plain = await at({ ...qwen, perTokenSmall: undefined }, free(6, 8)), small = await at(qwen, free(6, 8));
+  expect(plain).toMatchObject({ context: 49152, kv: [] });
+  expect(small).toMatchObject({ context: 98304, kv: ["-ctk", "q8_0", "-ctv", "q8_0"] });
+  expect((await at(qwen, free(6, 8), 32768)).kv).toEqual([]); // the limit is reached anyway
+  expect((await at(qwen, free(24, 30))).kv).toEqual([]); // room enough
 });

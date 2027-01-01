@@ -1,0 +1,21 @@
+// Run on Windows before a release: a known helper is closed, a window is asked to close, and nothing else is touched.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { close, scan } from "../src/boost";
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tokencode boost ")), sys = path.join(process.env.SystemRoot!, "System32");
+const start = (from: string, name: string, args: string[]) => { const f = path.join(dir, name); fs.copyFileSync(path.join(sys, from), f); return spawn(f, args, { stdio: "ignore" }); };
+const check = (ok: boolean, what: string) => { if (!ok) throw new Error(`FAILED: ${what}`); console.log("ok:", what); };
+const helper = start("PING.EXE", "jusched.exe", ["-n", "120", "127.0.0.1"]), other = start("PING.EXE", "important.exe", ["-n", "120", "127.0.0.1"]);
+await Bun.sleep(2000);
+const names = (await scan()).apps.map((a) => a.name);
+console.log("offered:", names.join(", "));
+check(names.includes("Java updater"), "a known helper is offered");
+check(!names.includes("important"), "an unknown program without a window is not");
+const said = await close(["Java updater", "important"]);
+check(/^Closed Java updater/.test(said), said);
+check(helper.exitCode !== null || helper.signalCode !== null, "it is really gone");
+check(other.exitCode === null && other.signalCode === null, "the unknown program still runs");
+other.kill();
+process.exit(0);

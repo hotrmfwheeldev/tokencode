@@ -54,6 +54,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
+      - run: bun installer/test-boost.ts
       - run: bun installer/test-cuda.ts
   release:
     needs: [build, windows]

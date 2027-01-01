@@ -56,4 +56,6 @@ See README.md for features.
 - Screen control stays off by default, works only with a local model, and never touches tokencode's own page
   (`helper.cs` and `gui.html` share the title "tokencode control").
 - The update source is fixed in `package.json` at build time; no config may change it.
+- Closing programs: only known launchers and helpers are ended by force, everything else may refuse. Nothing is closed
+  before the user has pressed the button once.
 - Destructive commands ask first. It is a pattern check, not a sandbox.

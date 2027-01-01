@@ -208,7 +208,14 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
 Every time tokencode loads a model file with llama.cpp, it looks at the graphics memory and memory that are free and
 takes the largest context that fits, up to 128k, without slowing replies by more than about 10% compared with 32k (an
 estimate). It goes no lower than 16k, and no higher than 48k for a
-mixture of experts that does not fit on the graphics card, because the busy experts need that room. To get more, close other programs and load the model again.
+mixture of experts that does not fit on the graphics card, because the busy experts need that room. When memory is what limits it, the
+context is kept in 8 bits instead of 16, which takes about half the memory and changes answers very little; the limit of
+48k below is then 96k. To get more, close other programs and load the model again.
+
+**Free up memory** (Windows, in the sidebar) lists programs that use memory. Launchers and helpers without work to lose
+(Steam, Epic Games, widgets, updaters) are ticked and get closed. Other programs with a window can be ticked too, but are
+only asked to close, so they can offer to save. Your browser, Windows itself, drivers and security software are never
+touched, and launchers stay open while a game runs. It can repeat your choice every time a model loads.
 
 **The lightning button** beside the model menu finds the quickest llama.cpp settings for the loaded model. It runs by
 itself after a download. tokencode loads the model several times and times reading, new code and edits with: reuse of
@@ -218,7 +225,7 @@ memory (512 MB instead of 1 GB) and other thread counts. The window also offers 
 yet. On an NVIDIA card from the GTX 900 to the RTX 40 series (driver 551 or newer), it first downloads the llama.cpp
 made for NVIDIA (785 MB, once, checksum pinned, into `~/.tokencode`), and keeps it for a model only if it is quicker
 than the included one. Mixture-of-experts models such as Qwen4 stand to gain the most. A setting stays only if it makes a typical step at least 5% quicker. Settings
-that could make answers worse, such as a smaller number format for the context, are not tried. Stop changes nothing.
+that make answers clearly worse are not tried. Stop changes nothing.
 
 Both are kept in `~/.tokencode/model-settings.json`. Delete it to start over. Basalt models use Basalt's own settings.
 

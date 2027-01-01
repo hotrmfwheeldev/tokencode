@@ -404,6 +404,9 @@ export async function fetchFile(url: string, f: HubFile, target: string, p: Prog
   }
 }
 
+/** Keeps the context in 8 bits instead of 16: about half the memory, and answers that are very nearly the same. */
+export const SMALL_CONTEXT = ["-ctk", "q8_0", "-ctv", "q8_0"];
+
 /** Ask llama.cpp itself how much memory the model takes at two sizes, then take the best context that fits. */
 export async function measure(server: string, file: string, l: Layout, hw: Hardware, goal: Goal, limit = Infinity): Promise<number | null> {
   const real = await measured(server, file, l);
@@ -412,17 +415,17 @@ export async function measure(server: string, file: string, l: Layout, hw: Hardw
 export async function measured(server: string, file: string, l: Layout): Promise<Layout | null> {
   const tool = path.join(path.dirname(server), `llama-fit-params${process.platform === "win32" ? ".exe" : ""}`);
   if (!fs.existsSync(tool)) return null;
-  const at = async (c: number) => {
-    const r = await run(tool, ["-m", file, "-c", String(c), "-np", "1", "-fitp", "on"], 120_000);
+  const at = async (c: number, more: string[] = []) => {
+    const r = await run(tool, ["-m", file, "-c", String(c), "-np", "1", "-fitp", "on", ...more], 120_000);
     // One line per device: name, then model, context and working memory in MiB.
     const rows = r.code === 0 ? [...r.out.matchAll(/^\S+ (\d+) (\d+) (\d+)\s*$/gm)] : [];
     return rows.length ? rows.reduce((n, m) => ({ model: n.model + Number(m[1]), rest: n.rest + Number(m[2]) + Number(m[3]) }), { model: 0, rest: 0 }) : null;
   };
   const low = 8192, high = Math.min(l.context, 65536);
   if (high <= low) return null;
-  const a = await at(low), b = await at(high);
+  const a = await at(low), b = await at(high), c = await at(low, SMALL_CONTEXT), d = await at(high, SMALL_CONTEXT);
   if (!a || !b) return null;
   const MiB = 1024 ** 2, perToken = Math.max(0, ((b.rest - a.rest) * MiB) / (high - low));
   const fixed = Math.max(0, a.rest * MiB - perToken * low - WORK); // windows and buffers beyond the usual
-  return { ...l, resident: Math.max(l.resident, a.model * MiB - l.lazy) + fixed, perToken, window: 0 };
+  return { ...l, resident: Math.max(l.resident, a.model * MiB - l.lazy) + fixed, perToken, window: 0, perTokenSmall: c && d && d.rest > c.rest ? ((d.rest - c.rest) * MiB) / (high - low) : undefined };
 }

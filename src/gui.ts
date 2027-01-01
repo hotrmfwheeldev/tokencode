@@ -1,5 +1,6 @@
 /** Local browser interface. Bound to 127.0.0.1, protected by a per-run token and a Host check. */
 import fs from "node:fs";
+import os from "node:os";
 import type { Agent, AgentUI } from "./agent";
 import type { ContextManager } from "./context";
 import type { JobManager } from "./jobs";
@@ -7,6 +8,7 @@ import type { ScreenControl } from "./screen";
 import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
 import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
 import { bundledServer, cudaServer, modelSettings } from "./models";
+import * as boost from "./boost";
 import { optimize, summary, upToDate } from "./tune";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
@@ -181,6 +183,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     } catch (e: any) {
       ui.send("tune", { text: stop.signal.aborted ? stopped : `The engine for NVIDIA cards is not used: ${e.message}` });
     }
+    if (!stop.signal.aborted) { const t = await boost.auto(); if (t) ui.note(t); }
     for (const [i, name] of names.entries()) {
       const found = localModel(d.cfg, name);
       if (!found || stop.signal.aborted) continue;
@@ -269,6 +272,11 @@ export function startGui(ui: WebUI, d: Deps): string {
         const all = localModels(d.cfg);
         return Response.json(m && all ? { model: m.name, others: all.models.filter((x) => x.name !== m.name && !upToDate(x, all.server)).map((x) => x.name), download: (await cudaMissing(all.server)) ? CUDA_SIZE : 0, last: modelSettings()[m.file]?.speed ? summary(modelSettings()[m.file]!.speed!) : null } : null);
       }
+      if (url.pathname === "/boost" && req.method === "GET") {
+        if (!boost.available) return Response.json(null);
+        if (url.searchParams.has("quick")) return Response.json({});
+        try { return Response.json({ ...(await boost.scan()), ...boost.choice(), free: os.freemem(), total: os.totalmem() }); } catch (e: any) { return new Response(e.message, { status: 500 }); }
+      }
       if (url.pathname === "/update" && req.method === "GET") return Response.json(d.updater?.state() ?? null);
       if (url.pathname === "/undo" && req.method === "GET") return Response.json(running ? null : d.agent.undoable());
       if (url.pathname === "/screen" && req.method === "GET") return Response.json({ available: d.screen?.available ?? false, on: d.screen?.on ?? false, vision: d.cfg.vision });
@@ -329,6 +337,13 @@ export function startGui(ui: WebUI, d: Deps): string {
         }
         ui.send("done");
         save();
+      }
+      else if (url.pathname === "/boost") {
+        if (!boost.available) return new Response("This works on Windows only.", { status: 400 });
+        if (running) return new Response("Wait for the current task to finish.", { status: 409 });
+        const names = (Array.isArray(body.names) ? body.names : []).map(String).slice(0, 200);
+        boost.choose({ auto: body.auto === true, names });
+        try { ui.note((await boost.close(names)) || "Nothing was closed."); } catch (e: any) { return new Response(e.message, { status: 500 }); }
       }
       else if (url.pathname === "/bench") {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });
@@ -403,6 +418,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     loading = new AbortController();
     ui.send("busy");
     try {
+      if (["local", "basalt"].includes(engine)) { const t = await boost.auto(); if (t) ui.note(t); }
       await selectModel(d.cfg, engine, model || undefined, { signal: loading.signal, status: (t) => ui.note(t) });
       ui.note(`Ready: ${d.cfg.model} on ${d.cfg.engine}. The next reply processes the prompt from the start.`);
       if (engine === "local" && !hinted && (await cudaMissing(localModels(d.cfg)?.server ?? null))) {

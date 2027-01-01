@@ -22,6 +22,8 @@ export interface Layout {
   /** Has layers that guess the next tokens. */
   mtp?: boolean;
   layers?: number;
+  /** Like perToken, with the context in 8 bits. Only known when llama.cpp measured it. */
+  perTokenSmall?: number;
 }
 
 class NeedMore extends Error {}

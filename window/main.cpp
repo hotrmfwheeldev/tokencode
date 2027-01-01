@@ -1,5 +1,5 @@
 // tokencode's window on Windows: a native program without any web parts. It starts tokencode.exe without a console,
-// draws what its server sends, and stops it when the window closes. Built by installer/window.sh.
+// draws what its server sends, and stops it when the window closes. Built by window/build.sh.
 // The browser page (src/gui.html) does the same over the same addresses: change both together.
 #include "json.h"
 #include "text.h"

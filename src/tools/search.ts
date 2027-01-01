@@ -115,11 +115,12 @@ const SKIP_EXT = new Set([
 async function searchFallback(opts: SearchOptions, root: string, max: number): Promise<{ output: string; matches: number; truncated: boolean }> {
   let regex: RegExp;
   try {
-    regex = new RegExp(opts.pattern, opts.caseSensitive ? "" : "i");
+    regex = new RegExp(opts.fixedString ? opts.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : opts.pattern, opts.caseSensitive ? "" : "i");
   } catch (err: any) {
     return { output: `invalid regex: ${err?.message ?? err}`, matches: 0, truncated: false };
   }
   const basePath = opts.path ? safeResolve(root, opts.path, { mustExist: true }) : root;
+  const only = (await fsp.stat(basePath)).isFile() ? path.basename(basePath) : null;
   const results: string[] = [];
   let truncated = false;
   let filesScanned = 0;
@@ -134,6 +135,7 @@ async function searchFallback(opts: SearchOptions, root: string, max: number): P
       return;
     }
     for (const ent of entries) {
+      if (only && ent.name !== only) continue;
       if (results.length >= max) {
         truncated = true;
         return;
@@ -179,21 +181,21 @@ async function searchFallback(opts: SearchOptions, root: string, max: number): P
     }
   };
 
-  await walk(basePath, 0);
+  await walk(only ? path.dirname(basePath) : basePath, 0);
   if (results.length === 0) return { output: "no matches", matches: 0, truncated: false };
   const capped = headTail(results.join("\n"), OUTPUT_BYTES_CAP);
   const suffix = truncated ? `\n[result cap ${max} reached — narrow the pattern]` : "";
   return { output: capped.text + suffix, matches: results.length, truncated: truncated || capped.truncated };
 }
 
-/** Minimal glob (* ? **) matcher applied to the basename and relative path. */
+/** Minimal glob (* ? ** {a,b}) matcher applied to the basename and relative path. */
 export function globMatch(glob: string, relPath: string, base: string): boolean {
   const re = globToRegex(glob);
   return re.test(relPath) || re.test(base);
 }
 
 export function globToRegex(glob: string): RegExp {
-  let s = "";
+  let s = "", group = false;
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
     if (c === "*") {
@@ -206,11 +208,17 @@ export function globToRegex(glob: string): RegExp {
       }
     } else if (c === "?") {
       s += "[^/]";
+    } else if (c === "{" && !group && glob.includes("}", i)) {
+      s += "(?:";
+      group = true;
+    } else if (group && (c === "," || c === "}")) {
+      s += c === "," ? "|" : ")";
+      if (c === "}") group = false;
     } else {
       s += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     }
   }
-  return new RegExp(`(^|/)${s}$|${s}`);
+  return new RegExp(`(^|/)${s}$`);
 }
 
 export async function searchCode(opts: SearchOptions, ctx: ToolContext): Promise<ToolResult> {

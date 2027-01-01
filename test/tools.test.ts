@@ -113,6 +113,17 @@ describe("search_code", () => {
     });
   });
 
+  test("fallback handles literal text, one file and {a,b} filters", async () => {
+    await withEngine(async (h) => {
+      const find = (o: object) => searchCode({ pattern: "function add", forceFallback: true, ...o }, ctxFor(h));
+      expect((await find({ pattern: "hello ${who}", fixedString: true })).output).toContain("return `hello ${who}`");
+      expect((await find({ path: "src/util.ts" })).output).toContain("src/util.ts:");
+      expect((await find({ glob: "*.{js,ts}" })).output).toContain("src/util.ts");
+      expect((await find({ glob: "src/**/*.{js,ts}" })).output).toContain("src/util.ts");
+      expect((await find({ glob: "*.{js,t}" })).output).toBe("no matches");
+    });
+  });
+
   test("no matches is a successful empty result", async () => {
     await withEngine(async (h) => {
       const res = await searchCode({ pattern: "definitely_not_present_xyz" }, ctxFor(h));

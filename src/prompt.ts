@@ -29,6 +29,7 @@ EDITING RULES
 - Make minimal, surgical changes. Preserve the project's style, indentation, quoting and naming conventions.
 - Prefer edit_file with exact old_string/new_string over full-file rewrites. Include enough surrounding context to make old_string unique.
 - Coordinated multi-file changes are fine — batch independent edits in one response. Several exact-replace edits to the same file may go in one response; they run in order. Use at most one line-range edit per file per response. Shell commands run in the order written, after the edits before them.
+- Write a new file of more than about 200 lines in parts: edit_file with content first, then edit_file with append: true for each further part, one call per response.
 - Never reformat or "improve" unrelated code.
 - After editing, verify: run the relevant build/test command and read actual output. Fix problems instead of stopping at the first failure.
 

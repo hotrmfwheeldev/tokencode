@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { layout, parseHeader } from "../src/gguf";
-import { budget, estimate, Hub, projector, rate, safeName, variants } from "../src/hub";
+import { budget, estimate, FEATURED, Hub, projector, rate, safeName, variants } from "../src/hub";
 import { parseDevices } from "../src/hardware";
 import { modelSettings } from "../src/models";
 
@@ -127,4 +127,11 @@ test("a damaged file is removed and a stop is reported", async () => {
   fs.writeFileSync(lock, "999999999");
   await expect(e.install("maker/M-GGUF", "M-Q2", "balanced")).rejects.toThrow("could not be read"); // too small to be listed
   expect(fs.existsSync(lock)).toBe(false);
+});
+
+test("a suggestion with a fixed file only ever offers that file", async () => {
+  const f = FEATURED.find((x) => x.menu)!;
+  expect(f.file).toContain("Q4_K_M");
+  expect(f.repos.length).toBe(1);
+  expect(variants(f.repos[0]!, [{ path: `${f.file}.gguf`, bytes: 5 }]).map((v) => v.name)).toEqual([f.file!]);
 });

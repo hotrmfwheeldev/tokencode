@@ -71,7 +71,7 @@ function findWhitespaceNearMatch(content: string, needle: string): string | null
 export const editFileTool: ToolDef = {
   name: "edit_file",
   description:
-    "Edit a file in the workspace. Modes: (a) exact replace {path, old_string, new_string, replace_all?}; (b) line-range replace {path, start_line, end_line, replacement}; (c) full rewrite {path, content}. Reads the file back after writing to verify the change landed.",
+    "Edit a file in the workspace. Modes: (a) exact replace {path, old_string, new_string, replace_all?}; (b) line-range replace {path, start_line, end_line, replacement}; (c) full rewrite {path, content}; (d) add to the end of a file {path, append: true, content}, for files too long for one reply. Reads the file back after writing to verify the change landed.",
   kind: "write",
   parameters: {
     type: "object",
@@ -83,6 +83,7 @@ export const editFileTool: ToolDef = {
       start_line: { type: "integer", description: "1-based first line of a range replacement." },
       end_line: { type: "integer", description: "1-based last line (inclusive) of a range replacement." },
       replacement: { type: "string", description: "New text for the line range (use \"\" to delete the range)." },
+      append: { type: "boolean", description: "Add content to the end of the file instead of replacing it." },
       content: { type: "string", description: "Full new file content (rewrite mode; also creates new files)." },
     },
     required: ["path"],
@@ -184,6 +185,9 @@ export const editFileTool: ToolDef = {
       const mid = replacement === "" ? [] : replacement.split("\n");
       expected = [...before, ...mid, ...after].join("\n");
       summary = `replaced lines ${start}-${end} (${mid.length} new lines)`;
+    } else if (args.append === true) {
+      expected = original + (original === "" || original.endsWith("\n") ? "" : "\n") + args.content;
+      summary = `added ${args.content.trimEnd().split("\n").length} lines to the end`;
     } else {
       expected = args.content;
       summary = "full rewrite";

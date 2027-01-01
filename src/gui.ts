@@ -7,11 +7,11 @@ import type { JobManager } from "./jobs";
 import type { ScreenControl } from "./screen";
 import { choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
 import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
-import { bundledServer, cudaServer, modelSettings } from "./models";
+import { bundledServer, cudaServer, findLlamaServer, modelSettings } from "./models";
 import * as boost from "./boost";
 import { load as usage } from "./hardware";
 import { optimize, summary, upToDate } from "./tune";
-import { FEATURED, type Goal, type Hub } from "./hub";
+import { FEATURED, supports, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
 import { addLauncher, copyRunning, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
@@ -276,7 +276,8 @@ export function startGui(ui: WebUI, d: Deps): string {
       }
       if (url.pathname === "/engines") {
         const run = active();
-        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: d.cfg.maxContextTokens, list: await choices(d.cfg) });
+        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: d.cfg.maxContextTokens, list: await choices(d.cfg),
+          get: d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: supports(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [] });
       }
       if (url.pathname === "/verify" && req.method === "GET") return Response.json({ command: d.cfg.verify ?? "", suggestion: suggestVerify(d.root) });
       if (d.hub && url.pathname.startsWith("/hub/") && req.method === "GET") {
@@ -449,7 +450,6 @@ export function startGui(ui: WebUI, d: Deps): string {
         ui.send("user", { text, images });
         if (images.length && !d.cfg.vision) ui.note("The model server has no vision support, so the image is shown here but not sent. Start llama-server with --mmproj.");
         void d.agent.runTurn(text, d.ctx, undefined, images)
-          .then((r) => { if (r.error) ui.error(r.error); })
           .catch((e) => ui.error(String(e?.message ?? e)))
           .finally(() => { running = false; ui.send("done"); save(); });
       } else return new Response("not found", { status: 404 });

@@ -17,7 +17,7 @@ export const DEFAULT_CONFIG: Config = {
   model: "Qwen4-35B-A3B",
   apiKey: "",
   temperature: null, // a low one makes small models repeat themselves; Qwen4 files ask for 1.0
-  maxTokens: 4096,
+  maxTokens: 16384, // less when the context is small
   maxContextTokens: 16384, // fallback when the server does not say
   autoContext: true,
   compactTrigger: 0.85,

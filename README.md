@@ -135,6 +135,12 @@ parts you name, and writes a timeline that Premiere Pro or DaVinci Resolve impor
 sequence. It can also render an .mp4. It needs [ffmpeg](https://ffmpeg.org) (`winget install Gyan.FFmpeg`),
 and the footage must be in the open project folder. It cannot judge which take is best.
 
+## Long files
+
+A reply can be up to 16,384 tokens long (less with a small context; `maxTokens` changes it). When a model reaches that in
+the middle of a new file, tokencode saves the complete lines and asks it to go on from there, as often as needed. An
+unfinished change to a file that exists is never applied.
+
 ## When a model repeats itself
 
 Small models, above all in 1 or 2 bits, can get stuck writing the same lines. tokencode notices this, stops the model and
@@ -209,6 +215,8 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
 - Stopped or broken downloads continue where they left off.
 - Speeds are estimates for comparing variants, not measurements.
 - A model that the installed llama.cpp cannot run says so and has no Download button. Dory 2.0 is one, for now.
+- The model menu lists an uncensored Dory 2.0 4B in 4 bits (2.7 GB, made by a community member, not by NVIDIA). It becomes
+  a one-click download once the llama.cpp in use can run Dory 2.0.
 - Models that need a Hugging Face account or approval cannot be downloaded.
 - `maxContextTokens` in your config caps the context size.
 

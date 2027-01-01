@@ -8,6 +8,7 @@
  * The loop continues WITHOUT user input after tool results. Cancellation,
  * repeated-call loop guards and compaction happen at safe points.
  */
+import { finishCall } from "./inference/cutoff";
 import { LOOSER } from "./inference/loops";
 import fs from "node:fs";
 import type { ChatMessage, Config, Logger, ToolCall, ToolContext, TurnResult } from "./types";
@@ -22,7 +23,7 @@ import { IMAGE_TYPES } from "./tools/extra";
 import { condense } from "./tools/condense";
 import { attachment } from "./speed";
 import { buildEnvMessage, systemMessage } from "./prompt";
-import { fnv1a } from "./util";
+import { safeResolve, fnv1a } from "./util";
 import { JobManager } from "./jobs";
 import { LockManager } from "./locks";
 import { EditLog, describeUndo } from "./undo";
@@ -255,6 +256,13 @@ export class Agent {
           steps: step,
         });
 
+        const cut: { told: string; kept: boolean; name: string }[] = [];
+        res.toolCalls = res.toolCalls.map((c: ToolCall) => {
+          const f = finishCall(c, (p) => { try { return fs.existsSync(safeResolve(toolCtx.root, p, { mustExist: false })); } catch { return true; } });
+          if (!f) return c;
+          cut.push({ told: f.told, kept: f.kept, name: c.name });
+          return f.kept ? f.call : c; // the broken one is reported as such, and never sent (soundArgs)
+        });
         const assistantMsg: ChatMessage = {
           role: "assistant",
           content: res.content,
@@ -284,6 +292,11 @@ export class Agent {
         toolOps += results.length;
         ctxMgr.addToolResults(results.map((r) => ({ call: r.call, result: r.result })));
 
+        for (const c of cut) {
+          log.event("agent.cut_off", { name: c.name, kept: c.kept, finish: res.finishReason });
+          this.ui.note(c.kept ? "The file was too long for one reply. What was written is saved, and the model goes on from there." : "The model's edit was cut off, so nothing was changed. It tries again in smaller parts.");
+          ctxMgr.addNote(c.told);
+        }
         const screen = results.map((r) => r.result.meta?.screen).filter((s): s is string => typeof s === "string").at(-1);
         if (screen && cfg.vision) ctxMgr.addScreen(screen);
         for (const r of results) {

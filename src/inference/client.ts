@@ -10,6 +10,7 @@
  */
 import type { ChatMessage, ChatResponse, Config, Logger, OpenAIToolSpec, ToolCall, ToolMetrics } from "../types";
 import { InferError } from "../types";
+import { soundArgs } from "./cutoff";
 import { LoopWatch } from "./loops";
 import { consumeSSE } from "./sse";
 import { parseTextCalls } from "./strictcalls";
@@ -201,7 +202,7 @@ export class InferenceClient {
         this.plain.add(this.cfg.endpoint);
         return this.attemptOnce(params, hooks, most);
       }
-      throw new InferError("http", `inference HTTP ${res.status}${noRetryHint}`, { status: res.status, detail });
+      throw new InferError("http", `inference HTTP ${res.status}${noRetryHint}${reasonOf(detail)}`, { status: res.status, detail });
     }
     if (!res.body) {
       throw new InferError("network", "response had no body");
@@ -435,6 +436,14 @@ export async function checkEndpointHealth(endpoint: string, timeoutMs = 3000): P
 }
 
 /** Stable serialisation: one system message, reasoning sent back so the KV prefix still matches. */
+/** What the server says went wrong, in one line. */
+function reasonOf(detail: string): string {
+  let text = detail;
+  try { const e = JSON.parse(detail); text = String(e.error?.message ?? e.message ?? e.error ?? ""); } catch { /* plain text */ }
+  text = text.replace(/\s+/g, " ").trim().slice(0, 300);
+  return text && !text.startsWith("<") ? `: ${text}` : "";
+}
+
 export function toWire(messages: ChatMessage[]): unknown[] {
   let lead = 0;
   while (messages[lead]?.role === "system") lead++;
@@ -442,6 +451,7 @@ export function toWire(messages: ChatMessage[]): unknown[] {
   for (const { reasoning, images, ...m } of messages.slice(lead)) {
     out.push({
       ...m,
+      ...(m.tool_calls ? { tool_calls: m.tool_calls.map((c) => ({ ...c, function: { ...c.function, arguments: soundArgs(c.function.arguments) } })) } : {}),
       ...(reasoning ? { reasoning_content: reasoning } : {}),
       ...(images?.length ? { content: [{ type: "text", text: m.content }, ...images.map((url) => ({ type: "image_url", image_url: { url } }))] } : {}),
     });

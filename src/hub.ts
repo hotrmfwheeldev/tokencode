@@ -20,11 +20,14 @@ export interface Choice extends Variant { fit: Fit | null; needs: number; bits: 
 export interface Plan { repos: string[]; arch: string; runs: boolean | null; maxContext: number; vision: boolean; best: Choice | null; choices: Choice[]; /** bytes still to fetch before the first Basalt model can run */ setup: number }
 
 /** Starting points. Which file is best is worked out from the live repositories, so new uploads count. */
-export const FEATURED = [
+/** `file` fixes the variant, `menu` offers it in the model menu as well, for one click. */
+export const FEATURED: { id: string; name: string; by: string; about: string; repos: string[]; file?: string; bytes?: number; arch?: string; menu?: string }[] = [
   { id: "qwen4", name: "Qwen4 35B-A3B", by: "Alibaba", about: "Mixture of experts, so it stays quick when it does not fit the graphics card.", repos: ["unsloth/Qwen4-35B-A3B-GGUF"] },
   { id: "muse", name: "Muse Glimmer 1.5 30B", by: "Meta", about: "Dense model for coding and agents. Needs a large graphics card to be quick.", repos: ["unsloth/Muse-Glimmer-1.5-30B-GGUF", "bartowski/Muse-Glimmer-1.5-30B-GGUF"] },
   { id: "inkling", name: "Inkling 2 Mini 26B", by: "Thinking Machines", about: "Mixture of experts with small variants that suit 16 GB computers.", repos: ["unsloth/Inkling-2-Mini-GGUF", "bartowski/Inkling-2-Mini-GGUF"] },
   { id: "dory", name: "Dory 2.0 4B", by: "NVIDIA", about: "Very small. It repeats its layers to think harder.", repos: ["maternion/Nemotron-Labs-Dory2.0-4B-GGUF"] },
+  { id: "dory-free", name: "Dory 2.0 4B uncensored", by: "javiermtinez, from NVIDIA's model", about: "Dory 2.0 with its refusals removed by a community member, in 4 bits. Small enough to fit an 8 GB card whole.",
+    repos: ["javiermtinez/NVIDIA-Nemotron-Labs-Dory2.0-4B-abliterated-GGUF"], file: "NVIDIA-Nemotron-Labs-Dory2.0-4B-abliterated-Q4_K_M", bytes: 2.69e9, arch: "dory2", menu: "Dory 2.0 4B uncensored, Q4" },
 ];
 
 // ---- this computer
@@ -214,7 +217,8 @@ export class Hub {
     const got = await Promise.allSettled(repos.map((r) => this.list(r)));
     const lists = got.map((g) => (g.status === "fulfilled" ? g.value : []));
     const hw = withImage(whole, projector(lists.flat()));
-    const all = repos.flatMap((r, i) => variants(r, lists[i]!)).sort((a, b) => a.bytes - b.bytes);
+    const fixed = FEATURED.find((f) => f.file && repos.length === 1 && f.repos[0] === repos[0])?.file;
+    const all = repos.flatMap((r, i) => variants(r, lists[i]!)).filter((v) => !fixed || v.name === fixed).sort((a, b) => a.bytes - b.bytes);
     if (!all.length) {
       const failed = got.find((g) => g.status === "rejected") as PromiseRejectedResult | undefined;
       throw failed?.reason ?? new Error("This repository has no complete GGUF model files.");

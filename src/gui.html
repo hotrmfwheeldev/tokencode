@@ -545,6 +545,7 @@ async function loadModels() {
   }));
   const more = document.createElement("optgroup"), item = (text, value) => { const o = el("option", "", text); o.value = value; more.append(o); };
   more.label = "Your own start files";
+  for (const g of data.get || []) { item(g.runs ? "Download " + g.label + " (" + gb(g.bytes) + ")" : g.label + ": needs a newer llama.cpp", "get" + JSON.stringify(g)); more.lastChild.disabled = !g.runs; }
   item("Copy settings from running llama.cpp", "copy");
   item("Add a .bat that starts llama-server…", "add");
   for (const e of data.list) for (const [m, f] of Object.entries(e.uses || {})) item("Stop using " + f + " for " + m, "off" + m);
@@ -1058,6 +1059,11 @@ $("model").onchange = async () => {
   if (!$("model").value) return;
   const choice = $("model").value;
   if (choice.startsWith("off")) { await post("/launcher/off", { model: choice.slice(3) }); return loadModels(); }
+  if (choice.startsWith("get")) {
+    const g = JSON.parse(choice.slice(3)), res = await post("/hub/download", { repo: g.repo, name: g.name, goal: "balanced" });
+    if (!res.ok) on.error({ text: await res.text() }); else $("hubbtn").click();
+    return loadModels();
+  }
   let [engine, model] = choice === "add" || choice === "copy" ? [] : JSON.parse(choice);
   if (choice === "copy") {
     const res = await post("/launcher/copy");

@@ -125,7 +125,7 @@ export async function detectContext(cfg: Config): Promise<{ size: number; detect
     n = size(m?.meta?.n_ctx) ?? size(m?.context_length) ?? size(m?.context_window) ?? size(m?.max_context_length) ?? size(m?.max_model_len);
   }
   cfg.maxContextTokens = n ? (cfg.autoContext ? n : Math.min(o.maxContextTokens, n)) : o.maxContextTokens;
-  cfg.maxTokens = Math.min(o.maxTokens, Math.floor(cfg.maxContextTokens / 4)); // leave room for the prompt
+  cfg.maxTokens = Math.min(o.maxTokens, Math.max(Math.min(4096, Math.floor(cfg.maxContextTokens / 4)), Math.floor(cfg.maxContextTokens * 0.15))); // the conversation may take 85%
   return { size: cfg.maxContextTokens, detected: !!n };
 }
 

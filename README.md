@@ -205,6 +205,15 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
 - Models that need a Hugging Face account or approval cannot be downloaded.
 - `maxContextTokens` in your config caps the context size.
 
+### What it is doing
+
+A line above the message box says what is going on and for how long: loading a model, reading the conversation (with the
+number of tokens), thinking, writing a change and to which file, running a command, checking, or waiting for you.
+
+After a model loads or a chat is opened, tokencode lets the server read its instructions and the chat while you type, so
+the first reply starts sooner. With Qwen4 on a 4-core computer without a graphics card the first reply started after 1
+second instead of 67. This happens only with a model server on this computer.
+
 ### Context size and speed
 
 Every time tokencode loads a model file with llama.cpp, it looks at the graphics memory and memory that are free and
@@ -263,6 +272,18 @@ the one GitHub lists is deleted. Set `"autoUpdate": false` in `~/.config/tokenco
 
 To publish: set `updates` in `package.json` to the public repository (`"owner/name"`), raise `version`, and push to
 `main`. `.github/workflows/release.yml` tests, builds and releases it. With `updates` empty, nothing is checked.
+
+### Your own llama.cpp start files
+
+Start files (`.bat`, `.cmd`) that run llama-server appear in the model menu under their own name. tokencode looks next to
+your models and llama.cpp, in your home folder, and on the desktop, in Documents and Downloads and one folder below. **Add
+your own start file** in the menu takes one from anywhere. A file that only calls another `.bat` or `.ps1` works too.
+
+Choosing one runs it exactly as written, in its own folder. tokencode adds no settings, reads the context size from the
+server, and finds the port from the file or from the llama-server that appears. If the file also opens a coding tool such
+as OpenCode, only its llama-server line is run, with the same settings; when that line cannot be read, the whole file
+runs. After that, choosing the same model file under `local` runs your start file as well; the cross beside it in the menu
+turns this off. Nothing runs before you choose it. If the server already runs, it is used as it is.
 
 ### Auto-start with your settings
 

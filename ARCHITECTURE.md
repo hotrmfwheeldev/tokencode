@@ -166,6 +166,13 @@ Token counts use a chars/3.5 estimator locally; when the server returns
   already runs on this computer, also in Wine (start that with a clean environment). `text.h` has its own Markdown.
 - Drawing replies (`gui.html`): `settledEnd()` finds the finished blocks, which are drawn once. It must never cut inside
   a list, table or code block, or the result differs from drawing the whole text.
+- Activity line: `AgentUI.now()` takes a sentence; `WebUI` passes it on as a `now` event that is not part of the chat.
+  Text before the first comma names the activity, and the clock restarts when it changes. Reading progress is
+  llama.cpp's `return_progress`.
+- Reading ahead (`Agent.warm`): sends the conversation with a dummy message and one token. It helps only while the system
+  message, project notes and tools are sent in exactly the same form by `runTurn`. `/send` aborts it; what was read stays.
+- Start files (`launchers.ts`): each is an engine of its own. `readLauncher` only needs to be right about llama-server
+  being used; a wrong port is corrected by `servers()` after the start, and remembered.
 - Updates (`update.ts`): trust rests on the GitHub repository; the installer is not signed. One automatic attempt per
   version, so a failing installer cannot loop. `tokencode.nsi` waits until the old program has closed.
 - `search_code`: ripgrep (`-m`, `-g`, `-i`, `-F`, `--max-columns`) with a

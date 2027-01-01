@@ -37,6 +37,21 @@ export interface AgentUI extends SchedulerUI {
   error(text: string): void;
   approve?(command: string, reason: string, signal: AbortSignal): Promise<boolean>;
   image?(path: string): void;
+  /** What is going on right now, in words. `part` is how much of it is done, 0 to 1. */
+  now?(text: string, part?: number): void;
+}
+
+const VERBS: Record<string, [string, string]> = {
+  edit_file: ["Writing changes to", "Saving"], read_file: ["Choosing what to read:", "Reading"], list_files: ["Choosing a folder:", "Listing files"], outline: ["Choosing what to read:", "Reading the outline of"],
+  search_code: ["Writing a search:", "Searching for"], run_shell: ["Writing a command:", "Running"], check_job: ["Checking a background job", "Checking a background job"], verify: ["", "Checking the edits with"],
+  rough_cut: ["Planning a cut of", "Cutting"], view_image: ["Choosing an image:", "Looking at"], screen_look: ["Looking at the screen", "Looking at the screen"], screen_do: ["Planning the next clicks", "Using the screen"],
+};
+const tidy = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 90);
+export const doing = (name: string, target: string) => tidy(`${VERBS[name]?.[1] ?? `Running ${name}:`} ${target}`);
+/** The path or command may be there before the rest of the arguments. */
+export function writingCall(name: string, args: string): string {
+  const target = args.match(/"(?:path|command|pattern|query)"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]?.replace(/\\[nt]/g, " ").replace(/\\(.)/g, "$1") ?? "", lines = args.split("\\n").length;
+  return `${tidy(`${VERBS[name]?.[0] ?? `Preparing ${name}:`} ${target}`).replace(/:$/, "")}${name === "edit_file" && lines > 1 ? `, ${lines} lines` : ""}`;
 }
 
 export interface AgentDeps {
@@ -94,6 +109,7 @@ export class Agent {
   private async verify(ctx: ToolContext, ctxMgr: ContextManager): Promise<void> {
     const command = ctx.cfg.verify;
     this.ui.toolStart("verify", command);
+    this.ui.now?.(doing("verify", command));
     const started = Date.now();
     let ok = false;
     let output = "";
@@ -109,6 +125,15 @@ export class Agent {
     this.ui.toolEnd("verify", command, Date.now() - started, ok, ok ? "passed" : "failed");
     ctx.markRepoDirty();
     if (!ctx.signal.aborted) ctxMgr.addNote(`ran \`${command}\` after your edits: ${ok ? "PASSED. Do not run it again." : "FAILED. Fix the cause."}\n${output}`);
+  }
+
+  /** Reads the conversation ahead while the user is still typing. Only for a server on this computer, where it is free. */
+  async warm(ctxMgr: ContextManager, signal: AbortSignal): Promise<void> {
+    const { cfg, client, registry } = this.deps;
+    if (!/^(127\.0\.0\.1|localhost|\[::1\])$/.test(new URL(cfg.endpoint).hostname)) return;
+    try {
+      await client.warm(ctxMgr.messages(), registry.toOpenAI(), signal, (done, total) => !signal.aborted && this.ui.now?.(`Reading ahead while you type, ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} tokens`, done / total));
+    } catch { /* only a head start */ } finally { if (!signal.aborted) this.ui.now?.(""); }
   }
 
   async runTurn(userText: string, ctxMgr: ContextManager, ctxOverrides?: Partial<ToolContext>, images?: string[]): Promise<TurnResult> {
@@ -172,13 +197,16 @@ export class Agent {
         metrics.recordContext(ctxTokens);
 
         let res;
+        this.ui.now?.("Reading the conversation");
         try {
           res = await client.chat({
             messages: ctxMgr.messages(),
             tools: registry.toOpenAI(),
             signal: controller.signal,
-            onContent: (d) => this.ui.streamDelta(d),
-            onReasoning: (d) => this.ui.reasoningDelta(d),
+            onContent: (d) => { this.ui.now?.("Writing the reply"); this.ui.streamDelta(d); },
+            onReasoning: (d) => { this.ui.now?.("Thinking"); this.ui.reasoningDelta(d); },
+            onRead: (done, total) => this.ui.now?.(`Reading the conversation, ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} tokens`, done / total),
+            onCall: (name, args) => this.ui.now?.(writingCall(name, args)),
           });
         } catch (err: any) {
           // Context overflow (llama.cpp answers HTTP 400 when the prompt

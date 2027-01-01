@@ -38,6 +38,7 @@ static Scroll logS, sideS, fileS, viewS, jobS, modalS, menuS; static bool follow
 static struct { Text *t = nullptr; UINT32 a = 0, b = 0; bool on = false; } sel;
 static bool running = false, ready = false, panelOn = false; static string root, project, whereNote, speed;
 static J chats, engines, files, jobs, load, undo, screenState, check, update, bench, hubInfo, hubProg, tune; static bool canTune = false, canBoost = false, canHub = false, updateAsked = false, updating = false;
+static string nowText, nowVerb; static double nowPart = -1; static ULONGLONG nowSince = 0;
 static double used = 0; static float rate[32]; static int arrived = 0; static unsigned ticks = 0, updateAt = 0;
 static int tab = 0; static std::set<string> openDirs, openJobs, benchOpen, benchPick; static bool benchPicked = false;
 static string shown; static vector<Text> lines; static Picture shownPic; static string viewNote; static float viewX = 0; static int viewTurn = 0;
@@ -109,6 +110,11 @@ static void soon() { refreshAt = ticks + 1; } // a reopened chat replays many ev
 static void where(const string &r, const string &note) { root = r; project = base(r); whereNote = note; SetWindowTextW(win, (L"tokencode control: " + W(project)).c_str()); } // the screen helper stays away from windows with this title
 static void chatPost(const char *path, const string &b) { N.send(path, b, orFault()); }
 
+/** What is going on, and for how long. Numbers in it change without starting the clock again. */
+static void setNow(string text, double part = -1) {
+  if (text.empty() && running) text = "Working"; const string verb = text.substr(0, text.find(','));
+  if (verb != nowVerb) { nowVerb = verb; nowSince = GetTickCount64(); } nowText = text; nowPart = part;
+}
 static void event(const J &e) {
   static const std::map<string, const wchar_t *> none; const string &t = e["type"].s; Item *cur = stream >= 0 ? items[stream].get() : nullptr;
   if (t == "text") {
@@ -158,8 +164,10 @@ static void event(const J &e) {
   else if (t == "screen") fetch("/screen", screenState);
   else if (t == "busy") running = true;
   else if (t == "done") { if (cur) cur->live = false; if (running && GetForegroundWindow() != win) FlashWindow(win, TRUE); running = false; stream = tools = -1; soon(); }
-  else if (t == "gone") { if (!updating) whereNote = ". Disconnected. Is tokencode still running?"; }
+  else if (t == "now") setNow(e["text"].s, e["part"].has() ? e["part"].n : -1);
+  else if (t == "gone") { setNow(""); if (!updating) whereNote = ". Disconnected. Is tokencode still running?"; }
   if (t == "user" || t == "busy") undo = J();
+  if (t == "user" || t == "busy" || t == "done" || t == "hello" || t == "chat") setNow("");
 }
 
 // ---- pieces of the interface
@@ -416,12 +424,21 @@ static void drawCard(size_t i, float x, float &y, float w) {
   }
   y += 36; C.edge({x, y0, w, y - y0}, c.line, 12); y += 12;
 }
+static void addStart() {
+  wchar_t f[2048] = L""; OPENFILENAMEW o{}; o.lStructSize = sizeof o; o.hwndOwner = win; o.lpstrFilter = L"Start files\0*.bat;*.cmd\0"; o.lpstrFile = f; o.nMaxFile = 2048; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetOpenFileNameW(&o)) return; close();
+  N.send("/launcher/add", body({{"path", q(U(f))}}), [](int code, const string &s) { if (code != 200) return fault(s); const J a = J::parse(s); N.send("/model", body({{"engine", q(a["engine"].s)}, {"model", q(a["model"].s)}}), orFault()); });
+}
 static void drawModal(float W0, float H0) {
   const Theme &c = C.c; hits.clear(); scrolls.clear(); picks.clear(); C.fill({0, 0, W0, H0}, 0x05070d, 0, 0.6f);
-  if (modal == MENU) { hit("shade", {0, 0, W0, H0}, close); float all = 12; for (auto &e : engines["list"].a) all += 30 + 34 * e["models"].a.size();
+  if (modal == MENU) { hit("shade", {0, 0, W0, H0}, close); float all = 64; for (auto &e : engines["list"].a) all += 30 + 34 * e["models"].a.size();
     const float h = std::min(all, H0 - 160); const Box b{std::max(20.f, msgBox.x + msgBox.w - 420), H0 - 76 - h, 440, h}; C.fill(b, c.raise, 12); C.edge(b, c.line, 12); C.clip(b.pad(2)); float y = b.y + 6 - menuS.pos;
     for (auto &e : engines["list"].a) { const string en = e["name"].s; C.label(W(en + (e["models"].has() ? "" : " (not running)")), {b.x + 16, y, 400, 30}, c.dim, SmallBold); y += 30;
-      for (auto &m : e["models"].a) { const string mn = m.s; const bool on = en == engines["engine"].s && mn == engines["model"].s; const Box r{b.x + 8, y, b.w - 20, 34}; if (hit("m" + en + mn, r, [en, mn] { close(); N.send("/model", body({{"engine", q(en)}, {"model", q(mn)}}), orFault()); })) C.fill(r, c.hover, 8); if (on) C.fill({b.x + 16, y + 13, 9, 9}, c.accent, 2.5f); C.label(W(mn), {b.x + 36, y, r.w - 40, 34}, c.ink, on ? SmallBold : Small); y += 34; } }
+      for (auto &m : e["models"].a) { const string mn = m.s; const bool on = en == engines["engine"].s && mn == engines["model"].s; const Box r{b.x + 8, y, b.w - 20, 34}; if (hit("m" + en + mn, r, [en, mn] { close(); N.send("/model", body({{"engine", q(en)}, {"model", q(mn)}}), orFault()); })) C.fill(r, c.hover, 8); if (on) C.fill({b.x + 16, y + 13, 9, 9}, c.accent, 2.5f); const string by = e["uses"][mn.c_str()].s; const wstring tag = by.empty() ? L"" : L"runs " + W(by); const float tw = by.empty() ? 0 : std::min(170.f, C.width(tag, Small) + 2);
+        C.label(W(mn), {b.x + 36, y, r.w - 40 - (tw ? tw + 40 : 0), 34}, c.ink, on ? SmallBold : Small);
+        if (tw) { C.label(tag, {r.x + r.w - tw - 34, y, tw, 34}, c.dim, Small); button("off" + mn, {r.x + r.w - 32, y + 4, 28, 26}, L"", I_X, PLAIN, [mn] { N.send("/launcher/off", body({{"model", q(mn)}}), [](int, const string &) { loadModels(); }); }, L"Use tokencode's own settings for this model"); }
+        y += 34; } }
+    C.fill({b.x + 12, y + 7, b.w - 24, 1}, c.line); button("addbat", {b.x + 8, y + 14, b.w - 20, 34}, L"Add your own start file (.bat)", I_PLUS, PLAIN, addStart, L"Choose a file that starts llama-server. It runs exactly as you wrote it.");
     C.unclip(); scrollArea(menuS, b, all); return; }
   const float w = std::min(modal == HUB ? 860.f : modal == BENCH ? 760.f : 620.f, W0 - 40); const bool big = modal == HUB || modal == BENCH; float ask = 0;
   if (modal == ASK) { ask = 140; for (auto &r : askRows) ask += r.box ? 34 : C.fit(r.t, w - 56).h + 12; } if (modal == CHECK) ask = 210;
@@ -512,9 +529,15 @@ static void sendMsg() {
 static void stopTask() { N.send("/cancel"); }
 static float dock(Box b, bool draw) { // from the bottom up; returns its height
   const Theme &c = C.c; const float w = std::min(820.f, b.w - 32), x = b.x + (b.w - w) / 2; const int n = std::max(2, std::min(9, (int)SendMessageW(msg, EM_GETLINECOUNT, 0, 0)));
-  const float text = n * 24.f, pics = attached.empty() ? 0 : 76, h = text + pics + 72, top = undo.has() && !running ? 42 : 0; if (!draw) return h + top + 16;
+  const float text = n * 24.f, pics = attached.empty() ? 0 : 76, h = text + pics + 72, strip = nowText.empty() ? 0 : 32, top = (undo.has() && !running ? 42 : 0) + strip; if (!draw) return h + top + 16;
   float y = b.y + b.h - h - 16;
-  if (top) { const auto &f = undo["files"].a; const string id = undo["id"].s; C.label(L"Last edits: " + (f.size() == 1 ? W(f[0]["path"].s) : plural(f.size(), L"file")), {x + 14, y - 40, w - 160, 34}, c.dim, Small);
+  if (strip) { // a brick that breathes, what is going on, for how long, and how far
+    const float ty = y - top, mid = ty + 14, left = x + 14; const double s = (GetTickCount64() - nowSince) / 1000.0; const wstring t = W(nowText), ago = s < 2 ? L"" : secs(std::floor(s) * 1000);
+    const float bar = nowPart >= 0 && w > 420 ? 120.f : 0, tw = std::min(C.width(t, SmallBold) + 2, w - 130 - bar - 20);
+    C.fill({left, mid - 4.5f, 9, 9}, ticks % 4 < 2 ? c.amber : c.accent, 2.5f); C.label(t, {left + 20, ty, tw, 28}, c.ink, SmallBold); C.label(ago, {left + 30 + tw, ty, 90, 28}, c.dim, Small);
+    if (bar) bricks({x + w - bar - 14, mid - 4, bar, 8}, 14, nowPart, c.accent);
+  }
+  if (top > strip) { const auto &f = undo["files"].a; const string id = undo["id"].s; C.label(L"Last edits: " + (f.size() == 1 ? W(f[0]["path"].s) : plural(f.size(), L"file")), {x + 14, y - 40, w - 160, 34}, c.dim, Small);
     button("undo", {x + w - 130, y - 40, 130, 34}, L"Undo edits", I_UNDO, LINE, [id] { N.send("/undo", body({{"id", q(id)}}), orFault()); }); }
   const Box k{x, y, w, h}; C.fill(k, c.raise, 16); C.edge(k, GetFocus() == msg ? c.accent : c.line, 16, GetFocus() == msg ? 1.5f : 1);
   msgBox = {x + 18, y + 14 + pics, w - 32, text}; msgShow = true;
@@ -608,6 +631,7 @@ static void setScale(float s) {
 static UINT32 letterAt(const Pick &p, float x, float y) { BOOL tail = FALSE, in = FALSE; DWRITE_HIT_TEST_METRICS m{}; if (!p.t->l) return 0; p.t->l->HitTestPoint(x - p.box.x, y - p.box.y, &tail, &in, &m); return m.textPosition + (tail ? m.length : 0); }
 static void tick() {
   ticks++; const bool away = IsIconic(win); if (!ready) return;
+  if (!running && !nowText.empty() && !away) redraw();
   if (running) { memmove(rate, rate + 1, sizeof rate - sizeof *rate); rate[31] = (float)arrived; if (!away) redraw(); } else if (arrived) arrived = 0; arrived = 0;
   if (refreshAt && ticks >= refreshAt) { refreshAt = 0; refresh(); }
   if (hubFind && ticks >= hubFind) { hubFind = 0; if (modal == HUB) findHub(); }

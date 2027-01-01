@@ -1,22 +1,32 @@
 /** Starts and stops model servers from the user's own commands. One at a time: a small machine holds one model. */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isWindows, killTree, shellArgs } from "./shellcmd";
 
-export interface Running { key: string; engine: string; profile: string; base: string; child: ChildProcess; log: string }
+export interface Running { key: string; engine: string; profile: string; base: string; child: ChildProcess; log: string; /** the command ended, but the server it started carries on */ left?: { pid?: number } }
 let running: Running | null = null;
 let hooked = false;
 
-export const active = () => (running && running.child.exitCode === null && running.child.signalCode === null ? running : null);
+const ended = (c: ChildProcess) => c.exitCode !== null || c.signalCode !== null;
+export const active = () => (running && (running.left || !ended(running.child)) ? running : null);
+
+/** Who listens on a port (Windows). The port was free before the start command ran, so this is the server it started. */
+function listener(base: string): number | undefined {
+  if (!isWindows) return undefined; // the process group covers it
+  const port = new URL(base).port, out = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8", windowsHide: true }).stdout ?? "";
+  for (const l of out.split("\n")) { const w = l.trim().split(/\s+/); if (w[1]?.endsWith(`:${port}`) && w[2]?.endsWith(":0") && Number(w.at(-1)) > 4) return Number(w.at(-1)); }
+}
 
 export async function stopServer(): Promise<void> {
   const r = running;
   running = null;
   if (!r) return;
-  const gone = () => r.child.exitCode !== null || r.child.signalCode !== null;
+  const gone = () => ended(r.child);
   killTree(r.child, "SIGTERM");
+  if (r.left?.pid) spawnSync("taskkill", ["/pid", String(r.left.pid), "/t", "/f"], { windowsHide: true });
+  if (r.left) for (let i = 0; i < 50 && (await probe(r.base)) !== "down"; i++) await Bun.sleep(100);
   for (let i = 0; i < 100 && !gone(); i++) await Bun.sleep(100);
   killTree(r.child, "SIGKILL"); // also reaps anything the command left behind
 }
@@ -37,7 +47,8 @@ async function probe(base: string, apiKey?: string): Promise<"ready" | "loading"
 }
 
 export interface StartOptions {
-  engine: string; profile: string; base: string; command: string | string[]; apiKey?: string;
+  engine: string; profile: string; base: string; command: string | string[]; apiKey?: string; /** folder to run it in, and more variables */ cwd?: string; env?: Record<string, string>;
+  /** looks for the server when it is not at `base` */ find?: () => { pid: number; base: string } | undefined;
   timeoutMs?: number; signal?: AbortSignal; status?: (text: string) => void;
 }
 
@@ -58,7 +69,7 @@ export async function startServer(o: StartOptions): Promise<void> {
   fs.mkdirSync(dir, { recursive: true });
   const log = path.join(dir, `engine-${o.engine.replace(/[^\w-]/g, "_")}.log`);
   const fd = fs.openSync(log, "w", 0o600);
-  const opts = { detached: !isWindows, stdio: ["ignore", fd, fd] as ["ignore", number, number], windowsHide: true };
+  const opts = { detached: !isWindows, stdio: ["ignore", fd, fd] as ["ignore", number, number], windowsHide: true, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.env ? { env: { ...process.env, ...o.env } } : {}) };
   let child: ChildProcess;
   if (Array.isArray(o.command)) child = spawn(o.command[0]!, o.command.slice(1), opts);
   else {
@@ -72,13 +83,17 @@ export async function startServer(o: StartOptions): Promise<void> {
   running = { key, engine: o.engine, profile: o.profile, base: o.base, child, log };
   if (!hooked) {
     hooked = true;
-    process.on("exit", () => running && killTree(running.child, "SIGTERM"));
+    process.on("exit", () => {
+      if (!running) return;
+      killTree(running.child, "SIGTERM");
+      if (running.left?.pid) spawnSync("taskkill", ["/pid", String(running.left.pid), "/t", "/f"], { windowsHide: true });
+    });
     process.on("SIGHUP", () => process.exit(129));
     process.on("SIGTERM", () => process.exit(143));
   }
   const tail = () => fs.readFileSync(log, "utf8").trim().split("\n").slice(-6).join("\n");
   const started = Date.now();
-  let told = 0;
+  let told = 0, look = started + 1500;
   o.status?.(`Starting ${o.profile} on ${o.engine}…`);
   for (;;) {
     const fail = async (why: string) => {
@@ -91,7 +106,14 @@ export async function startServer(o: StartOptions): Promise<void> {
     // A launcher such as `open -a App` may exit 0 while the server carries on.
     if (child.exitCode !== null && child.exitCode !== 0) await fail(`the start command exited with code ${child.exitCode}`);
     if (child.signalCode) await fail(`the start command was killed (${child.signalCode})`);
-    if ((await probe(o.base, o.apiKey)) === "ready") return;
+    let state = await probe(running?.base ?? o.base, o.apiKey);
+    if (state === "down" && o.find && Date.now() >= look) {
+      const at = o.find();
+      look = Date.now() + 3000;
+      if (at && running && at.base !== running.base) { running.base = at.base; state = await probe(at.base, o.apiKey); }
+    }
+    if (ended(child) && state !== "down" && running) running.left ??= { pid: listener(running.base) };
+    if (state === "ready") return;
     const secs = Math.round((Date.now() - started) / 1000);
     if (Date.now() - started > (o.timeoutMs ?? 900_000)) await fail(`not ready after ${secs}s`);
     if (secs >= told + 15) o.status?.(`Still loading ${o.profile} (${(told = secs)}s)…`);

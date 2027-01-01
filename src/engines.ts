@@ -2,11 +2,13 @@
 import type { Config } from "./types";
 
 import { BASALT_PORT, profiles } from "./basalt";
+import { launcherFor, launchers, runLauncher, servers, usedPort, useFor, type Launcher } from "./launchers";
 import { active, serving, startServer, stopServer } from "./launcher";
 import { fit, safe, settled } from "./tune";
+import path from "node:path";
 import { findLlamaServer, findModels, launchArgs, LOCAL_PORT, rememberModel, type LocalModel } from "./models";
 
-export interface Engine { name: string; base: string; apiKey?: string; start?: string; models?: Record<string, string | string[]>; fallback?: Record<string, string[]> }
+export interface Engine { name: string; base: string; apiKey?: string; start?: string; models?: Record<string, string | string[]>; fallback?: Record<string, string[]>; /** the user's own start file */ launcher?: Launcher }
 
 const BUILTIN: Engine[] = [
   { name: "llamacpp", base: "http://localhost:8080/v1" },
@@ -68,6 +70,10 @@ export function engines(cfg: Config): Engine[] {
   }
   const local = localEngine(cfg);
   if (local) map.set("local", local);
+  const s = scans.get(cfg);
+  for (const l of launchers([...new Set([...(s?.server ? [path.dirname(s.server)] : []), ...(s?.found ?? []).map((m) => path.dirname(m.file))])])) {
+    if (!map.has(l.name)) map.set(l.name, { name: l.name, base: `http://127.0.0.1:${l.port}/v1`, apiKey: l.apiKey, models: { [l.label]: runLauncher(l) }, launcher: l });
+  }
   const packs = profiles();
   if (Object.keys(packs).length) map.set("basalt", { name: "basalt", base: `http://127.0.0.1:${BASALT_PORT}/v1`, models: packs });
   const base = baseOf(o.endpoint);
@@ -141,21 +147,24 @@ export async function useModel(cfg: Config, name: string, model?: string): Promi
 }
 
 /** What the menu offers: your profiles first (startable even when nothing is running), then served models. */
-export async function choices(cfg: Config): Promise<{ name: string; base: string; models: string[] | null; running: string | null }[]> {
+export async function choices(cfg: Config): Promise<{ name: string; base: string; models: string[] | null; running: string | null; file?: string; /** model → the start file that loading it runs */ uses?: Record<string, string> }[]> {
   const run = active();
   return Promise.all(engines(cfg).map(async (e) => {
     const profiles = Object.keys(e.models ?? {});
     // While tokencode's own server holds a port, only its engine should claim what is served there.
-    const served = run && new URL(run.base).port === new URL(e.base).port ? null : await listModels(e);
+    // A start file is listed under its own name only, whatever else answers on its port.
+    const served = e.launcher || (run && new URL(run.base).port === new URL(e.base).port) ? null : await listModels(e);
     const models = [...new Set([...profiles, ...(served ?? [])])];
-    return { name: e.name, base: e.base, models: models.length || served ? models : null, running: run?.engine === e.name ? run.profile : null };
+    return { name: e.name, base: e.base, models: models.length || served ? models : null, running: run?.engine === e.name ? run.profile : null,
+      ...(e.launcher ? { file: e.launcher.file } : {}),
+      ...(e.name === "local" ? { uses: Object.fromEntries((scans.get(cfg)?.found ?? []).flatMap((m) => { const f = launcherFor(m.file); return f ? [[m.name, path.basename(f)]] : []; })) } : {}) };
   }));
 }
 
 /** Like useModel, but first starts the engine with the user's command when there is one for this choice. */
 export async function selectModel(
   cfg: Config, name: string, model?: string,
-  opts: { signal?: AbortSignal; status?: (text: string) => void } = {},
+  opts: { signal?: AbortSignal; status?: (text: string) => void; /** the user chose it: start files may stand in for a model, and are remembered */ own?: boolean } = {},
 ): Promise<{ model: string; context: number }> {
   remember(cfg);
   const engine = engines(cfg).find((e) => e.name === name);
@@ -165,6 +174,13 @@ export async function selectModel(
   // An engine-wide start command is only needed when nothing is answering.
   const command = own ?? (engine.start && !(await listModels(engine)) ? engine.start : undefined);
   if (!command) return useModel(cfg, name, model);
+  const mine = opts.own && name === "local" && profile ? launcherFor(localModel(cfg, profile)?.model.file ?? "") : null;
+  const by = mine ? engines(cfg).find((e) => e.launcher?.file === mine) : undefined;
+  if (by) {
+    opts.status?.(`Using your start file ${by.name} for this model.`);
+    return selectModel(cfg, by.name, undefined, opts);
+  }
+  if (engine.launcher) return runOwn(cfg, engine, engine.launcher, profile!, command, opts);
   const start = (cmd: string | string[]) => startServer({ engine: name, profile: profile ?? name, base: engine.base, apiKey: engine.apiKey, command: cmd, ...opts });
   const local = name === "local" && profile ? localModel(cfg, profile) : null;
   let tuned = command, plain = profile ? engine.fallback?.[profile] : undefined;
@@ -187,5 +203,26 @@ export async function selectModel(
   // A profile name is your label; the server has its own id for the same model.
   const result = await useModel(cfg, name, model && served.includes(model) ? model : served[0]);
   rememberModel(name, profile ?? result.model);
+  return result;
+}
+
+/** The user's start file, run as it is. Nothing is added to it, and no other settings are tried when it fails. */
+async function runOwn(cfg: Config, e: Engine, l: Launcher, profile: string, command: string | string[], opts: { signal?: AbortSignal; status?: (text: string) => void; own?: boolean }) {
+  const is = (id: string) => [l.label, l.alias].some((n) => n && id.toLowerCase().includes(n.toLowerCase()));
+  const ours = active()?.engine === e.name, there = ours ? null : await listModels(e);
+  if (there?.some(is) && new URL(active()?.base ?? "http://x:1").port !== String(l.port)) opts.status?.(`${l.name} is already running, so tokencode uses it as it is.`);
+  else {
+    if (l.only) opts.status?.(`${l.name} also opens another program, so tokencode runs just its llama-server line, with the same settings.`);
+    if (!ours) await stopServer();
+    const before = servers();
+    // The file may use another port than the one tokencode could read from it, so the running server is asked.
+    const find = () => { const s = [...servers()].find(([pid]) => !before.has(pid)); return s && { pid: s[0], base: `http://127.0.0.1:${s[1]}/v1` }; };
+    await startServer({ engine: e.name, profile, base: e.base, apiKey: e.apiKey, command, cwd: l.only?.cwd ?? path.dirname(l.file), env: l.only?.env, find, signal: opts.signal, status: opts.status });
+    const port = Number(new URL(active()?.base ?? e.base).port);
+    if (port !== l.port) usedPort(l.file, port);
+  }
+  const result = await useModel(cfg, e.name);
+  if (l.model && opts.own) useFor(l.model, l.file); // from now on, loading this model runs the file
+  rememberModel(e.name, profile);
   return result;
 }

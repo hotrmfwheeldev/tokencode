@@ -1,7 +1,7 @@
 /** Local browser interface. Bound to 127.0.0.1, protected by a per-run token and a Host check. */
 import fs from "node:fs";
 import os from "node:os";
-import type { Agent, AgentUI } from "./agent";
+import { doing, type Agent, type AgentUI } from "./agent";
 import type { ContextManager } from "./context";
 import type { JobManager } from "./jobs";
 import type { ScreenControl } from "./screen";
@@ -13,6 +13,7 @@ import { load as usage } from "./hardware";
 import { optimize, summary, upToDate } from "./tune";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active } from "./launcher";
+import { addLauncher, KINDS, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
 import { addProject, deleteChat, listChats, loadChat, newId, projects, saveChat } from "./chats";
 import { pickFolder } from "./app";
@@ -29,6 +30,21 @@ export class WebUI implements AgentUI {
   private history: string[] = [];
   private approvals = new Map<number, (ok: boolean) => void>();
   private next = 0;
+  private current = "";
+  private told = 0;
+  private verb = "";
+  private later: ReturnType<typeof setTimeout> | null = null;
+  /** Not part of the chat, so it is not kept: a page that connects later gets only the latest. */
+  now(text: string, part?: number): void {
+    const line = JSON.stringify({ type: "now", text, ...(part === undefined ? {} : { part }) });
+    if (line === this.current) return;
+    this.current = line;
+    const verb = text.split(" ", 2).join(" "), wait = verb === this.verb ? this.told + 150 - Date.now() : 0; // progress comes often
+    this.verb = verb;
+    if (this.later) clearTimeout(this.later);
+    const tell = () => { this.later = null; this.told = Date.now(); for (const client of this.clients) client(this.current); };
+    if (wait > 0) this.later = setTimeout(tell, wait); else tell();
+  }
 
   send(type: string, data: object = {}): void {
     const line = JSON.stringify({ type, ...data });
@@ -40,9 +56,11 @@ export class WebUI implements AgentUI {
     } else this.history.push(line);
     if (this.history.length > 3000) this.history.shift();
     for (const client of this.clients) client(line);
+    if (type === "done") this.now("");
   }
   subscribe(client: (data: string) => void): () => void {
     for (const line of this.history) client(line);
+    if (this.current) client(this.current);
     this.clients.add(client);
     return () => this.clients.delete(client);
   }
@@ -64,11 +82,13 @@ export class WebUI implements AgentUI {
   approve(command: string, reason: string, signal: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
       if (signal.aborted) return resolve(false);
-      const id = ++this.next;
+      const id = ++this.next, before = this.current ? JSON.parse(this.current).text : "";
+      this.now("Waiting for you: allow or deny the command");
       const done = (ok: boolean) => {
         this.approvals.delete(id);
         signal.removeEventListener("abort", deny);
         this.send("answered", { id, ok });
+        this.now(ok ? before : "");
         resolve(ok);
       };
       const deny = () => done(false);
@@ -89,7 +109,7 @@ export class WebUI implements AgentUI {
   flushNotes() {}
   batchStart(total: number) { this.send("batch", { total }); }
   batchEnd() {}
-  toolStart(name: string, target: string) { this.send("tool", { name, target }); }
+  toolStart(name: string, target: string) { this.now(doing(name, target)); this.send("tool", { name, target }); }
   toolEnd(name: string, target: string, ms: number, ok: boolean, brief: string) { this.send("toolend", { name, target, ms, ok, brief }); }
   detail(_id: string, result: { output: string; meta?: unknown }, target: string) {
     const meta = result.meta as { diff?: string; path?: string } | undefined;
@@ -131,10 +151,14 @@ export function startGui(ui: WebUI, d: Deps): string {
     chatId = chat?.id ?? newId();
     title = chat?.title ?? "";
     ui.reset(chat?.events, d.root);
+    if (active()) readAhead(); // only when a model is loaded that tokencode started
   };
   const goalOf = (g: unknown): Goal => (["accuracy", "speed", "context"].includes(String(g)) ? (g as Goal) : "balanced");
   const contextLimit = () => limitOf(d.cfg);
   let loading: AbortController | null = null;
+  let ahead: AbortController | null = null;
+  const readAhead = () => { ahead?.abort(); ahead = new AbortController(); void d.agent.warm(d.ctx, ahead.signal); };
+  const stopReading = () => { ahead?.abort(); ahead = null; };
   let bench: Progress | null = null;
   let benchNote = "";
   let hinted = false;
@@ -143,6 +167,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     const stop = (loading = new AbortController()), steps = TASKS.length + 1, run = active();
     const before = run ? { engine: run.engine, model: run.profile } : { engine: currentEngine(d.cfg), model: d.cfg.model };
     running = true;
+    stopReading();
     benchNote = "";
     ui.send("busy");
     const total = models.length * steps;
@@ -174,6 +199,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     if (!names.some((n) => localModel(d.cfg, n))) return load("local", names[0]!);
     const stop = (loading = new AbortController());
     running = true;
+    stopReading();
     ui.send("busy");
     const live = (text: string) => ui.send("tune", { text, live: true }), stopped = "Stopped. Models that had finished keep their new settings.";
     try {
@@ -377,6 +403,18 @@ export function startGui(ui: WebUI, d: Deps): string {
         // Only names from your config are accepted here, never a URL or command from the page.
         await load(String(body.engine), String(body.model ?? ""));
       }
+      else if (url.pathname === "/launcher/add") {
+        try {
+          const file = String(body.path ?? "").trim() || pickLauncher();
+          if (!file) return Response.json({ ok: false });
+          const l = addLauncher(file);
+          return Response.json({ ok: true, engine: l.name, model: l.label });
+        } catch (e: any) { return new Response(e.message, { status: 400 }); }
+      }
+      else if (url.pathname === "/launcher/off") {
+        const m = localModel(d.cfg, String(body.model))?.model;
+        if (m) useFor(m.file, null);
+      }
       else if (["/chat/new", "/chat/open", "/chat/delete", "/project/add"].includes(url.pathname)) {
         if (running) return new Response("Wait for the current task to finish, or press Stop.", { status: 409 });
         running = true; // nothing may start while the project changes
@@ -400,6 +438,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (running) return new Response("busy", { status: 409 });
         if (!text) return new Response("empty", { status: 400 });
         running = true;
+        stopReading();
         title ||= text.replace(/\s+/g, " ").slice(0, 60);
         ui.send("user", { text, images });
         if (images.length && !d.cfg.vision) ui.note("The model server has no vision support, so the image is shown here but not sent. Start llama-server with --mmproj.");
@@ -418,11 +457,15 @@ export function startGui(ui: WebUI, d: Deps): string {
   async function load(engine: string, model: string) {
     running = true;
     loading = new AbortController();
+    stopReading();
+    let good = false;
     ui.send("busy");
+    ui.now(`Loading ${model || engine}`);
     try {
-      if (["local", "basalt"].includes(engine)) { const t = await boost.auto(); if (t) ui.note(t); }
-      await selectModel(d.cfg, engine, model || undefined, { signal: loading.signal, status: (t) => ui.note(t) });
-      ui.note(`Ready: ${d.cfg.model} on ${d.cfg.engine}. The next reply processes the prompt from the start.`);
+      if (["local", "basalt"].includes(engine) || KINDS.test(engine)) { const t = await boost.auto(); if (t) ui.note(t); }
+      await selectModel(d.cfg, engine, model || undefined, { own: true, signal: loading.signal, status: (t) => (/^(Starting|Still loading) /.test(t) ? undefined : ui.note(t)) });
+      good = true;
+      ui.note(`Ready: ${d.cfg.model} on ${d.cfg.engine}.`);
       if (engine === "local" && !hinted && (await cudaMissing(localModels(d.cfg)?.server ?? null))) {
         hinted = true;
         ui.note("There is a faster engine for your NVIDIA card. Press the lightning button to download it and find the quickest settings.");
@@ -433,6 +476,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       running = false;
       loading = null;
       ui.send("done");
+      if (good) readAhead();
     }
   }
 }

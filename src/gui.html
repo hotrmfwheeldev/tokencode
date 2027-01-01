@@ -58,6 +58,9 @@ header{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 20px;min-hei
 #heat{height:2px;margin-top:-1px;background:var(--flow);background-size:200% 100%;opacity:0;transition:opacity .3s}
 .busy #heat{opacity:1;animation:heat 2.4s linear infinite alternate}
 @keyframes heat{to{background-position:100% 0}}
+#now{display:flex;align-items:center;gap:10px;padding:0 14px 8px;color:var(--dim);font-size:13.5px}#now span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}#now small{white-space:nowrap;font-variant-numeric:tabular-nums}
+#now>i{flex:none;width:9px;height:9px;border-radius:2.5px;background:var(--accent);animation:now 1s ease-in-out infinite alternate}@keyframes now{to{opacity:.25}}@media(prefers-reduced-motion:reduce){#now>i{animation:none}}
+#now b{flex:none;margin-left:auto;width:90px;height:5px;border-radius:3px;background:var(--check);overflow:hidden}#now b::after{content:"";display:block;height:100%;width:var(--used,0%);background:var(--accent)}
 #log{flex:1;overflow:auto;padding:24px 20px 12px}
 #log>*{max-width:780px;margin:0 auto 16px;overflow-wrap:anywhere}
 .user{width:fit-content;margin-right:max(0px,calc((100% - 780px)/2))!important;max-width:min(620px,88%)!important;background:var(--tint);padding:9px 15px;border-radius:16px 16px 4px 16px;white-space:pre-wrap}
@@ -239,6 +242,7 @@ dialog .acts{margin-top:20px}
   <div id="dock">
     <button id="latest" class="line" hidden><svg class="i"><use href="#down"/></svg>Latest</button>
     <div id="undobar" hidden><span></span><button type="button" id="undo"><svg class="i"><use href="#undo-i"/></svg>Undo edits</button></div>
+    <div id="now" hidden><i></i><span role="status"></span><small></small><b hidden></b></div>
     <form id="form">
       <div id="thumbs"></div>
       <textarea id="text" rows="2" placeholder="Describe a change, or ask about the code" aria-label="Message"></textarea>
@@ -311,11 +315,25 @@ function hello() {
   }
   log.append(box);
 }
+let nowText = "", nowSince = 0, nowVerb = "";
+/* What is going on, and for how long. Numbers in it change without starting the clock again. */
+function now(text, part) {
+  text = text || (running ? "Working" : "");
+  const verb = text.split(",")[0];
+  if (verb !== nowVerb) { nowVerb = verb; nowSince = Date.now(); }
+  if (text !== nowText) { nowText = text; $("now").children[1].textContent = text; }
+  $("now").hidden = !text;
+  const bar = $("now").children[3]; bar.hidden = part === undefined; bar.style.setProperty("--used", (part || 0) * 100 + "%");
+  clock();
+}
+function clock() { const s = Math.floor((Date.now() - nowSince) / 1000); $("now").children[2].textContent = nowText && s > 1 ? (s < 60 ? s + " s" : Math.floor(s / 60) + " min " + s % 60 + " s") : ""; }
+setInterval(clock, 1000);
 function busy(on) {
   running = on;
   document.body.classList.toggle("busy", on);
   $("send").hidden = on; $("stop").hidden = !on;
   if (on) $("undobar").hidden = true;
+  now("");
 }
 function ask(title, body, action) {
   const d = $("dialog");
@@ -518,13 +536,18 @@ async function loadModels() {
     const group = document.createElement("optgroup");
     group.label = e.name + (e.models ? "" : " (not running)");
     for (const m of e.models || []) {
-      const o = el("option", "", m);
+      const o = el("option", "", m + (e.uses && e.uses[m] ? " (runs " + e.uses[m] + ")" : ""));
       o.value = JSON.stringify([e.name, m]);
       o.selected = e.name === data.engine && m === data.model;
       group.append(o);
     }
     return group;
   }));
+  const more = document.createElement("optgroup"), item = (text, value) => { const o = el("option", "", text); o.value = value; more.append(o); };
+  more.label = "Your own start files";
+  item("Add a .bat that starts llama-server…", "add");
+  for (const e of data.list) for (const [m, f] of Object.entries(e.uses || {})) item("Stop using " + f + " for " + m, "off" + m);
+  select.append(more);
   contextSize = data.context;
   if (!data.list.some(e => e.name === data.engine && e.models && e.models.includes(data.model))) {
     const o = el("option", "", data.model + " (not found on " + data.engine + ")");
@@ -621,6 +644,7 @@ function toolRow(e, state) {
   return d;
 }
 const on = {
+  now: e => now(e.text, e.part),
   chat: e => {
     opened.clear(); used = 0; $("stats").textContent = "";
     noPreview(); tab("files"); where(e.root);
@@ -1031,7 +1055,15 @@ $("verify").onkeydown = e => { if (e.key === "Enter" || e.key === "Escape") { e.
 $("model").onfocus = loadModels;
 $("model").onchange = async () => {
   if (!$("model").value) return;
-  const [engine, model] = JSON.parse($("model").value);
+  const choice = $("model").value;
+  if (choice.startsWith("off")) { await post("/launcher/off", { model: choice.slice(3) }); return loadModels(); }
+  let [engine, model] = choice === "add" ? [] : JSON.parse(choice);
+  if (choice === "add") {
+    const path = onWindows ? "" : prompt("Path of the file that starts llama-server") || "", added = onWindows || path ? await post("/launcher/add", { path }) : null;
+    if (added && !added.ok) on.error({ text: await added.text() });
+    ({ engine, model } = added?.ok ? await added.json() : {});
+    if (!engine) return loadModels();
+  }
   const res = await post("/model", { engine, model });
   if (!res.ok) on.error({ text: await res.text() });
   loadModels();

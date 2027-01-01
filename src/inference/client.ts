@@ -21,6 +21,10 @@ export interface ChatParams {
   signal?: AbortSignal;
   onContent?: (delta: string) => void;
   onReasoning?: (delta: string) => void;
+  /** tokens of the prompt read so far, as llama.cpp reports them */
+  onRead?: (done: number, total: number) => void;
+  /** a tool call is being written: its name and the arguments so far */
+  onCall?: (name: string, args: string) => void;
 }
 
 interface ThinkSplitterState {
@@ -94,6 +98,11 @@ export class InferenceClient {
     }
   }
 
+  /** Lets the server read this conversation ahead of time, so that the next message starts sooner. */
+  async warm(messages: ChatMessage[], tools: OpenAIToolSpec[], signal: AbortSignal, onRead?: (done: number, total: number) => void): Promise<void> {
+    await this.attemptOnce({ messages: [...messages, { role: "user", content: "." }], tools, signal, onRead }, { onFirstToken() {}, onDelta() {}, onUsage() {}, onDone() {} }, 1);
+  }
+
   private async attemptOnce(
     params: ChatParams,
     hooks: {
@@ -103,7 +112,8 @@ export class InferenceClient {
       onDelta: () => void;
       onUsage: (u: { prompt_tokens?: number; completion_tokens?: number }) => void;
       onDone: (genMs: number, estTokens: number) => void;
-    }
+    },
+    most = this.cfg.maxTokens
   ): Promise<Omit<ChatResponse, "ttftMs" | "genMs" | "tokensOut" | "promptTokens" | "retries">> {
     const t0 = performance.now();
     const ctrl = new AbortController();
@@ -120,7 +130,7 @@ export class InferenceClient {
         messages: toWire(params.messages),
         stream: true,
         temperature: this.cfg.temperature,
-        max_tokens: this.cfg.maxTokens,
+        max_tokens: most,
       };
       if (params.tools && params.tools.length > 0) {
         body.tools = params.tools;
@@ -128,6 +138,7 @@ export class InferenceClient {
       }
       if (!this.plain.has(this.cfg.endpoint)) {
         if (this.cfg.sendCachePrompt) body.cache_prompt = true;
+        body.return_progress = true;
         body.chat_template_kwargs = { preserve_thinking: true };
         if (this.cfg.streamOptionsUsage) body.stream_options = { include_usage: true };
       }
@@ -179,9 +190,9 @@ export class InferenceClient {
         this.cfg.maxTokens = Math.min(this.cfg.maxTokens, Math.floor(limit / 4));
       }
       // A strict server may reject the llama.cpp extensions: retry once without them.
-      if ((res.status === 400 || res.status === 422) && !this.plain.has(this.cfg.endpoint) && /cache_prompt|chat_template_kwargs|stream_options|unknown|unrecognized|extra|unexpected/i.test(detail) && !/context/i.test(detail)) {
+      if ((res.status === 400 || res.status === 422) && !this.plain.has(this.cfg.endpoint) && /cache_prompt|chat_template_kwargs|stream_options|return_progress|unknown|unrecognized|extra|unexpected/i.test(detail) && !/context/i.test(detail)) {
         this.plain.add(this.cfg.endpoint);
-        return this.attemptOnce(params, hooks);
+        return this.attemptOnce(params, hooks, most);
       }
       throw new InferError("http", `inference HTTP ${res.status}${noRetryHint}`, { status: res.status, detail });
     }
@@ -218,6 +229,7 @@ export class InferenceClient {
     };
 
     let parseErrors = 0;
+    let writing = { name: "", args: "" };
     const resetIdle = () => arm(firstTokenSeen ? IDLE_TIMEOUT_MS : this.cfg.requestTimeoutMs);
 
     try {
@@ -235,6 +247,8 @@ export class InferenceClient {
             return;
           }
           if (chunk?.usage) hooks.onUsage(chunk.usage);
+          const read = chunk?.prompt_progress;
+          if (read?.total > 0) params.onRead?.(read.processed ?? 0, read.total);
           const choice = chunk?.choices?.[0];
           if (!choice) return;
           const delta = choice.delta ?? {};
@@ -256,6 +270,9 @@ export class InferenceClient {
               const idx = typeof tc.index === "number" ? tc.index : toolDeltas.length;
               if (tc.id) toolDeltas.push({ index: idx, id: tc.id, name: tc.function?.name, argsFragment: tc.function?.arguments ?? undefined });
               else toolDeltas.push({ index: idx, name: tc.function?.name, argsFragment: tc.function?.arguments ?? undefined });
+              if (tc.function?.name) writing = { name: tc.function.name, args: "" };
+              writing.args += tc.function?.arguments ?? "";
+              if (writing.name) params.onCall?.(writing.name, writing.args);
             }
             if (!firstTokenSeen) {
               firstTokenSeen = true;

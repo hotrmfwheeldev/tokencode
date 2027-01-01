@@ -135,7 +135,7 @@ export async function handleCommand(line: string, env: CommandEnv): Promise<bool
         return true;
       }
       try {
-        const r = await selectModel(env.cfg, cmd === "/engine" ? arg : currentEngine(env.cfg), cmd === "/model" ? arg : undefined, { status: (t) => env.ui.info(t) });
+        const r = await selectModel(env.cfg, cmd === "/engine" ? arg : currentEngine(env.cfg), cmd === "/model" ? arg : undefined, { own: true, status: (t) => env.ui.info(t) });
         env.ui.info(`using ${r.model} on ${env.cfg.engine}, ${r.context} token context. The next request re-processes the prompt.`);
       } catch (err: any) {
         env.ui.warn(err.message);

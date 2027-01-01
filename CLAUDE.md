@@ -25,8 +25,8 @@ See README.md for features.
 - Windows: `installer/test.ps1` runs on a GitHub Windows machine before each release (install over an old version, start the
   page, grade, uninstall). Not tested there (folder picker, taskkill,
   Git Bash/cmd quoting, bundled Vulkan llama.cpp b13806, shutdown on console close).
-- Real model: one small task only (Inkling 2 Mini UD-IQ1_S, llama.cpp b13806, Linux, no graphics card). Never a
-  task with Qwen4 or Muse Glimmer, a graphics card, Atomic Chat or Strata.
+- Real model: two small tasks only (Inkling 2 Mini and Qwen4 35B, UD-IQ1_S, llama.cpp b13806, Linux, no graphics card;
+  Qwen4 added a parameter and a test in 5 steps). Never a task with Muse Glimmer, a graphics card, Atomic Chat or Strata.
 - Image input to a vision model was tested with a mock only.
 - Screen control: capture, focus, clicks and typing were tested in Wine only. Listing controls (UI
   Automation) and starting apps from the Start menu are compile-checked only, as is building with csc.exe.
@@ -43,6 +43,7 @@ See README.md for features.
   model in memory, and nobody reported it on 16 GB. It still works as the `strata` engine when installed by hand.
 - CUDA build of llama.cpp: download and unpacking run on a Windows machine without a card before each release. It has never
   run a model or found a card here. That it is quicker on 8 GB cards comes from other people's reports.
+- Start files: the owner's own file only calls another one, which was not available. Reading is tested with made-up files.
 - Benchmark: run with scripted models only, never a real one.
 - Updates: download and checksum tested with the real v0.2.1 release, install and reopen in Wine. Never on Windows.
 - No speed or success-rate comparison with OpenCode.
@@ -61,4 +62,5 @@ See README.md for features.
 - The update source is fixed in `package.json` at build time; no config may change it.
 - Closing programs: only known launchers and helpers are ended by force, everything else may refuse. Nothing is closed
   before the user has pressed the button once.
+- Start files that were found are only listed. They run when the user chooses them, or a model they were used for.
 - Destructive commands ask first. It is a pattern check, not a sandbox.

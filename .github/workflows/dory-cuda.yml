@@ -33,26 +33,35 @@ jobs:
           cmake -S . -B build -G "Ninja Multi-Config" -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_CUDA=ON -DGGML_CUDA_CCCL_VERSION=v3.4.3 -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF "-DCMAKE_CUDA_ARCHITECTURES=50-virtual;75-virtual;86-real;89-real" || exit /b 1
           cmake --build build --config Release --target ggml-cuda || exit /b 1
           7z a -tzip %NAME% .\build\bin\Release\ggml-cuda.dll || exit /b 1
-      - name: It loads in the engine
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern "*-win-vulkan-x64.zip" --output base.zip
-          7z x base.zip -otry | Out-Null
-          Remove-Item try\ggml-vulkan.dll
-          Copy-Item build\bin\Release\ggml-cuda.dll try
-          Copy-Item "$env:CUDA_PATH\bin\cudart64_*.dll", "$env:CUDA_PATH\bin\cublas64_*.dll", "$env:CUDA_PATH\bin\cublasLt64_*.dll" try
-          Get-ChildItem try | Format-Table Name, Length | Out-Host
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $out = (& try\llama-server.exe --list-devices 2>&1 | Out-String)
-          Write-Host $out
-          if ($out -notmatch "loaded CUDA backend|CUDA") { throw "the CUDA part does not load" }
       - uses: actions/upload-artifact@v4
         with:
           name: cuda
           path: llama-dory-*.zip
           compression-level: 0
+      # Without an NVIDIA driver it cannot be started here, so this checks that the driver is all that is missing.
+      # tokencode starts it on the user's computer before using it.
+      - name: Everything it needs is there
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download dory-engine-c7a200958-2 --repo $env:GITHUB_REPOSITORY --pattern "*-win-vulkan-x64.zip" --output base.zip
+          7z x base.zip -otry | Out-Null
+          Remove-Item try\ggml-vulkan.dll
+          Copy-Item build\bin\Release\ggml-cuda.dll try
+          Copy-Item "$env:CUDA_PATH\bin\cudart64_*.dll", "$env:CUDA_PATH\bin\cublas64_*.dll", "$env:CUDA_PATH\bin\cublasLt64_*.dll" try
+          $vs = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC"
+          $dumpbin = (Get-ChildItem $vs -Recurse -Filter dumpbin.exe | Where-Object FullName -match "Hostx64\\x64" | Select-Object -First 1).FullName
+          $needs = & $dumpbin /nologo /dependents try\ggml-cuda.dll | ForEach-Object { $_.Trim() } | Where-Object { $_ -match "^\S+\.dll$" }
+          Write-Host ($needs -join "`n")
+          if (-not $needs) { throw "its needs could not be read" }
+          $gone = $needs | Where-Object { $_ -ne "nvcuda.dll" -and $_ -notmatch "^api-ms-" -and -not (Test-Path "try\$_") -and -not (Test-Path "$env:SystemRoot\System32\$_") }
+          if ($gone) { throw "missing: $gone" }
+          $has = (& $dumpbin /nologo /exports try\ggml-base.dll | Out-String)
+          $wants = foreach ($l in (& $dumpbin /nologo /imports:ggml-base.dll try\ggml-cuda.dll)) { if ($l -match "^\s+[0-9A-F]+\s+(\S+)$") { $Matches[1] } }
+          Write-Host "$(@($wants).Count) functions of ggml-base.dll are used"
+          $lost = $wants | Where-Object { $has -notmatch "\s$([regex]::Escape($_))(\s|$)" }
+          if (-not $wants -or $lost) { throw "not in ggml-base.dll: $lost" }
   publish:
     needs: build
     runs-on: ubuntu-latest

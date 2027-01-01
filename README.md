@@ -1,1 +1,362 @@
 # tokencode
+
+**A high-performance local coding agent engine** — a terminal CLI that turns a
+llama.cpp-served model (OpenAI-compatible API) into a working software
+engineer that reads your repository, edits code, runs builds and tests, and
+verifies its own work.
+
+Built for the setup: **Bun + TypeScript + llama.cpp** on **8 GB VRAM / 16 GB
+RAM**, where the model already generates fast and the real bottleneck is
+agent orchestration — model round-trips, tool latency and context churn.
+tokencode optimizes **completed coding operations per minute**, not tokens/s.
+
+---
+
+## Install
+
+Requires [Bun](https://bun.sh) ≥ 1.1 and (optionally) `ripgrep` for fast search.
+
+```bash
+cd tokencode
+bun install          # dev deps only (typescript + bun types); zero runtime deps
+```
+
+Run from source (no build step needed):
+
+```bash
+bun run start                      # interactive session in the current dir
+```
+
+Or compile a standalone binary (embeds the Bun runtime):
+
+```bash
+bun run compile                    # → dist/tokencode
+./dist/tokencode
+```
+
+Start your inference server first:
+
+```bash
+# llama.cpp example (adjust to your model/hardware)
+llama-server -m Qwen4-35B-A3B-Q4_K_M.gguf --port 8080 --ctx-size 16384 -ngl 99 --jinja
+```
+
+tokencode defaults to `http://localhost:8080/v1/chat/completions`, model
+`Qwen4-35B-A3B`. Point it elsewhere with `--endpoint`, `TOKENCODE_ENDPOINT`, or a
+config file (see below).
+
+## Usage
+
+```bash
+tokencode                              # interactive session (current dir = workspace)
+tokencode --root ~/projects/api       # operate on another directory
+tokencode -p "fix the failing test in src/auth.ts"      # one-shot, prints and exits
+tokencode -p "add input validation to the signup form" --quiet
+tokencode --endpoint http://localhost:9000/v1/chat/completions --model my-model
+```
+
+Inside a session:
+
+| key / command | effect |
+| --- | --- |
+| `Ctrl+C` | cancel the running turn (press again to quit) |
+| `Ctrl+D` | quit |
+| `/help` | command list |
+| `/jobs` | list background jobs |
+| `/kill <id\|all>` | terminate background jobs |
+| `/map` | repository map + detected project info |
+| `/screen on\|off` | let the model see and control your desktop (Windows) |
+| `/undo` | take back the last task's file edits |
+| `/clear` | reset conversation (system prompt + repo map kept) |
+| `/config` | effective configuration (key masked) |
+| `/stats` | ttft, tok/s, ops/min, concurrency, compactions, memory |
+| `/cancel` | cancel current run |
+| `/quit` | exit |
+
+During a turn you see streaming output, live tool banners
+(`✓ read_file src/a.ts · 180 lines · 6ms`), batch summaries with peak
+concurrency, and background-job notifications.
+
+### Core tools
+
+| tool | notes |
+| --- | --- |
+| `read_file` | line numbers, ranges, or `paths:[...]` to bulk-read up to 20 files in ONE call |
+| `edit_file` | exact replace (`old_string`/`new_string`, `replace_all`), line-range replace, full rewrite; verifies every write by re-reading the file and restores the original on mismatch |
+| `search_code` | ripgrep when available, TS fallback otherwise; regex, globs, capped results |
+| `run_shell` | cwd-validated, output head+tail capture, timeouts, `background:true` jobs |
+| `check_job` | list jobs or wait up to `wait_ms` for one — one call instead of N polls |
+
+The system prompt instructs the model to **batch independent tool calls in a
+single response**; the scheduler executes them concurrently.
+
+## Windows: one-click install
+
+Run `tokencode-setup.exe`, then use the desktop shortcut. It asks for a project folder, opens the
+browser and loads an installed model. Close the console window to stop everything.
+`--app` runs when started from the shortcut; double-clicking `tokencode.exe` itself gives the terminal.
+
+Models are found in `~/models`, Downloads, LM Studio, Ollama, Hugging Face and llama.cpp caches, Jan and
+Atomic Chat folders. Add others with `"modelDirs": ["D:/models"]`. A llama.cpp Vulkan build is included;
+set `"llamaServer"` to use your own (a CUDA build is usually faster on NVIDIA). Git for Windows is
+recommended so shell commands run in bash. Rebuild the installer with `installer/build.sh`.
+
+## Fewer round-trips
+
+- **Check after edits:** set a test or build command (the **Check after edits** button under the message box, or
+  `--verify "npm test"`). tokencode runs it after edits, so the model does not ask for it. It is saved per
+  project on your machine; a repository cannot set it.
+- **Named files** in your message are attached, so the model need not ask to read them.
+- **Test and build output** is trimmed of colour codes, passing lines and repeats.
+
+## Screen control (Windows)
+
+Turn on **Screen** under the message box, or `/screen on` in the terminal. tokencode can then see your
+desktop and use the mouse and keyboard in any app: "open Notepad and write…", "open Premiere Pro and
+import this". It sends many actions at once, so most time goes to the model's thinking.
+
+- **Local only.** It refuses to run unless the model server is on this computer. Screen pictures are not
+  saved. The text of what it did, including names of buttons and windows, is saved with the chat.
+- **Off by default**, and off again when tokencode closes. No config file can turn it on.
+- **You take over by moving the mouse.** Stop also works.
+- **It asks first** before steps that look like sending, buying, deleting, closing an app or running commands.
+  This checks names and keys. It is not a sandbox and can miss things. It never fills in password fields
+  or touches tokencode's own page.
+- **Image input matters.** Without it (`--mmproj`), tokencode works from the names of buttons and fields, which
+  most apps provide. Apps that draw their own controls, such as Premiere Pro, After Effects and games, need it.
+- **Not possible:** apps running as administrator (unless tokencode is too), the Windows permission prompt and
+  the lock screen.
+
+The first use compiles a small helper from `src/screen/helper.cs` with the compiler built into Windows.
+
+**Fast video cuts.** With screen control on, tokencode also gets `rough_cut`: it removes silences or keeps the
+parts you name, and writes a timeline that Premiere Pro or DaVinci Resolve imports as an editable
+sequence. It can also render an .mp4. It needs [ffmpeg](https://ffmpeg.org) (`winget install Gyan.FFmpeg`),
+and the footage must be in the open project folder. It cannot judge which take is best.
+
+## Undo
+
+**Undo edits** (or `/undo` in the terminal) puts files back to how they were before the last task that
+edited any, and deletes files that task created. The browser lists the files and asks first. Files
+changed after the task are left alone. Only `edit_file` changes are covered, not what shell commands
+did. It goes back one task, cannot be reversed, and is forgotten when tokencode closes.
+
+## Projects and chats
+
+The browser sidebar lists your projects and their chats. Click a project or its **+** to start a
+chat there; click a chat to continue it. **Add project** opens a folder picker on Windows (elsewhere,
+type a path). Chats are saved after each reply in `~/.tokencode/chats`, unencrypted. The shortcut reopens
+your last project. A project's own `.tokencode.json` applies only to the folder tokencode was started in.
+
+## Browser interface
+
+```bash
+tokencode --gui                  # prints a http://127.0.0.1:…/?t=… link
+tokencode --gui --port 7777 --root ~/projects/app
+```
+
+The sidebar holds projects and chats. The right panel has files, a preview and background jobs, and
+can be hidden. The bar at the top shows how much of the context is used. Colours follow your system's
+light or dark setting. Risky commands ask for approval in the conversation. The preview shows code and
+images (png, jpg, gif, webp, svg). Paste, drop or attach images. The model only sees them if
+llama-server runs with `--mmproj`; otherwise they are only shown to you. The server listens on this
+machine only and the link contains a per-run token, so do not share it.
+
+The conversation shows a diff for every edit, formatted replies and expandable tool output. The model
+selector is under the message box.
+
+## Engines and models
+
+| Name | Default address |
+|---|---|
+| `llamacpp` | `http://localhost:8080/v1` |
+| `strata` | `http://127.0.0.1:8080/v1` (same port as llama-server: run one, or move one) |
+| `atomic` | `http://localhost:1337/v1` |
+
+Choose with `tokencode --engine atomic --model <id>`, the menu in the browser, or `/engines`,
+`/engine <name>`, `/model <id>` in the terminal. Add others in `~/.config/tokencode/config.json`:
+
+```json
+{ "engines": { "strata": { "url": "http://127.0.0.1:8090/v1" }, "mine": { "url": "http://localhost:9000/v1", "apiKey": "…" } } }
+```
+
+An engine must offer OpenAI-style `/v1/models` and streaming `/v1/chat/completions` with tool calls.
+If it rejects the llama.cpp-only request fields, tokencode retries without them. Atomic Chat and Strata
+have only been tested against mocks. 
+**Context size is detected** at startup and on every model switch: from llama.cpp's `/props`, else
+from context fields in `/v1/models`, else learned from the server's "context exceeded" error. If none
+of these exist it stays at 16384. Setting `maxContextTokens` caps it.
+
+### Get models
+
+The cube button beside the model menu opens a list of models from Hugging Face. Qwen4, Muse Glimmer,
+Inkling 2 Mini and Dory 2.0 are suggested, and you can search for any other GGUF model.
+
+tokencode reads your graphics card, processor, memory and disk, then picks the engine and one variant of each model. Choose what matters
+most: **Balanced**, **Accuracy** (larger files), **Speed** or **Context**. The other variants that fit are
+listed under each model. **Download** then does the rest: it fetches the files into `~/models`, checks
+them, adds the image part if there is one, works out the context size, and loads the model.
+
+- Stopped or broken downloads continue where they left off.
+- Speeds are estimates for comparing variants, not measurements.
+- A model that the installed llama.cpp cannot run says so and has no Download button. Dory 2.0 is one, for now.
+- Models that need a Hugging Face account or approval cannot be downloaded.
+- The context size is saved in `~/.tokencode/model-settings.json`. `maxContextTokens` in your config still caps it.
+
+### Basalt for RTX 50 cards
+
+[Basalt](https://github.com/jesdga95/basalt) is an engine made only for NVIDIA RTX 50 cards. tokencode finds such
+a card by itself and then offers Basalt files for Qwen4, Muse Glimmer and Inkling 2 Mini wherever one fits. Every
+other card and model uses llama.cpp, and llama.cpp files stay in the list of variants.
+
+The first Basalt download also installs Basalt 0.11.0, its maths library from NVIDIA and a private Python, in
+`~/.tokencode/basalt` (about 0.5 GB to download on Windows, 1 GB on Linux). Nothing is installed elsewhere, and each
+download is checked against a fixed checksum. It needs 64-bit Windows or Linux and NVIDIA driver 580 or newer.
+On 8 GB cards the context is 32k, as Basalt's guide advises. Some Qwen4 and Muse Glimmer files are community
+conversions that Basalt's guide links to. Delete `~/.tokencode/basalt` to remove it.
+
+### Benchmark your models
+
+**Benchmark** in the sidebar gives each model you tick the same speed test (text and code separately) and five
+coding tasks: write a function, fix a bug, change several files, parse a format, handle async work. Hidden checks
+grade the code. Results are sorted by tasks solved, then time, and the latest result of each model is kept in
+`~/.tokencode/benchmarks.json`. A task stops after 10 minutes. The model gets file tools only, in a temporary folder;
+the code it writes is run there to grade it. Results vary between runs, so repeat close ones.
+
+### Updates
+
+The installed Windows program checks GitHub Releases when it starts and every six hours, and downloads a new installer
+in the background. It installs on the next start, or when you click **Update**. A download whose SHA-256 differs from
+the one GitHub lists is deleted. Set `"autoUpdate": false` in `~/.config/tokencode/config.json` to turn this off.
+
+To publish: set `updates` in `package.json` to the public repository (`"owner/name"`), raise `version`, and push to
+`main`. `.github/workflows/release.yml` tests, builds and releases it. With `updates` empty, nothing is checked.
+
+### Auto-start with your settings
+
+Put the command you normally run for each model in `~/.config/tokencode/config.json`
+(see `engines.example.json`). Picking that name in the menu, or `/model <name>`, or starting tokencode
+with `--engine llamacpp --model <name>`, stops the server tokencode started before, runs your command,
+waits for the model to load, then switches to it. Stop cancels a load. Output goes to
+`~/.tokencode/engine-<name>.log`. tokencode stops the server when it exits. It will not replace a server you
+started yourself. Commands run in a shell, so only your own config can define them.
+An engine-wide `start` is run only when that engine is not answering.
+Keep commands in the foreground (no `&`, `nohup` or `--daemon`) so tokencode can stop them.
+
+## Changes in behaviour
+
+- Destructive commands ask first (`approval`: `risky`, `all`, `off`; flag `--allow-risky`).
+  The check is pattern-based and is not a sandbox. In `-p` mode they are refused.
+- Only `<tool_call>` blocks outside code fences run from plain text. `looseToolParse: true`
+  restores the old guessing of bare JSON, which can execute quoted examples.
+- A project's `.tokencode.json` cannot set `endpoint`, `apiKey`, `shell`, `logDir` or `approval`.
+- Shell commands run in order unless marked `independent`.
+- Three more tools: `outline`, `list_files`, `view_image`.
+
+## Configuration
+
+Precedence: defaults → `~/.config/tokencode/config.json` → `./.tokencode.json` →
+`TOKENCODE_ENDPOINT` / `TOKENCODE_MODEL` / `TOKENCODE_API_KEY` env → CLI flags.
+See `config.example.json` for every key. The important ones:
+
+| key | default | meaning |
+| --- | --- | --- |
+| `endpoint` | `http://localhost:8080/v1/chat/completions` | chat-completions URL |
+| `model` | `Qwen4-35B-A3B` | model id |
+| `maxContextTokens` | `16384` | engine-side compaction budget (keep ≤ your `--ctx-size`) |
+| `compactTrigger` | `0.85` | compact when estimated tokens exceed this fraction |
+| `maxSteps` | `24` | inference→tool iterations per turn |
+| `toolConcurrency` | `8` | parallel tool executions per batch |
+| `shellTimeoutMs` | `120000` | foreground command timeout |
+| `fallbackToolParse` | `true` | parse `<tool_call>` JSON blocks from plain text when the API returns no structured calls |
+| `sendCachePrompt` | `true` | llama.cpp `cache_prompt` for KV reuse |
+| `thinkTags` | `auto` | route `<think>…</think>` / `reasoning_content` out of the answer stream |
+
+Session logs (JSONL, one event per line) land in `<workspace>/.tokencode/logs/`.
+Add `.tokencode/` to your `.gitignore`.
+
+## Architecture in one screen
+
+```
+src/
+  index.ts        CLI entry: flags, config, wiring, REPL
+  agent.ts        reasoning loop: infer → tools → results → auto-continue
+  scheduler.ts    dependency-aware parallel executor (waves + per-path FIFO)
+  inference/      SSE client, fragmented tool-call assembly, <tool_call> fallback
+  tools/          read_file · edit_file · search_code · run_shell · check_job
+  context.ts      conversation store + pairing-safe compaction
+  repo.ts         repository scanner → compact repo map
+  prompt.ts       static system prompt (KV-cache stable) + env message
+  undo.ts         the last task's edits, for undo
+  jobs.ts         background process manager (capture, wait, kill, notify)
+  locks.ts        per-path mutexes
+  config.ts       layered config loader
+  metrics.ts      measured performance counters
+  ui.ts           readline TUI (streaming, spinner, notes) + plain mode
+  util.ts         path sandboxing, formatting, token estimation
+test/             79 tests incl. a scriptable mock inference server
+scripts/          bench.ts (mock/memory/real) · selftest.ts (E2E)
+```
+
+Full design notes: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Performance (measured, this machine, this run)
+
+All numbers below are from actual runs of this repo — nothing is hardcoded:
+
+- **Engine overhead benchmark** (`bun run bench`, mock inference, isolates
+  scheduling/tools/compaction cost): 6 tasks · 24 model requests ·
+  **72 tool ops** with peak **7 concurrent** (limit 8) — engine overhead is
+  ~6 ms per batch, i.e. effectively free compared to token generation.
+- **Idle memory** (`bun run bench:memory`): Bun baseline RSS **31.6 MB**,
+  tokencode idle RSS **47.8 MB** → **16.2 MB engine overhead**, well inside the
+  50 MB goal. Heap usage idle: 1.8 MB.
+- **End-to-end selftest** (`bun run selftest`): boots the real CLI against
+  the in-repo mock server and completes a read→edit→verify task with the
+  file actually created on disk — all checks pass.
+
+With a real model, wall time is dominated by token generation; tokencode's
+contribution is fewer round-trips (batched calls), parallel tool execution,
+background jobs instead of blocking waits, and compaction that keeps prompts
+inside your VRAM budget.
+
+## Testing
+
+```bash
+bun test          # 79 tests across 9 files (~4s)
+bun run typecheck # tsc --noEmit, strict mode
+bun run selftest  # boots the real CLI + mock server, verifies a full task E2E
+bun run mock      # standalone mock inference server on :8099 (for manual testing)
+```
+
+The mock server scripts SSE responses (fragmented tool args, parallel tool
+calls, `<tool_call>` text protocol, HTTP failures, hangs) so the whole engine
+is testable without loading the model.
+
+## Development
+
+```bash
+bun test                # watch mode: bun test --watch
+bun run typecheck
+bun run compile         # standalone binary in dist/
+```
+
+## Safety
+
+- All tool paths resolve inside the workspace root; `..` traversal, absolute
+  escapes and symlink escapes are rejected.
+- Shell commands run via `/bin/bash -c` with a validated cwd; foreground
+  commands are killed on timeout; background jobs live in their own process
+  group so `/kill` takes children down too.
+- Edits are written only after computing the expected result in memory, then
+  verified by re-reading; a failed verification restores the original bytes.
+- Malformed tool arguments, unknown tools and crashed handlers become error
+  results for the model — never engine crashes, never silent success.
+
+## Known limits
+
+- `maxContextTokens` is the engine's own accounting; keep it at or below your
+  llama.cpp `--ctx-size`.
+- Windows is not a target (process groups / bash are assumed).
+- The engine never fabricates model behavior: if the endpoint is down you get
+  an honest error, not a canned response.

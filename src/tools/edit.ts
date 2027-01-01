@@ -1,0 +1,232 @@
+/**
+ * tokencode — edit_file tool.
+ *
+ * Three edit modes:
+ *   1. old_string → new_string exact replacement (with replace_all option)
+ *   2. start_line..end_line range replacement
+ *   3. full-file rewrite via `content`
+ *
+ * Every successful edit is VERIFIED: the expected result is computed in
+ * memory, written, then re-read from disk and compared. On mismatch the
+ * original bytes are restored and the tool reports failure — the user's file
+ * is never left corrupted by a bad write.
+ */
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import type { ToolContext, ToolDef, ToolResult } from "../types";
+import { relTo, safeResolve } from "../util";
+import { lineDiff } from "./diff";
+
+function countOccurrences(haystack: string, needle: string): number {
+  if (needle === "") return 0;
+  let count = 0;
+  let idx = haystack.indexOf(needle);
+  while (idx !== -1) {
+    count += 1;
+    idx = haystack.indexOf(needle, idx + needle.length);
+  }
+  return count;
+}
+
+/** Build a ±2-line numbered snippet around the first changed region. */
+function changeSnippet(beforeLines: string[], afterLines: string[], maxLines = 24): string {
+  let first = 0;
+  while (first < Math.min(beforeLines.length, afterLines.length) && beforeLines[first] === afterLines[first]) first += 1;
+  let lastB = beforeLines.length - 1;
+  let lastA = afterLines.length - 1;
+  while (lastB >= first && lastA >= first && beforeLines[lastB] === afterLines[lastA]) {
+    lastB -= 1;
+    lastA -= 1;
+  }
+  const ctx0 = Math.max(0, first - 2);
+  const ctx1 = Math.min(afterLines.length - 1, lastA + 2);
+  const width = String(ctx1 + 1).length;
+  const out: string[] = [];
+  for (let i = ctx0; i <= ctx1; i++) {
+    out.push(`${String(i + 1).padStart(width, " ")} | ${afterLines[i]}`);
+  }
+  if (ctx1 - ctx0 + 1 > maxLines) {
+    out.length = maxLines;
+    out.push(`... snippet clipped`);
+  }
+  return out.join("\n");
+}
+
+function findWhitespaceNearMatch(content: string, needle: string): string | null {
+  // If exact match failed, look for a line that matches when trimmed.
+  const needleLines = needle.split("\n");
+  if (needleLines.length !== 1) return null;
+  const target = needleLines[0].trim();
+  if (!target) return null;
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() === target) {
+      return `line ${i + 1} matches when whitespace is ignored ("${lines[i].trim().slice(0, 60)}")`;
+    }
+  }
+  return null;
+}
+
+export const editFileTool: ToolDef = {
+  name: "edit_file",
+  description:
+    "Edit a file in the workspace. Modes: (a) exact replace {path, old_string, new_string, replace_all?}; (b) line-range replace {path, start_line, end_line, replacement}; (c) full rewrite {path, content}. Reads the file back after writing to verify the change landed.",
+  kind: "write",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "File path relative to the workspace root." },
+      old_string: { type: "string", description: "Exact text to replace (must match file content including indentation)." },
+      new_string: { type: "string", description: "Replacement text." },
+      replace_all: { type: "boolean", description: "Replace every occurrence of old_string (default false)." },
+      start_line: { type: "integer", description: "1-based first line of a range replacement." },
+      end_line: { type: "integer", description: "1-based last line (inclusive) of a range replacement." },
+      replacement: { type: "string", description: "New text for the line range (use \"\" to delete the range)." },
+      content: { type: "string", description: "Full new file content (rewrite mode; also creates new files)." },
+    },
+    required: ["path"],
+  },
+  paths(args) {
+    return typeof args?.path === "string" ? [args.path] : [];
+  },
+  async run(args: any, ctx: ToolContext): Promise<ToolResult> {
+    const rel = typeof args?.path === "string" ? args.path : null;
+    if (!rel) return { ok: false, output: "edit_file requires `path`" };
+    let abs: string;
+    try {
+      abs = safeResolve(ctx.root, rel, { mustExist: false });
+    } catch (err: any) {
+      return { ok: false, output: err?.message ?? String(err) };
+    }
+
+    const hasOldNew = typeof args?.old_string === "string";
+    const hasRange = args?.start_line != null || args?.end_line != null;
+    const hasContent = typeof args?.content === "string";
+    const modeCount = (hasOldNew ? 1 : 0) + (hasRange ? 1 : 0) + (hasContent ? 1 : 0);
+    if (modeCount === 0) {
+      return { ok: false, output: "edit_file needs one of: {old_string,new_string} | {start_line,end_line,replacement} | {content}" };
+    }
+    if (modeCount > 1) {
+      return { ok: false, output: "edit_file received conflicting modes — pass exactly one of old_string/new_string, line range, or content" };
+    }
+
+    const exists = fs.existsSync(abs);
+    if (!exists) {
+      if (hasContent) {
+        ctx.recordEdit?.(abs, null);
+        // create (dirs included) — this is the one write that may create files
+        await fsp.mkdir(path.dirname(abs), { recursive: true });
+        await fsp.writeFile(abs, args.content, "utf8");
+        ctx.markRepoDirty();
+        const lines = args.content.split("\n").length;
+        return {
+          ok: true,
+          output: `created ${relTo(ctx.root, abs)} (${lines} lines)`,
+          meta: { path: relTo(ctx.root, abs), created: true, diff: lineDiff("", args.content) },
+        };
+      }
+      return { ok: false, output: `file not found: ${rel} — read it first (read_file) or use the content mode to create it` };
+    }
+
+    let stat;
+    try {
+      stat = await fsp.stat(abs);
+    } catch (err: any) {
+      return { ok: false, output: `cannot stat ${rel}: ${err?.message ?? err}` };
+    }
+    if (stat.isDirectory()) return { ok: false, output: `${rel} is a directory` };
+    if (stat.size > 4 * 1024 * 1024) return { ok: false, output: `${rel} is too large to edit (>4MB)` };
+
+    const originalBuf = await fsp.readFile(abs); // raw bytes: the file may not be valid UTF-8
+    const original = originalBuf.toString("utf8");
+    let expected: string;
+    let summary: string;
+
+    if (hasOldNew) {
+      const oldStr: string = args.old_string;
+      const newStr: string = typeof args.new_string === "string" ? args.new_string : "";
+      if (oldStr === "") return { ok: false, output: "old_string must be non-empty (use content mode to create files)" };
+      const occurrences = countOccurrences(original, oldStr);
+      const replaceAll: boolean = args.replace_all === true;
+      if (occurrences === 0) {
+        const hint = findWhitespaceNearMatch(original, oldStr);
+        return {
+          ok: false,
+          output: `old_string not found in ${rel}${hint ? `; but ${hint}` : "; check exact indentation and whitespace"}`,
+        };
+      }
+      if (occurrences > 1 && !replaceAll) {
+        const firstLine = original.slice(0, original.indexOf(oldStr)).split("\n").length;
+        return {
+          ok: false,
+          output: `old_string appears ${occurrences} times in ${rel} (first at line ${firstLine}). Provide more surrounding context to make it unique, or set replace_all: true.`,
+        };
+      }
+      expected = replaceAll ? original.split(oldStr).join(newStr) : original.replace(oldStr, () => newStr);
+      summary = replaceAll ? `replaced ${occurrences} occurrence(s)` : "replaced 1 occurrence";
+    } else if (hasRange) {
+      const lines = original.split("\n");
+      const start = Math.floor(args.start_line);
+      const end = Math.floor(args.end_line ?? args.start_line);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < start) {
+        return { ok: false, output: `invalid range ${start}..${end}` };
+      }
+      if (start > lines.length) {
+        return { ok: false, output: `start_line ${start} beyond end of file (${lines.length} lines)` };
+      }
+      if (end > lines.length) {
+        return { ok: false, output: `end_line ${end} beyond end of file (${lines.length} lines)` };
+      }
+      const replacement: string = typeof args.replacement === "string" ? args.replacement : "";
+      const before = lines.slice(0, start - 1);
+      const after = lines.slice(end);
+      const mid = replacement === "" ? [] : replacement.split("\n");
+      expected = [...before, ...mid, ...after].join("\n");
+      summary = `replaced lines ${start}-${end} (${mid.length} new lines)`;
+    } else {
+      expected = args.content;
+      summary = "full rewrite";
+    }
+
+    if (expected === original) {
+      return {
+        ok: true,
+        output: `${relTo(ctx.root, abs)}: no changes needed (${summary} produced identical content)`,
+        meta: { path: relTo(ctx.root, abs), unchanged: true },
+      };
+    }
+
+    // Write, verify by re-reading, restore on mismatch.
+    ctx.recordEdit?.(abs, originalBuf, stat.mode);
+    try {
+      await fsp.writeFile(abs, expected, "utf8");
+      const reread = await fsp.readFile(abs, "utf8");
+      if (reread !== expected) {
+        await fsp.writeFile(abs, originalBuf);
+        return {
+          ok: false,
+          output: `verification failed for ${rel}: file content after write did not match expected result — original content restored`,
+        };
+      }
+    } catch (err: any) {
+      // Attempt restore on any write error.
+      try {
+        await fsp.writeFile(abs, originalBuf);
+      } catch {
+        /* nothing more we can do */
+      }
+      return { ok: false, output: `write failed for ${rel}: ${err?.message ?? err} (original content restored if possible)` };
+    }
+
+    ctx.markRepoDirty();
+    const beforeLines = original.split("\n");
+    const afterLines = expected.split("\n");
+    const snippet = changeSnippet(beforeLines, afterLines);
+    return {
+      ok: true,
+      output: `${relTo(ctx.root, abs)}: ${summary} · ${beforeLines.length}→${afterLines.length} lines\n${snippet}`,
+      meta: { path: relTo(ctx.root, abs), mode: hasOldNew ? "replace" : hasRange ? "range" : "rewrite", diff: lineDiff(original, expected) },
+    };
+  },
+};

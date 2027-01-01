@@ -1,0 +1,124 @@
+/** Finds GGUF models already on this machine and builds a llama-server command for each. */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export interface LocalModel { name: string; file: string; bytes: number; mmproj?: string; /** when not llama.cpp */ engine?: string }
+export const LOCAL_PORT = 8737; // not 8080, so it never collides with a server you run yourself
+
+const home = os.homedir();
+const win = process.platform === "win32";
+const appData = process.env.APPDATA ?? path.join(home, "AppData", "Roaming");
+const localData = process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
+
+export function modelDirs(extra: string[] = []): string[] {
+  return [
+    ...extra,
+    ...[".lmstudio/models", ".cache/lm-studio/models", ".cache/huggingface/hub", ".cache/llama.cpp", "models", "Models", "Downloads", "jan/models"].map((d) => path.join(home, d)),
+    path.join(localData, "llama.cpp"),
+    ...["Atomic Chat", "Atomic-Chat", "Jan"].map((a) => path.join(appData, a, "data", "llamacpp", "models")),
+  ];
+}
+
+function walk(dir: string, depth: number, visit: (file: string) => void, budget: { n: number }) {
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (--budget.n < 0) return;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) { if (depth > 0 && e.name !== "node_modules") walk(full, depth - 1, visit, budget); }
+    else visit(full);
+  }
+}
+
+/** Ollama keeps GGUF files as unnamed blobs; its manifests say which is which. */
+function ollama(add: (file: string, name: string) => void) {
+  const root = process.env.OLLAMA_MODELS ?? path.join(home, ".ollama", "models");
+  walk(path.join(root, "manifests"), 5, (file) => {
+    try {
+      const layer = JSON.parse(fs.readFileSync(file, "utf8")).layers.find((l: any) => l.mediaType === "application/vnd.ollama.image.model");
+      add(path.join(root, "blobs", String(layer.digest).replace(":", "-")), `${path.basename(path.dirname(file))}-${path.basename(file)}`);
+    } catch { /* not a manifest */ }
+  }, { n: 5000 });
+}
+
+export function findModels(extra: string[] = [], dirs = modelDirs(extra)): LocalModel[] {
+  const found = new Map<string, LocalModel>();
+  const projectors = new Map<string, string>();
+  const add = (file: string, label: string, minBytes = 50_000_000) => {
+    try {
+      const real = fs.realpathSync(file);
+      let bytes = fs.statSync(real).size;
+      if (bytes < minBytes || [...found.values()].some((m) => m.file === file || fs.realpathSync(m.file) === real)) return;
+      const split = file.match(/-(\d{5})-of-(\d{5})\.gguf$/i);
+      if (split) {
+        if (split[1] !== "00001") return;
+        for (let i = 2; i <= Number(split[2]); i++) bytes += fs.statSync(file.replace("-00001-of-", `-${String(i).padStart(5, "0")}-of-`)).size;
+      }
+      let name = label.replace(/(-00001-of-\d{5})?\.gguf$/i, "");
+      for (let i = 2; found.has(name); i++) name = `${name.replace(/ \(\d+\)$/, "")} (${i})`;
+      found.set(name, { name, file, bytes });
+    } catch { /* unreadable or incomplete download */ }
+  };
+  for (const dir of dirs) {
+    walk(dir, 6, (file) => {
+      if (!/\.gguf$/i.test(file)) return;
+      const base = path.basename(file);
+      if (/mmproj/i.test(base)) projectors.set(path.dirname(file), file);
+      else if (!/(^ggml-vocab|per_layer|[-_]ple[-_.]|^mtp[-_])/i.test(base)) add(file, base);
+    }, { n: 20_000 });
+  }
+  if (dirs.some((d) => d.startsWith(home))) ollama((file, name) => add(file, name));
+  for (const m of found.values()) m.mmproj = projectors.get(path.dirname(m.file));
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function findLlamaServer(configured?: string, bundledDir = path.dirname(process.execPath)): string | null {
+  const exe = win ? "llama-server.exe" : "llama-server";
+  const fixed = [
+    configured,
+    Bun.which("llama-server"),
+    path.join(home, "llama.cpp", "build", "bin", "Release", exe),
+    path.join(home, "llama.cpp", "build", "bin", exe),
+    path.join("C:\\llama.cpp", exe),
+    path.join(bundledDir, "llama", exe), // shipped by the installer
+  ];
+  return fixed.find((p): p is string => !!p && fs.existsSync(p)) ?? null;
+}
+
+/** Arguments are passed without a shell, so paths with spaces need no quoting. */
+export function launchArgs(server: string, m: LocalModel, context = 32768): { full: string[]; minimal: string[] } {
+  const minimal = [server, "-m", m.file, "--host", "127.0.0.1", "--port", String(LOCAL_PORT), "--jinja", "-c", String(context)];
+  const full = [...minimal, "-np", "1", "--cache-ram", "2048"];
+  // Never add -ot, -ngl or -ncmoe here: any of them turns off llama.cpp's own fitting to the graphics card.
+  if (/qwen4/i.test(m.name)) full.push("--lazy-mode", "on");
+  if (m.mmproj) full.push("--mmproj", m.mmproj);
+  return { full, minimal };
+}
+
+/** Settings worked out by the model browser, by file. */
+const settingsFile = () => path.join(process.env.TOKENCODE_HOME ?? path.join(home, ".tokencode"), "model-settings.json");
+export function modelSettings(): Record<string, { context: number }> {
+  try { return JSON.parse(fs.readFileSync(settingsFile(), "utf8")) ?? {}; } catch { return {}; }
+}
+export function saveSettings(file: string, s: { context: number }): void {
+  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+  fs.writeFileSync(settingsFile(), JSON.stringify({ ...modelSettings(), [file]: s }, null, 2));
+}
+
+const stateFile = () => path.join(home, ".tokencode", "last-model.json");
+export function rememberModel(engine: string, model: string) {
+  try {
+    fs.mkdirSync(path.dirname(stateFile()), { recursive: true });
+    fs.writeFileSync(stateFile(), JSON.stringify({ engine, model }));
+  } catch { /* only a convenience */ }
+}
+export function lastModel(): { engine: string; model: string } | null {
+  try { return JSON.parse(fs.readFileSync(stateFile(), "utf8")); } catch { return null; }
+}
+
+/** The last one used; otherwise the largest that fits in memory with room to spare. */
+export function pickModel(models: LocalModel[], last = lastModel()?.model, ram = os.totalmem()): LocalModel | undefined {
+  const bySize = [...models].sort((a, b) => b.bytes - a.bytes);
+  return models.find((m) => m.name === last) ?? bySize.find((m) => m.bytes < ram * 0.8) ?? bySize.at(-1);
+}

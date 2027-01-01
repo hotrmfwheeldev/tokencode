@@ -1,0 +1,183 @@
+/**
+ * tokencode tests — full agent loop against the mock server: batching,
+ * auto-continuation, wave ordering, error recovery, max steps.
+ */
+import { describe, test, expect } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { makeEngine, rmTree, type EngineHandle, makeTmpProject } from "./helpers";
+import type { MockChunk } from "./mock-server";
+
+function scenario(): (body: any, state: { bodies: any[]; count: number }) => MockChunk[] {
+  return (_body, state) => {
+    const n = state.count;
+    if (n === 1) {
+      // Step 1: batched reads in ONE response (2 parallel reads)
+      return [
+        { content: "Inspecting files.\n" },
+        { tool: { index: 0, id: "c_read1", name: "read_file", args: '{"path": "src/index.ts"}' } },
+        { tool: { index: 1, id: "c_read2", name: "read_file", args: '{"path": "src/util.ts"}' } },
+        { finish: "tool_calls" },
+      ];
+    }
+    if (n === 2) {
+      // Step 2: write + shell verification (shell must observe the write)
+      return [
+        { content: "Writing and verifying.\n" },
+        { tool: { index: 0, id: "c_edit", name: "edit_file", args: JSON.stringify({ path: "src/feature.ts", content: "export const feature = 42;\n" }) } },
+        { tool: { index: 1, id: "c_shell", name: "run_shell", args: JSON.stringify({ command: "cat src/feature.ts" }) } },
+        { finish: "tool_calls" },
+      ];
+    }
+    return [
+      { content: "Done. Created src/feature.ts with feature = 42 and verified it via shell (exit 0)." },
+      { usage: { prompt_tokens: 1234, completion_tokens: 30 } },
+      { finish: "stop" },
+    ];
+  };
+}
+
+async function withEngine(
+  handler: (body: any, state: { bodies: any[]; count: number }) => MockChunk[],
+  cfgOverrides: Record<string, unknown> | undefined,
+  fn: (h: EngineHandle) => Promise<void>
+) {
+  const h = await makeEngine({ handler: handler as any, cfgOverrides: cfgOverrides as any });
+  try {
+    await fn(h);
+  } finally {
+    h.jobs.disposeAll();
+    h.closeMock();
+    await rmTree(h.root);
+  }
+}
+
+describe("agent loop", () => {
+  test("completes a full task with batched reads, write+shell wave, and honest summary", async () => {
+    await withEngine(scenario(), undefined, async (h) => {
+      const result = await h.agent.runTurn("add a feature module", h.ctxMgr);
+      expect(result.cancelled).toBe(false);
+      expect(result.error).toBeUndefined();
+      expect(result.steps).toBe(3);
+      expect(result.toolOps).toBe(4); // 2 reads + edit + shell
+      expect(result.finalText).toContain("Done");
+
+      // file actually created
+      expect(fs.readFileSync(path.join(h.root, "src/feature.ts"), "utf8")).toContain("feature = 42");
+
+      // wave ordering: shell result (tool msg for c_shell) contains the edited content
+      const toolMsgs = h.ctxMgr.all().filter((m) => m.kind === "tool");
+      const shellMsg = toolMsgs.find((m) => m.msg.tool_call_id === "c_shell");
+      expect(shellMsg).toBeDefined();
+      expect(shellMsg!.msg.content).toContain("feature = 42");
+
+      // every tool result pairs with its nearest preceding assistant tool_call
+      // (batched calls produce several consecutive tool messages under ONE
+      // assistant message — the standard OpenAI shape)
+      const msgsAll = h.ctxMgr.all();
+      for (let i = 0; i < msgsAll.length; i++) {
+        const m = msgsAll[i];
+        if (m.kind === "tool") {
+          let j = i - 1;
+          while (j >= 0 && msgsAll[j].kind !== "assistant") j--;
+          expect(j).toBeGreaterThanOrEqual(0);
+          const prev = msgsAll[j];
+          expect(prev.msg.tool_calls?.some((tc) => tc.id === m.msg.tool_call_id), `pairing at ${i} for ${m.msg.tool_call_id}`).toBe(true);
+        }
+      }
+
+      // metrics
+      const snap = h.metrics.snapshot();
+      expect(snap.requests).toBe(3);
+      expect(snap.toolOps).toBe(4);
+      expect(snap.peakConcurrency).toBeGreaterThanOrEqual(2); // reads ran in parallel
+      expect(snap.promptTokensLast).toBe(1234);
+
+      // mock server saw tool results appended in request 2's messages
+      const secondBody = h.mockState.bodies[1];
+      const roles = secondBody.messages.map((m: any) => m.role);
+      expect(roles.filter((r: string) => r === "tool").length).toBe(2);
+    });
+  });
+
+  test("malformed tool arguments recover without crashing the loop", async () => {
+    const handler = (_body: any, state: { count: number }): MockChunk[] => {
+      if (state.count === 1) {
+        return [
+          { tool: { index: 0, id: "bad", name: "read_file", args: '{"path": broken' } },
+          { tool: { index: 1, id: "good", name: "read_file", args: '{"path": "src/index.ts"}' } },
+          { finish: "tool_calls" },
+        ];
+      }
+      return [{ content: "Recovered and answered." }, { finish: "stop" }];
+    };
+    await withEngine(handler, undefined, async (h) => {
+      const result = await h.agent.runTurn("do a thing", h.ctxMgr);
+      expect(result.error).toBeUndefined();
+      expect(result.steps).toBe(2);
+      expect(result.finalText).toContain("Recovered");
+      const toolMsgs = h.ctxMgr.all().filter((m) => m.kind === "tool");
+      const badMsg = toolMsgs.find((m) => m.msg.tool_call_id === "bad");
+      expect(badMsg!.msg.content).toContain("ERROR");
+      expect(badMsg!.msg.content).toContain("invalid JSON arguments");
+    });
+  });
+
+  test("max steps stops the turn honestly", async () => {
+    // vary the args each request so the repeat-call loop guard does not fire
+    // first — this isolates the max-steps behavior.
+    const handler = (_body: any, state: { count: number }): MockChunk[] => [
+      { tool: { index: 0, id: `loop_call_${state.count}`, name: "read_file", args: JSON.stringify({ path: "src/index.ts", offset: state.count }) } },
+      { finish: "tool_calls" },
+    ];
+    await withEngine(handler, { maxSteps: 4 }, async (h) => {
+      const result = await h.agent.runTurn("endless task", h.ctxMgr);
+      expect(result.steps).toBe(4);
+      // an explicit note exists for the model/user
+      expect(h.ctxMgr.all().some((m) => m.kind === "note" && m.msg.content.includes("max steps"))).toBe(true);
+      expect(result.error).toBeUndefined();
+    });
+  });
+
+  test("fallback text tool calls drive the loop when the API returns none", async () => {
+    const handler = (_body: any, state: { count: number }): MockChunk[] => {
+      if (state.count === 1) {
+        return [
+          {
+            content:
+              "Checking.\n<tool_call>\n{\"name\": \"run_shell\", \"arguments\": {\"command\": \"echo fallback-ok\"}}\n</tool_call>",
+          },
+          { finish: "stop" },
+        ];
+      }
+      return [{ content: "All done via fallback protocol." }, { finish: "stop" }];
+    };
+    await withEngine(handler, undefined, async (h) => {
+      const result = await h.agent.runTurn("use fallback", h.ctxMgr);
+      expect(result.steps).toBe(2);
+      expect(result.toolOps).toBe(1);
+      const toolMsgs = h.ctxMgr.all().filter((m) => m.kind === "tool");
+      expect(toolMsgs[0].msg.content).toContain("fallback-ok");
+      // the assistant message records the tool_call for API validity
+      const assistant = h.ctxMgr.all().filter((m) => m.kind === "assistant");
+      expect(assistant[0].msg.tool_calls?.length).toBe(1);
+    });
+  });
+
+  test("second turn keeps system+env prefix and appends (KV-cache friendly shape)", async () => {
+    await withEngine(scenario(), undefined, async (h) => {
+      await h.agent.runTurn("task one", h.ctxMgr);
+      const msgsAfterTurn1 = h.ctxMgr.messages().length;
+      h.repo.markDirty();
+      // repo map unchanged (same files) → env message stays identical
+      await h.agent.runTurn("task two", h.ctxMgr);
+      const msgs = h.ctxMgr.messages();
+      expect(msgs.length).toBeGreaterThan(msgsAfterTurn1);
+      expect(msgs[0].role).toBe("system");
+      expect(msgs[1].role).toBe("system");
+      expect(msgs[1].content).toContain("<repo_map>");
+      // prefix from turn 1 unchanged
+      expect(msgs[2].content).toBe("task one");
+    });
+  });
+});

@@ -1,0 +1,49 @@
+# tokencode: handoff notes
+
+Called forge until December 2026. `adoptOldFolders` moves the old settings folders on first start.
+Logo sources: `assets/*.svg`. `tokencode.ico` is made from `icon.svg`; the page has its own copy (`#logo` and the tab icon).
+
+Local coding agent (Bun + TypeScript) for llama.cpp and other OpenAI-compatible engines, with a
+terminal UI and a browser UI (`--gui`). Target machine: 8 GB VRAM, 16 GB RAM, Qwen4-35B-A3B,
+2-bit quant (the owner believes). Goal: the most completed coding work per minute.
+
+## Commands
+    bun install
+    bun test              # set TOKENCODE_HOME to a temp dir, or some tests write to ~/.tokencode
+    bun x tsc --noEmit
+    bun run selftest
+    installer/build.sh    # dist/tokencode-setup.exe; needs bash, curl, unzip, makensis
+
+See README.md for features.
+
+## Never verified
+- The Windows build and installer have only run in Wine: install, start the browser UI, uninstall. Not on Windows (folder picker, taskkill,
+  Git Bash/cmd quoting, bundled Vulkan llama.cpp b13806, shutdown on console close).
+- Real model: one small task only (Inkling 2 Mini UD-IQ1_S, llama.cpp b13806, Linux, no graphics card). Never
+  Qwen4 or Muse Glimmer, a graphics card, Atomic Chat or Strata.
+- Image input to a vision model was tested with a mock only.
+- Screen control: capture, focus, clicks and typing were tested in Wine only. Listing controls (UI
+  Automation) and starting apps from the Start menu are compile-checked only, as is building with csc.exe.
+- `rough_cut` timelines have not been imported into Premiere Pro or Resolve.
+- Model browser: graphics card detection (`llama-server --list-devices`) has not run on a PC with a card. Speed
+  estimates are rough: 9 tokens/s estimated, 2 measured on a 4-core cloud machine. Memory estimates matched
+  llama-fit-params within 3 MB for that model.
+- Basalt: setup, self-check, configs and its server in mock mode were run on Linux without a card. Never with a
+  model, a card or on Windows. Which file fits comes from its guides, not from a measurement.
+- Benchmark: run with scripted models only, never a real one.
+- Updates: tested against a fake release server. Never with a real GitHub release or on Windows.
+- No speed or success-rate comparison with OpenCode.
+
+## Next, in order
+1. Run it on the real PC with one small task; fix what breaks.
+2. Settings screen for launch commands, model folders and context size. Decide on temperature: tokencode sends 0.2,
+   while the model files recommend 1.0 (`general.sampling.temp`).
+3. Per-project `.tokencode.json` and job lists when switching projects.
+
+## Keep
+- A project's config must not set endpoint, apiKey, shell, approval, verify, engines or model paths.
+- File tools stay inside the project, symlinks included.
+- Screen control stays off by default, works only with a local model, and never touches tokencode's own page
+  (`helper.cs` and `gui.html` share the title "tokencode control").
+- The update source is fixed in `package.json` at build time; no config may change it.
+- Destructive commands ask first. It is a pattern check, not a sandbox.

@@ -1,0 +1,141 @@
+/**
+ * tokencode — read_file tool.
+ *
+ * Reads text files with 1-based line numbers, optional ranges, and optional
+ * multi-file mode (`paths`) so the model can bulk-read in ONE tool call.
+ * Binary files are refused. Output is capped (lines + chars).
+ */
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import type { ToolContext, ToolDef, ToolResult } from "../types";
+import { fmtBytes, headTail, isBinarySample, numberLines, relTo, safeResolve } from "../util";
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+export interface ReadOutputLine {
+  path: string;
+  body: string;
+}
+
+async function readSingleFile(absPath: string, root: string, offset: number, limit: number): Promise<ToolResult> {
+  let stat;
+  try {
+    stat = await fsp.stat(absPath);
+  } catch (err: any) {
+    if (err?.code === "ENOENT") {
+      const dir = path.dirname(absPath);
+      const base = path.basename(absPath);
+      let hint = "";
+      try {
+        const siblings = await fsp.readdir(dir);
+        const near = siblings.filter((s) => s.toLowerCase().includes(base.slice(0, 4).toLowerCase())).slice(0, 3);
+        if (near.length) hint = ` similar: ${near.join(", ")}`;
+      } catch {
+        /* ignore */
+      }
+      return { ok: false, output: `file not found: ${relTo(root, absPath)}${hint}` };
+    }
+    return { ok: false, output: `cannot stat ${relTo(root, absPath)}: ${err?.message ?? err}` };
+  }
+  if (stat.isDirectory()) {
+    return { ok: false, output: `${relTo(root, absPath)} is a directory — use search_code or run_shell 'ls' instead` };
+  }
+  if (stat.size > MAX_FILE_BYTES) {
+    return {
+      ok: false,
+      output: `${relTo(root, absPath)} is ${fmtBytes(stat.size)} (limit ${fmtBytes(MAX_FILE_BYTES)}). Use a line range via offset/limit instead.`,
+    };
+  }
+  const buf = await fsp.readFile(absPath);
+  if (isBinarySample(buf)) {
+    return { ok: false, output: `${relTo(root, absPath)} looks binary — read_file only handles text files` };
+  }
+  const allLines = buf.toString("utf8").split("\n");
+  // A trailing newline produces a final empty element; drop it for display.
+  if (allLines.length > 0 && allLines[allLines.length - 1] === "") allLines.pop();
+  const total = allLines.length;
+
+  const start = Math.max(1, Math.floor(offset || 1));
+  const end = Math.min(total, start + limit - 1);
+  if (start > total) {
+    return {
+      ok: false,
+      output: `offset ${start} is beyond end of file (${total} lines) in ${relTo(root, absPath)}`,
+    };
+  }
+  const slice = allLines.slice(start - 1, end);
+  const body = numberLines(slice, start);
+  const shown = { text: body, truncated: false };
+  const capped = headTail(shown.text, 60_000);
+  const header = `${relTo(root, absPath)} · ${total} lines · ${fmtBytes(stat.size)} · showing ${start}-${end}`;
+  const footer = end < total ? `\n[truncated — use offset ${end + 1} to continue]` : "";
+  return {
+    ok: true,
+    output: `${header}\n${capped.text}${footer}`,
+    meta: { path: relTo(root, absPath), totalLines: total, from: start, to: end },
+  };
+}
+
+export const readFileTool: ToolDef = {
+  name: "read_file",
+  description:
+    "Read one or more text files with 1-based line numbers. Pass `path` for a single file or `paths` to read several files in one call (more efficient). Use offset/limit for ranges instead of re-reading whole files.",
+  kind: "read",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "File path relative to the workspace root." },
+      paths: {
+        type: "array",
+        items: { type: "string" },
+        description: "Multiple file paths to read in one call (preferred for bulk inspection).",
+      },
+      offset: { type: "integer", description: "1-based line to start from (default 1)." },
+      limit: { type: "integer", description: "Maximum lines to return (default 2000)." },
+    },
+  },
+  paths(args) {
+    if (Array.isArray(args?.paths)) return args.paths.filter((p: unknown) => typeof p === "string");
+    return typeof args?.path === "string" ? [args.path] : [];
+  },
+  async run(args: any, ctx: ToolContext): Promise<ToolResult> {
+    const limit = Math.min(Math.max(1, Math.floor(args?.limit ?? ctx.cfg.readLineCap)), ctx.cfg.readLineCap);
+    const offset = Math.max(1, Math.floor(args?.offset ?? 1));
+
+    if (Array.isArray(args?.paths) && args.paths.length > 0) {
+      const list: string[] = args.paths.slice(0, 20); // hard cap: one call = up to 20 files
+      const resolved: string[] = [];
+      for (const p of list) {
+        if (typeof p !== "string" || p.trim() === "") continue;
+        try {
+          resolved.push(safeResolve(ctx.root, p, { mustExist: false }));
+        } catch (err: any) {
+          return { ok: false, output: `invalid path "${p}": ${err?.message ?? err}` };
+        }
+      }
+      if (resolved.length === 0) return { ok: false, output: "paths array contained no valid strings" };
+      const results = await Promise.all(
+        resolved.map((p) => readSingleFile(p, ctx.root, offset, limit).catch((e) => ({ ok: false, output: `read failed: ${e?.message ?? e}` })))
+      );
+      const okCount = results.filter((r) => r.ok).length;
+      const body = results.map((r) => r.output).join("\n\n");
+      return {
+        ok: okCount === results.length,
+        output: `read ${resolved.length} files (${okCount} ok):\n\n${body}`,
+        meta: { files: resolved.length, ok: okCount },
+      };
+    }
+
+    if (typeof args?.path !== "string") {
+      return { ok: false, output: "read_file requires `path` (string) or `paths` (string[])" };
+    }
+    let abs: string;
+    try {
+      abs = safeResolve(ctx.root, args.path, { mustExist: false });
+    } catch (err: any) {
+      return { ok: false, output: err?.message ?? String(err) };
+    }
+    return readSingleFile(abs, ctx.root, offset, limit);
+  },
+};

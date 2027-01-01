@@ -1,0 +1,367 @@
+/** Local browser interface. Bound to 127.0.0.1, protected by a per-run token and a Host check. */
+import fs from "node:fs";
+import type { Agent, AgentUI } from "./agent";
+import type { ContextManager } from "./context";
+import type { JobManager } from "./jobs";
+import type { ScreenControl } from "./screen";
+import { choices, currentEngine, rescan, selectModel } from "./engines";
+import { FEATURED, type Goal, type Hub } from "./hub";
+import { active } from "./launcher";
+import { saveVerify, suggestVerify } from "./speed";
+import { addProject, deleteChat, listChats, loadChat, newId, projects, saveChat } from "./chats";
+import { pickFolder } from "./app";
+import { benchmark, keep, results, TASKS, type Progress } from "./bench";
+import type { Updater } from "./update";
+import { riskOf } from "./tools/risk";
+import type { Config } from "./types";
+import { IMAGE_TYPES, listProject } from "./tools/extra";
+import { safeResolve } from "./util";
+import page from "./gui.html" with { type: "text" };
+
+export class WebUI implements AgentUI {
+  private clients = new Set<(data: string) => void>();
+  private history: string[] = [];
+  private approvals = new Map<number, (ok: boolean) => void>();
+  private next = 0;
+
+  send(type: string, data: object = {}): void {
+    const line = JSON.stringify({ type, ...data });
+    // Store streamed text as one entry, not thousands of fragments.
+    const last = this.history.at(-1);
+    const prefix = `{"type":"${type}","text":"`;
+    if ((type === "text" || type === "thinking") && last?.startsWith(prefix)) {
+      this.history[this.history.length - 1] = last.slice(0, -2) + line.slice(prefix.length);
+    } else this.history.push(line);
+    if (this.history.length > 3000) this.history.shift();
+    for (const client of this.clients) client(line);
+  }
+  subscribe(client: (data: string) => void): () => void {
+    for (const line of this.history) client(line);
+    this.clients.add(client);
+    return () => this.clients.delete(client);
+  }
+  reset(history: string[] = [], root?: string): void {
+    this.history = [];
+    this.send("reset");
+    if (root) this.send("chat", { root }); // clears panels before the history refills them
+    for (const line of history) {
+      this.history.push(line);
+      for (const client of this.clients) client(line);
+    }
+  }
+  transcript(): string[] {
+    return this.history.filter((l) => !l.startsWith('{"type":"reset"') && !l.startsWith('{"type":"chat"'));
+  }
+  answer(id: number, ok: boolean): void {
+    this.approvals.get(id)?.(ok);
+  }
+  approve(command: string, reason: string, signal: AbortSignal): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (signal.aborted) return resolve(false);
+      const id = ++this.next;
+      const done = (ok: boolean) => {
+        this.approvals.delete(id);
+        signal.removeEventListener("abort", deny);
+        this.send("answered", { id, ok });
+        resolve(ok);
+      };
+      const deny = () => done(false);
+      signal.addEventListener("abort", deny, { once: true });
+      this.approvals.set(id, done);
+      this.send("approval", { id, command, reason });
+    });
+  }
+
+  streamDelta(text: string) { this.send("text", { text }); }
+  reasoningDelta(text: string) { this.send("thinking", { text }); }
+  streamEnd(info: { tokensPerSec: number; ttftMs: number | null; contextTokens: number | null }) { this.send("stats", info); }
+  image(path: string) { this.send("image", { path }); }
+  note(text: string) { this.send("note", { text }); }
+  queueNote(text: string) { this.send("note", { text }); }
+  warn(text: string) { this.send("note", { text }); }
+  error(text: string) { this.send("error", { text }); }
+  flushNotes() {}
+  batchStart(total: number) { this.send("batch", { total }); }
+  batchEnd() {}
+  toolStart(name: string, target: string) { this.send("tool", { name, target }); }
+  toolEnd(name: string, target: string, ms: number, ok: boolean, brief: string) { this.send("toolend", { name, target, ms, ok, brief }); }
+  detail(_id: string, result: { output: string; meta?: unknown }, target: string) {
+    const meta = result.meta as { diff?: string; path?: string } | undefined;
+    if (meta?.diff) this.send("diff", { path: meta.path, diff: meta.diff });
+    this.send("output", { target, output: result.output.slice(0, 8000) });
+  }
+}
+
+interface Deps { agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Config; root: string; port: number; openProject?: (root: string) => Promise<void>; autoload?: { engine: string; model: string } | null; notice?: string; screen?: ScreenControl; hub?: Hub; updater?: Updater; quit?: () => void }
+
+export function startGui(ui: WebUI, d: Deps): string {
+  const token = crypto.randomUUID().replaceAll("-", "");
+  let running = false;
+  let chatId = newId();
+  let title = "";
+  try { d.root = addProject(d.root); } catch { /* unusual folder: chats still work */ }
+
+  const save = () => {
+    if (!title) return; // nothing was said yet
+    try {
+      saveChat({ id: chatId, root: d.root, title, updated: Date.now(), context: d.ctx.snapshot(), events: ui.transcript() });
+    } catch (e: any) {
+      ui.note(`Could not save this chat: ${e.message}`);
+    }
+  };
+  /** Start a new chat in a project, or reopen a saved one. */
+  const switchTo = async (root: string, id?: string) => {
+    const chat = id ? loadChat(id) : null;
+    if (id && !chat) throw new Error("that chat no longer exists");
+    const target = chat?.root ?? root;
+    if (!projects().includes(target)) throw new Error("unknown project folder");
+    if (target !== d.root) {
+      await d.openProject?.(target);
+      d.root = target;
+    }
+    addProject(target);
+    d.ctx.resetConversation();
+    if (chat) d.ctx.restore(chat.context as any);
+    chatId = chat?.id ?? newId();
+    title = chat?.title ?? "";
+    ui.reset(chat?.events, d.root);
+  };
+  const goalOf = (g: unknown): Goal => (["accuracy", "speed", "context"].includes(String(g)) ? (g as Goal) : "balanced");
+  const contextLimit = () => (d.cfg.autoContext ? Infinity : d.cfg.maxContextTokens);
+  let loading: AbortController | null = null;
+  let bench: Progress | null = null;
+  let benchNote = "";
+  /** Each model in turn, then back to the one that was in use. */
+  const runBench = async (models: { engine: string; model: string }[]) => {
+    const stop = (loading = new AbortController()), steps = TASKS.length + 1, run = active();
+    const before = run ? { engine: run.engine, model: run.profile } : { engine: currentEngine(d.cfg), model: d.cfg.model };
+    running = true;
+    benchNote = "";
+    ui.send("busy");
+    const total = models.length * steps;
+    try {
+      for (const [i, m] of models.entries()) {
+        const at = (step: string, done = 0) => { bench = { model: m.model, step, done: i * steps + done, total }; };
+        at("Loading the model");
+        try {
+          await selectModel(d.cfg, m.engine, m.model, { signal: stop.signal });
+          keep(await benchmark(d.cfg, m, stop.signal, at));
+        } catch (e: any) {
+          if (stop.signal.aborted) throw e;
+          keep({ ...m, at: Date.now(), context: 0, text: 0, code: 0, tasks: [], passed: 0, total: TASKS.length, ms: 0, error: String(e.message).slice(0, 300) });
+        }
+      }
+    } catch (e: any) {
+      benchNote = stop.signal.aborted ? "Stopped. Models that had finished are kept." : String(e.message);
+    }
+    bench = { model: before.model, step: "Loading the model you were using", done: total, total };
+    loading = new AbortController();
+    await selectModel(d.cfg, before.engine, before.model, { signal: loading.signal }).catch(() => {}); // it may not have been running
+    bench = null;
+    loading = null;
+    running = false;
+    ui.send("done");
+  };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: d.port,
+    idleTimeout: 0,
+    maxRequestBodySize: 24 * 1024 * 1024,
+    async fetch(req) {
+      const url = new URL(req.url);
+      // Host check blocks DNS rebinding; the token blocks other pages and local users.
+      if (!["127.0.0.1", "localhost"].includes(url.hostname)) return new Response("forbidden", { status: 403 });
+      if (url.pathname === "/") {
+        return new Response(page as unknown as string, {
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "referrer-policy": "no-referrer",
+            "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:",
+          },
+        });
+      }
+      if ((req.headers.get("x-token") ?? url.searchParams.get("t")) !== token) return new Response("forbidden", { status: 403 });
+
+      if (url.pathname === "/events") {
+        let off = () => {};
+        return new Response(new ReadableStream({
+          start(c) {
+            const enc = new TextEncoder();
+            off = ui.subscribe((line) => c.enqueue(enc.encode(`data: ${line}\n\n`)));
+            c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "hello", model: d.cfg.model, root: d.root, vision: d.cfg.vision, running })}\n\n`));
+          },
+          cancel() { off(); },
+        }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+      }
+      if (url.pathname === "/files") return Response.json(listProject(d.root, "**/*", 1500));
+      if (url.pathname === "/file") {
+        try {
+          const path = safeResolve(d.root, url.searchParams.get("path") ?? "", { mustExist: true });
+          const type = IMAGE_TYPES[path.split(".").pop()!.toLowerCase()];
+          const size = fs.statSync(path).size;
+          if (size > (type ? 8_000_000 : 400_000)) return new Response("File is too large to preview.", { status: 413 });
+          return new Response(Bun.file(path), {
+            headers: {
+              "content-type": type ?? "text/plain; charset=utf-8",
+              "x-content-type-options": "nosniff",
+              // An SVG opened directly must not run scripts with this origin.
+              "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            },
+          });
+        } catch {
+          return new Response("Cannot open that file.", { status: 404 });
+        }
+      }
+      if (url.pathname === "/engines") {
+        const run = active();
+        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: d.cfg.maxContextTokens, list: await choices(d.cfg) });
+      }
+      if (url.pathname === "/verify" && req.method === "GET") return Response.json({ command: d.cfg.verify ?? "", suggestion: suggestVerify(d.root) });
+      if (d.hub && url.pathname.startsWith("/hub/") && req.method === "GET") {
+        try {
+          const goal = goalOf(url.searchParams.get("goal"));
+          if (url.pathname === "/hub/info") return Response.json({ machine: await d.hub.machine(), featured: FEATURED, server: d.hub.ready() });
+          if (url.pathname === "/hub/progress") return Response.json(d.hub.progress);
+          if (url.pathname === "/hub/search") return Response.json(await d.hub.search(url.searchParams.get("q") ?? ""));
+          if (url.pathname === "/hub/plan") return Response.json(await d.hub.plan((url.searchParams.get("repos") ?? "").split(",").slice(0, 4), goal, contextLimit()));
+        } catch (e: any) {
+          return new Response(e.message, { status: 502 });
+        }
+      }
+      if (url.pathname === "/bench" && req.method === "GET") {
+        const list = bench ? [] : (await choices(d.cfg)).flatMap((e) => (e.models ?? []).map((model) => ({ engine: e.name, model })));
+        return Response.json({ progress: bench, note: benchNote, busy: running && !bench, models: list, results: results(), tasks: TASKS.map((t) => t.name) });
+      }
+      if (url.pathname === "/update" && req.method === "GET") return Response.json(d.updater?.state() ?? null);
+      if (url.pathname === "/undo" && req.method === "GET") return Response.json(running ? null : d.agent.undoable());
+      if (url.pathname === "/screen" && req.method === "GET") return Response.json({ available: d.screen?.available ?? false, on: d.screen?.on ?? false, vision: d.cfg.vision });
+      if (url.pathname === "/chats") {
+        const chats = listChats();
+        return Response.json({ current: chatId, root: d.root, projects: projects().map((root) => ({ root, chats: chats.filter((c) => c.root === root) })) });
+      }
+      if (url.pathname === "/jobs") {
+        return Response.json(d.jobs.list().filter((j) => j.source !== "shell").map((j) => ({ id: j.id, command: j.command, status: j.status, output: d.jobs.tail(j.id, "both", 2000) })));
+      }
+      if (req.method !== "POST") return new Response("not found", { status: 404 });
+      const body = (await req.json().catch(() => null)) as any;
+      if (!body) return new Response("bad request", { status: 400 });
+      if (url.pathname === "/approve") ui.answer(Number(body.id), body.ok === true);
+      else if (url.pathname === "/cancel") {
+        loading?.abort();
+        d.agent.cancel();
+      }
+      else if (url.pathname === "/verify") {
+        const command = String(body.command ?? "").trim();
+        if (riskOf(command)) return new Response("That looks destructive; it will not be run automatically.", { status: 400 });
+        d.cfg.verify = command;
+        saveVerify(d.root, command);
+      }
+      else if (d.hub && url.pathname === "/hub/cancel") d.hub.cancel();
+      else if (d.hub && url.pathname === "/hub/download") {
+        if (d.hub.busy) return new Response("Another download is running.", { status: 409 });
+        void d.hub.install(String(body.repo), String(body.name), goalOf(body.goal), contextLimit()).then(async (m) => {
+          rescan(d.cfg);
+          if (running) ui.note(`${m.name} is ready. Choose it in the model menu.`);
+          else await load(m.engine ?? "local", m.name);
+        }).catch(() => {}); // the browser shows the reason from its progress
+      }
+      else if (url.pathname === "/screen") {
+        if (body.on !== true) {
+          if (d.screen?.on && running) d.agent.cancel();
+          d.screen?.disable();
+        } else {
+          if (running) return new Response("Wait for the current task to finish.", { status: 409 });
+          running = true;
+          try {
+            await d.screen!.enable();
+          } catch (e: any) {
+            return new Response(e.message, { status: 400 });
+          } finally {
+            running = false;
+          }
+        }
+        ui.send("screen", { on: d.screen?.on ?? false });
+      }
+      else if (url.pathname === "/undo") {
+        if (running) return new Response("Wait for the current task to finish, or press Stop.", { status: 409 });
+        try {
+          ui.note(d.agent.undo(d.ctx, String(body.id)));
+        } catch (e: any) {
+          return new Response(e.message, { status: 409 });
+        }
+        ui.send("done");
+        save();
+      }
+      else if (url.pathname === "/bench") {
+        if (running) return new Response("Wait for the current task to finish.", { status: 409 });
+        const known = await choices(d.cfg), asked = Array.isArray(body.models) ? body.models : [];
+        const models = known.flatMap((e) => (e.models ?? []).filter((m) => asked.some((a: any) => a?.engine === e.name && a?.model === m)).map((model) => ({ engine: e.name, model })));
+        if (!models.length) return new Response("Choose at least one model.", { status: 400 });
+        if (running) return new Response("Wait for the current task to finish.", { status: 409 }); // listing models took a moment
+        void runBench(models);
+      }
+      else if (url.pathname === "/update") {
+        if (running || d.hub?.busy) return new Response("Wait for the current task or download to finish.", { status: 409 });
+        if (!(await d.updater?.install())) return new Response("The update is not ready. Try again later.", { status: 409 });
+        setTimeout(() => d.quit?.(), 300); // after this reply
+      }
+      else if (url.pathname === "/kill") d.jobs.kill(String(body.id));
+      else if (url.pathname === "/model") {
+        if (running) return new Response("Wait for the current task to finish.", { status: 409 });
+        // Only names from your config are accepted here, never a URL or command from the page.
+        await load(String(body.engine), String(body.model ?? ""));
+      }
+      else if (["/chat/new", "/chat/open", "/chat/delete", "/project/add"].includes(url.pathname)) {
+        if (running) return new Response("Wait for the current task to finish, or press Stop.", { status: 409 });
+        running = true; // nothing may start while the project changes
+        try {
+          if (url.pathname === "/project/add") {
+            const folder = String(body.path ?? "").trim() || (process.platform === "win32" ? pickFolder() : "");
+            if (!folder) return new Response("Type a folder path.", { status: 400 });
+            await switchTo(addProject(folder));
+          } else if (url.pathname === "/chat/delete") {
+            deleteChat(String(body.id));
+            if (body.id === chatId) await switchTo(d.root);
+          } else await switchTo(String(body.root ?? d.root), url.pathname === "/chat/open" ? String(body.id) : undefined);
+        } catch (e: any) {
+          return new Response(e.message, { status: 400 });
+        } finally {
+          running = false;
+        }
+      } else if (url.pathname === "/send") {
+        const text = String(body.text ?? "").trim();
+        const images = (Array.isArray(body.images) ? body.images : []).filter((s: unknown) => typeof s === "string" && /^data:image\/(png|jpeg|gif|webp);base64,/.test(s)).slice(0, 4);
+        if (running) return new Response("busy", { status: 409 });
+        if (!text) return new Response("empty", { status: 400 });
+        running = true;
+        title ||= text.replace(/\s+/g, " ").slice(0, 60);
+        ui.send("user", { text, images });
+        if (images.length && !d.cfg.vision) ui.note("The model server has no vision support, so the image is shown here but not sent. Start llama-server with --mmproj.");
+        void d.agent.runTurn(text, d.ctx, undefined, images)
+          .then((r) => { if (r.error) ui.error(r.error); })
+          .catch((e) => ui.error(String(e?.message ?? e)))
+          .finally(() => { running = false; ui.send("done"); save(); });
+      } else return new Response("not found", { status: 404 });
+      return Response.json({ ok: true });
+    },
+  });
+  if (d.notice) ui.note(d.notice);
+  if (d.autoload) void load(d.autoload.engine, d.autoload.model);
+  return `http://127.0.0.1:${server.port}/?t=${token}`;
+
+  async function load(engine: string, model: string) {
+    running = true;
+    loading = new AbortController();
+    ui.send("busy");
+    try {
+      await selectModel(d.cfg, engine, model || undefined, { signal: loading.signal, status: (t) => ui.note(t) });
+      ui.note(`Ready: ${d.cfg.model} on ${d.cfg.engine}. The next reply processes the prompt from the start.`);
+    } catch (e: any) {
+      ui.error(e.message);
+    } finally {
+      running = false;
+      loading = null;
+      ui.send("done");
+    }
+  }
+}

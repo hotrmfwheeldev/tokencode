@@ -1,0 +1,43 @@
+// Parser for tool calls written as text, used when the server does not return structured tool_calls.
+// Accepts Qwen's XML form and Hermes-style JSON, both inside <tool_call> tags.
+import type { ToolCall } from "../types";
+
+export function parseTextCalls(text: string): { calls: ToolCall[]; rest: string; broken: boolean } {
+  const calls: ToolCall[] = [];
+  let rest = "", pos = 0, broken = false;
+  const open = /^[ \t]*<tool_call>/gm;
+  let m: RegExpExecArray | null;
+  while ((m = open.exec(text))) {
+    // Ignore examples quoted inside a fenced code block.
+    const fences = text.slice(pos, m.index).match(/^[ \t]*```/gm)?.length ?? 0;
+    if (fences % 2) continue;
+    const body = text.slice(open.lastIndex);
+    let name = "", args: Record<string, unknown> = {}, end = -1;
+    const xml = body.match(/^\s*<function=([\w.-]+)>/);
+    if (xml) {
+      name = xml[1]!;
+      let i = xml[0].length;
+      const param = /^\s*<parameter=([\w.-]+)>\n?([\s\S]*?)\n?<\/parameter>(?=\s*(?:<parameter=|<\/function>))/;
+      let p: RegExpMatchArray | null;
+      while ((p = body.slice(i).match(param))) { args[p[1]!] = p[2]!; i += p[0].length; }
+      const close = body.slice(i).match(/^\s*<\/function>\s*<\/tool_call>/);
+      if (close) end = i + close[0].length;
+    } else {
+      // Try each closing tag until the JSON parses: arguments may contain the tag itself.
+      for (let c = body.indexOf("</tool_call>"); c >= 0; c = body.indexOf("</tool_call>", c + 1)) {
+        try {
+          const j = JSON.parse(body.slice(0, c));
+          name = j.name; args = typeof j.arguments === "string" ? JSON.parse(j.arguments) : j.arguments ?? {};
+          end = c + "</tool_call>".length;
+          break;
+        } catch { /* try the next closing tag */ }
+      }
+    }
+    if (end < 0 || !name) { broken = true; continue; } // never execute a truncated call
+    rest += text.slice(pos, m.index);
+    pos = open.lastIndex + end;
+    open.lastIndex = pos;
+    calls.push({ id: `text_${Date.now().toString(36)}_${calls.length}`, name, args: JSON.stringify(args), source: "fallback" });
+  }
+  return { calls, rest: (rest + text.slice(pos)).trim(), broken };
+}

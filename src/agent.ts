@@ -1,0 +1,341 @@
+/**
+ * tokencode — the agent reasoning loop.
+ *
+ * Turn flow:
+ *   user message → [inference → tool calls → parallel execution → results →
+ *   automatic continuation] × maxSteps → summary
+ *
+ * The loop continues WITHOUT user input after tool results. Cancellation,
+ * repeated-call loop guards and compaction happen at safe points.
+ */
+import fs from "node:fs";
+import type { ChatMessage, Config, Logger, ToolCall, ToolContext, TurnResult } from "./types";
+import { InferError } from "./types";
+import type { Metrics } from "./metrics";
+import { InferenceClient } from "./inference/client";
+import { Scheduler, type SchedulerUI } from "./scheduler";
+import { ToolRegistry } from "./tools";
+import type { ContextManager } from "./context";
+import { RepoScanner, type RepoScan } from "./repo";
+import { IMAGE_TYPES } from "./tools/extra";
+import { condense } from "./tools/condense";
+import { attachment } from "./speed";
+import { buildEnvMessage, systemMessage } from "./prompt";
+import { fnv1a } from "./util";
+import { JobManager } from "./jobs";
+import { LockManager } from "./locks";
+import { EditLog, describeUndo } from "./undo";
+
+export interface AgentUI extends SchedulerUI {
+  streamDelta(text: string): void;
+  reasoningDelta(text: string): void;
+  streamEnd(info: { ttftMs: number | null; tokensOut: number; tokensPerSec: number; finishReason: string; contextTokens: number | null; steps: number }): void;
+  note(text: string): void;
+  queueNote(text: string): void;
+  flushNotes(): void;
+  warn(text: string): void;
+  error(text: string): void;
+  approve?(command: string, reason: string, signal: AbortSignal): Promise<boolean>;
+  image?(path: string): void;
+}
+
+export interface AgentDeps {
+  cfg: Config;
+  client: InferenceClient;
+  registry: ToolRegistry;
+  scheduler: Scheduler;
+  jobs: JobManager;
+  locks: LockManager;
+  metrics: Metrics;
+  repo: RepoScanner;
+  log: Logger;
+}
+
+export class Agent {
+  private controller: AbortController | null = null;
+  private lastSig = "";
+  private lastSigCount = 0;
+  /** Edits of the last task that changed files. */
+  private edits: EditLog | null = null;
+
+  constructor(private deps: AgentDeps, private ui: AgentUI) {}
+
+  get busy(): boolean {
+    return this.controller !== null;
+  }
+
+  cancel(): void {
+    this.controller?.abort();
+  }
+
+  /** What undo would take back in the open project, or null. */
+  undoable(): { id: string; files: ReturnType<EditLog["list"]> } | null {
+    const root = this.deps.repo.current?.root;
+    if (this.busy || !this.edits?.size || !root || fs.realpathSync.native(root) !== this.edits.root) return null;
+    return { id: this.edits.id, files: this.edits.list() };
+  }
+
+  /** Take back the last task's edits and tell the model. Returns a message for the user. */
+  undo(ctxMgr: ContextManager, id?: string): string {
+    const target = this.undoable();
+    if (!target) throw new Error("There are no edits to undo.");
+    if (id !== undefined && id !== target.id) throw new Error("A newer task has run since. Press Undo again.");
+    const result = this.edits!.undo();
+    this.deps.repo.markDirty();
+    this.deps.log.event("undo", result);
+    if (result.restored.length) {
+      ctxMgr.addNote(`the user undid your edits. These files are back to how they were before that task: ${result.restored.join(", ")}. Read them again before editing.`);
+    }
+    return describeUndo(result);
+  }
+
+  /** Wire the context manager (kept separate to ease testing). */
+  /** The user's own check, run after edits so it costs no extra model request. */
+  private async verify(ctx: ToolContext, ctxMgr: ContextManager): Promise<void> {
+    const command = ctx.cfg.verify;
+    this.ui.toolStart("verify", command);
+    const started = Date.now();
+    let ok = false;
+    let output = "";
+    try {
+      const view = ctx.jobs.spawn(command, ctx.root, { source: "shell", timeoutMs: ctx.cfg.shellTimeoutMs });
+      const { job, finished } = await ctx.jobs.wait(view.id, ctx.cfg.shellTimeoutMs, ctx.signal);
+      if (!finished) ctx.jobs.kill(view.id, "SIGKILL");
+      ok = finished && job.status === "done";
+      output = condense(command, ctx.jobs.tail(view.id, "both", 20_000)).slice(ok ? -400 : -5000);
+    } catch (err: any) {
+      output = String(err?.message ?? err);
+    }
+    this.ui.toolEnd("verify", command, Date.now() - started, ok, ok ? "passed" : "failed");
+    ctx.markRepoDirty();
+    if (!ctx.signal.aborted) ctxMgr.addNote(`ran \`${command}\` after your edits: ${ok ? "PASSED. Do not run it again." : "FAILED. Fix the cause."}\n${output}`);
+  }
+
+  async runTurn(userText: string, ctxMgr: ContextManager, ctxOverrides?: Partial<ToolContext>, images?: string[]): Promise<TurnResult> {
+    const { cfg, client, registry, scheduler, jobs, locks, metrics, repo, log } = this.deps;
+    const wallStart = Date.now();
+    const controller = new AbortController();
+    this.controller = controller;
+    this.lastSig = "";
+    this.lastSigCount = 0;
+
+    let steps = 0;
+    let toolOps = 0;
+    let cancelled = false;
+    let truncated = false;
+    let finalText = "";
+    let error: string | undefined;
+    let overflowRetries = 0;
+
+    const root = ctxOverrides?.root ?? repo.current?.root ?? process.cwd();
+    const edits = new EditLog(root);
+    const toolCtx: ToolContext = {
+      root,
+      recordEdit: (abs, before, mode) => edits.record(abs, before, mode),
+      cfg,
+      jobs,
+      locks,
+      metrics,
+      log,
+      signal: controller.signal,
+      approve: (command, reason) => this.ui.approve?.(command, reason, controller.signal) ?? Promise.resolve(false),
+      markRepoDirty: () => repo.markDirty(),
+      ...ctxOverrides,
+    };
+
+    try {
+      // Refresh the repo map if tools changed files since the last turn.
+      const fresh: RepoScan | null = await repo.refreshIfDirty();
+      if (fresh) {
+        ctxMgr.setEnv(buildEnvMessage(cfg, fresh));
+        this.ui.note("repo map refreshed");
+      }
+
+      ctxMgr.addUser(userText, cfg.vision ? images : undefined);
+      const attached = attachment(toolCtx.root, userText);
+      if (attached) ctxMgr.addNote(attached);
+
+      const system = systemMessage(cfg, cfg.fallbackToolParse);
+      if (ctxMgr.all().length === 0 || (ctxMgr.all()[0] as any)?.kind !== "system") {
+        ctxMgr.setSystem(system);
+      }
+
+      for (let step = 1; step <= cfg.maxSteps; step++) {
+        if (controller.signal.aborted) {
+          cancelled = true;
+          break;
+        }
+        steps = step;
+        ctxMgr.bumpStep();
+
+        const ctxTokens = ctxMgr.tokens();
+        metrics.recordContext(ctxTokens);
+
+        let res;
+        try {
+          res = await client.chat({
+            messages: ctxMgr.messages(),
+            tools: registry.toOpenAI(),
+            signal: controller.signal,
+            onContent: (d) => this.ui.streamDelta(d),
+            onReasoning: (d) => this.ui.reasoningDelta(d),
+          });
+        } catch (err: any) {
+          // Context overflow (llama.cpp answers HTTP 400 when the prompt
+          // exceeds the server window). Recover: force-compact — including
+          // old complete step-groups of this turn — and retry once. If the
+          // window still does not fit, fail honestly.
+          const overflow =
+            err instanceof InferError &&
+            err.kind === "http" &&
+            err.status === 400 &&
+            /context|token|window|length/i.test(err.detail ?? err.message ?? "");
+          if (!overflow || overflowRetries >= 2 || step === 1) throw err;
+          overflowRetries += 1;
+          const report = ctxMgr.maybeCompact({ force: true, allowCurrentTurnDrop: true });
+          this.ui.warn(
+            report
+              ? `context overflow — force-compacted ${report.tokensBefore} → ${report.tokensAfter} tok, retrying`
+              : "context overflow — nothing more to compact, cannot continue"
+          );
+          log.event("agent.context_overflow_retry", { step, attempt: overflowRetries, report: report ?? null });
+          if (!report) throw err;
+          step -= 1; // retry this step after compaction
+          continue;
+        }
+
+        finalText = res.content || finalText;
+        const tps = res.genMs > 0 ? res.tokensOut / (res.genMs / 1000) : 0;
+        this.ui.streamEnd({
+          ttftMs: res.ttftMs,
+          tokensOut: res.tokensOut,
+          tokensPerSec: tps,
+          finishReason: res.finishReason,
+          contextTokens: res.promptTokens ?? ctxTokens,
+          steps: step,
+        });
+
+        const assistantMsg: ChatMessage = {
+          role: "assistant",
+          content: res.content,
+          ...(res.reasoning ? { reasoning: res.reasoning } : {}),
+          ...(res.toolCalls.length > 0
+            ? {
+                tool_calls: res.toolCalls.map((c: ToolCall) => ({
+                  id: c.id,
+                  type: "function" as const,
+                  function: { name: c.name, arguments: c.args },
+                })),
+              }
+            : {}),
+        };
+        ctxMgr.addAssistant(assistantMsg);
+
+        if (res.toolCalls.length === 0) {
+          if (res.finishReason === "length") {
+            truncated = true;
+            ctxMgr.addNote("the previous response hit the token limit and was cut off; continue where you left off");
+          }
+          break;
+        }
+
+        this.ui.flushNotes();
+        const results = await scheduler.execute(res.toolCalls, toolCtx);
+        toolOps += results.length;
+        ctxMgr.addToolResults(results.map((r) => ({ call: r.call, result: r.result })));
+
+        const screen = results.map((r) => r.result.meta?.screen).filter((s): s is string => typeof s === "string").at(-1);
+        if (screen && cfg.vision) ctxMgr.addScreen(screen);
+        for (const r of results) {
+          const image = (r.result.meta as any)?.image as string | undefined;
+          if (!image || !r.result.ok) continue;
+          if (cfg.vision && !image.endsWith(".svg")) {
+            const ext = image.split(".").pop()!.toLowerCase();
+            const data = Buffer.from(await Bun.file(`${toolCtx.root}/${image}`).arrayBuffer()).toString("base64");
+            ctxMgr.addNote(`image ${image}`, [`data:${IMAGE_TYPES[ext]};base64,${data}`]);
+          }
+        }
+
+        const edited = results.some((r) => r.call.name === "edit_file" && r.result.ok);
+        if (cfg.verify && edited && !controller.signal.aborted && !results.some((r) => r.call.name === "run_shell")) {
+          await this.verify(toolCtx, ctxMgr);
+        }
+
+        // Loop guard: identical tool-call batches repeated 3 times → stop honestly.
+        // Volatile fields (job ids, wait hints) are excluded so a model that
+        // merely bumps the job id across repeats is still detected.
+        const sig = res.toolCalls.map((c) => `${c.name}:${fnv1a(canonArgs(c.args))}`).join(",");
+        if (sig === this.lastSig) {
+          this.lastSigCount += 1;
+          if (this.lastSigCount >= 3) {
+            ctxMgr.addNote("the same tool calls were repeated 3 times — stopping to avoid an infinite loop. Summarize progress and ask the user for guidance.");
+            finalText = finalText || "stopped: repeated identical tool calls";
+            break;
+          }
+        } else {
+          this.lastSig = sig;
+          this.lastSigCount = 1;
+        }
+
+        // Compaction at the safe point (all pairs complete).
+        const report = ctxMgr.maybeCompact();
+        if (report) {
+          metrics.recordCompaction(report.tokensBefore, report.tokensAfter);
+          this.ui.note(
+            `context compacted ${report.tokensBefore} → ${report.tokensAfter} tok (stubbed ${report.stubbedToolResults} tool results, dropped ${report.droppedTurns} turns)`
+          );
+        }
+      }
+
+      if (steps >= cfg.maxSteps && controller.signal.aborted === false) {
+        const lastKind = ctxMgr.all()[ctxMgr.all().length - 1]?.kind;
+        if (lastKind === "tool") {
+          ctxMgr.addNote(`reached max steps (${cfg.maxSteps}) for this turn; continue in the next message if needed`);
+          this.ui.warn(`turn stopped at max steps (${cfg.maxSteps})`);
+        }
+      }
+    } catch (err: any) {
+      if (isAbortError(err) || (err instanceof InferError && err.kind === "aborted")) {
+        cancelled = true;
+        this.ui.note("run cancelled");
+        if (steps > 0) ctxMgr.addNote("the run was cancelled by the user before completion");
+      } else {
+        const msg = err?.message ?? String(err);
+        error = msg;
+        this.ui.error(`inference error: ${msg}`);
+        log.error("agent.inference_error", { msg, steps });
+        if (steps > 0) ctxMgr.addNote(`inference error occurred: ${msg}`);
+      }
+    } finally {
+      edits.settle();
+      if (edits.size) this.edits = edits; // a task without edits keeps the previous undo
+      this.controller = null;
+      this.ui.flushNotes();
+      const wallMs = Date.now() - wallStart;
+      metrics.recordTurn(wallMs, steps, toolOps);
+      log.event("turn.end", { wallMs, steps, toolOps, cancelled, truncated, error: error ?? null });
+    }
+
+    return { userText, steps, toolOps, cancelled, truncated, wallMs: Date.now() - wallStart, finalText, error };
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
+}
+
+/** Strip volatile bookkeeping fields before hashing args for the loop guard. */
+function canonArgs(args: string): string {
+  try {
+    const parsed = JSON.parse(args);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const { job_id, wait_ms, ...rest } = parsed as Record<string, unknown>;
+      void job_id;
+      void wait_ms;
+      return JSON.stringify(rest);
+    }
+  } catch {
+    /* unparseable args hash as-is */
+  }
+  return args;
+}

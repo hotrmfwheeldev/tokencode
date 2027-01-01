@@ -1,0 +1,13 @@
+{
+  "engine": "llamacpp",
+  "model": "qwen4-2bit",
+  "engines": {
+    "llamacpp": {
+      "models": {
+        "qwen4-2bit": "llama-server -m /path/to/Qwen4-35B-A3B-2bit.gguf --port 8080 --jinja -c 32768 -np 1 --cache-ram 2048 --lazy-mode on -ot per_layer_token_embd=CPU"
+      }
+    },
+    "strata": { "models": { "qwen4-strata": "/path/to/your/strata-start-command" } },
+    "atomic": { "start": "/path/to/command-that-starts-atomic-chat" }
+  }
+}

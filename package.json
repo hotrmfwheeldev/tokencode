@@ -1,0 +1,26 @@
+{
+  "name": "tokencode-engine",
+  "version": "0.2.1",
+  "updates": "hotrmfwheeldev/tokencode",
+  "description": "tokencode — a high-performance local coding agent engine for llama.cpp (OpenAI-compatible) inference",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "tokencode": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "compile": "bun build --compile src/index.ts --outfile dist/tokencode",
+    "bench": "bun run scripts/bench.ts --mock",
+    "bench:memory": "bun run scripts/bench.ts --memory",
+    "bench:real": "bun run scripts/bench.ts --endpoint",
+    "mock": "bun run test/mock-server.ts --serve --port 8099",
+    "selftest": "bun run scripts/selftest.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "typescript": "^5.6.0"
+  }
+}

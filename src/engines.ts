@@ -1,0 +1,169 @@
+/** OpenAI-compatible engines tokencode can talk to, and switching between them. */
+import type { Config } from "./types";
+
+import { BASALT_PORT, profiles } from "./basalt";
+import { active, startServer } from "./launcher";
+import { findLlamaServer, findModels, launchArgs, LOCAL_PORT, modelSettings, rememberModel } from "./models";
+
+export interface Engine { name: string; base: string; apiKey?: string; start?: string; models?: Record<string, string | string[]>; fallback?: Record<string, string[]> }
+
+const BUILTIN: Engine[] = [
+  { name: "llamacpp", base: "http://localhost:8080/v1" },
+  { name: "strata", base: "http://127.0.0.1:8080/v1" }, // shares llama-server's default port: run one at a time
+  { name: "atomic", base: "http://localhost:1337/v1" },
+];
+const baseOf = (endpoint: string) => endpoint.replace(/\/chat\/completions\/?$/, "");
+const original = new WeakMap<Config, { endpoint: string; apiKey: string; maxContextTokens: number; maxTokens: number }>();
+
+function remember(cfg: Config) {
+  let o = original.get(cfg);
+  if (!o) original.set(cfg, (o = { endpoint: cfg.endpoint, apiKey: cfg.apiKey, maxContextTokens: cfg.maxContextTokens, maxTokens: cfg.maxTokens }));
+  return o;
+}
+
+const scans = new WeakMap<Config, { at: number; engine: Engine | null }>();
+
+/** Look again now, for example after a download. */
+export const rescan = (cfg: Config) => void scans.delete(cfg);
+
+/** Every GGUF found on this machine, each startable with tokencode's default settings. */
+function localEngine(cfg: Config): Engine | null {
+  const hit = scans.get(cfg);
+  if (hit && Date.now() - hit.at < 10_000) return hit.engine;
+  const server = findLlamaServer(cfg.llamaServer);
+  const found = server ? findModels(cfg.modelDirs) : [];
+  const settings = modelSettings();
+  const context = (m: { file: string }) => (cfg.autoContext ? settings[m.file]?.context ?? 32768 : cfg.maxContextTokens);
+  const engine: Engine | null = found.length
+    ? {
+        name: "local",
+        base: `http://127.0.0.1:${LOCAL_PORT}/v1`,
+        models: Object.fromEntries(found.map((m) => [m.name, launchArgs(server!, m, context(m)).full])),
+        fallback: Object.fromEntries(found.map((m) => [m.name, launchArgs(server!, m, context(m)).minimal])),
+      }
+    : null;
+  scans.set(cfg, { at: Date.now(), engine });
+  return engine;
+}
+
+export function engines(cfg: Config): Engine[] {
+  const o = remember(cfg);
+  const map = new Map(BUILTIN.map((e) => [e.name, e]));
+  for (const [name, e] of Object.entries(cfg.engines ?? {})) {
+    const base = e.url?.replace(/\/$/, "") ?? map.get(name)?.base;
+    if (base) map.set(name, { name, base, apiKey: e.apiKey, start: e.start, models: e.models });
+  }
+  const local = localEngine(cfg);
+  if (local) map.set("local", local);
+  const packs = profiles();
+  if (Object.keys(packs).length) map.set("basalt", { name: "basalt", base: `http://127.0.0.1:${BASALT_PORT}/v1`, models: packs });
+  const base = baseOf(o.endpoint);
+  if (![...map.values()].some((e) => e.base === base)) map.set("configured", { name: "configured", base, apiKey: o.apiKey });
+  return [...map.values()];
+}
+
+export function currentEngine(cfg: Config): string {
+  const all = engines(cfg);
+  return (all.find((e) => e.name === cfg.engine && e.base === baseOf(cfg.endpoint)) ?? all.find((e) => e.base === baseOf(cfg.endpoint)))?.name ?? "configured";
+}
+
+export async function listModels(e: Engine): Promise<string[] | null> {
+  try {
+    const res = await fetch(`${e.base}/models`, { signal: AbortSignal.timeout(1500), headers: e.apiKey ? { authorization: `Bearer ${e.apiKey}` } : {} });
+    if (!res.ok) return null;
+    const body: any = await res.json();
+    return (body.data ?? []).map((m: any) => String(m.id)).filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+const size = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 1024 ? v : undefined);
+
+/**
+ * Ask the server how much context the active model really has, and apply it. Also refreshes vision.
+ * Training-length fields (n_ctx_train) are ignored: the server may be running with far less.
+ */
+export async function detectContext(cfg: Config): Promise<{ size: number; detected: boolean }> {
+  const o = remember(cfg);
+  const base = baseOf(cfg.endpoint);
+  const get = async (url: URL | string): Promise<any> => {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(1500), headers: cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {} });
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
+  };
+  const propsUrl = new URL("/props", base);
+  propsUrl.searchParams.set("model", cfg.model); // llama.cpp router mode
+  const props = await get(propsUrl);
+  cfg.vision = props?.modalities?.vision === true;
+  let n = size(props?.default_generation_settings?.n_ctx); // per slot
+  if (!n) {
+    const list: any[] = (await get(`${base}/models`))?.data ?? [];
+    const m = list.find((x) => x.id === cfg.model) ?? (list.length === 1 ? list[0] : undefined);
+    n = size(m?.meta?.n_ctx) ?? size(m?.context_length) ?? size(m?.context_window) ?? size(m?.max_context_length) ?? size(m?.max_model_len);
+  }
+  cfg.maxContextTokens = n ? (cfg.autoContext ? n : Math.min(o.maxContextTokens, n)) : o.maxContextTokens;
+  cfg.maxTokens = Math.min(o.maxTokens, Math.floor(cfg.maxContextTokens / 4)); // leave room for the prompt
+  return { size: cfg.maxContextTokens, detected: !!n };
+}
+
+/** Point tokencode at an engine and model. Returns what was chosen; throws if the engine is not answering. */
+export async function useModel(cfg: Config, name: string, model?: string): Promise<{ model: string; context: number }> {
+  const o = remember(cfg);
+  const engine = engines(cfg).find((e) => e.name === name);
+  if (!engine) throw new Error(`unknown engine "${name}". Known: ${engines(cfg).map((e) => e.name).join(", ")}`);
+  const models = await listModels(engine);
+  if (!models) throw new Error(`${name} is not answering at ${engine.base}`);
+  const chosen = model || (models.includes(cfg.model) ? cfg.model : models[0]);
+  if (!chosen || (models.length && !models.includes(chosen))) throw new Error(`${name} does not offer "${chosen ?? ""}". Available: ${models.join(", ") || "none loaded"}`);
+  cfg.engine = name;
+  cfg.endpoint = `${engine.base}/chat/completions`;
+  cfg.apiKey = engine.apiKey ?? (engine.base === baseOf(o.endpoint) ? o.apiKey : ""); // never send one engine's key to another
+  cfg.model = chosen;
+  await detectContext(cfg);
+  return { model: chosen, context: cfg.maxContextTokens };
+}
+
+/** What the menu offers: your profiles first (startable even when nothing is running), then served models. */
+export async function choices(cfg: Config): Promise<{ name: string; base: string; models: string[] | null; running: string | null }[]> {
+  const run = active();
+  return Promise.all(engines(cfg).map(async (e) => {
+    const profiles = Object.keys(e.models ?? {});
+    // While tokencode's own server holds a port, only its engine should claim what is served there.
+    const served = run && new URL(run.base).port === new URL(e.base).port ? null : await listModels(e);
+    const models = [...new Set([...profiles, ...(served ?? [])])];
+    return { name: e.name, base: e.base, models: models.length || served ? models : null, running: run?.engine === e.name ? run.profile : null };
+  }));
+}
+
+/** Like useModel, but first starts the engine with the user's command when there is one for this choice. */
+export async function selectModel(
+  cfg: Config, name: string, model?: string,
+  opts: { signal?: AbortSignal; status?: (text: string) => void } = {},
+): Promise<{ model: string; context: number }> {
+  remember(cfg);
+  const engine = engines(cfg).find((e) => e.name === name);
+  if (!engine) return useModel(cfg, name, model);
+  const profile = model ?? Object.keys(engine.models ?? {})[0];
+  const own = profile ? engine.models?.[profile] : undefined;
+  // An engine-wide start command is only needed when nothing is answering.
+  const command = own ?? (engine.start && !(await listModels(engine)) ? engine.start : undefined);
+  if (!command) return useModel(cfg, name, model);
+  const start = (cmd: string | string[]) => startServer({ engine: name, profile: profile ?? name, base: engine.base, apiKey: engine.apiKey, command: cmd, ...opts });
+  try {
+    await start(command);
+  } catch (err: any) {
+    const plain = profile ? engine.fallback?.[profile] : undefined;
+    if (!plain || opts.signal?.aborted) throw err;
+    opts.status?.("That llama.cpp rejected the tuned settings; retrying with basic ones…");
+    await start(plain);
+  }
+  const served = (await listModels(engine)) ?? [];
+  // A profile name is your label; the server has its own id for the same model.
+  const result = await useModel(cfg, name, model && served.includes(model) ? model : served[0]);
+  rememberModel(name, profile ?? result.model);
+  return result;
+}

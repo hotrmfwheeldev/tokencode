@@ -83,10 +83,24 @@ export function aimed(text: string, old: string): string {
   return now.trim() && now.length <= 4000 ? `. Nothing was changed. Lines ${from + 1}-${to} are now:\n${now}\nCopy old_string from these lines exactly.` : "";
 }
 
+/** What other coding tools call the same fields; models learned those too. */
+const ALSO = { old_string: ["old_str", "old_text", "oldText", "oldString", "search"], new_string: ["new_str", "new_text", "newText", "newString", "replace"], content: ["file_text", "text", "contents"] };
+/** An edit that says too little: what came, and what is missing. */
+function missing(a: any, abs: string): string {
+  const came = Object.keys(a).filter((k) => k !== "path" && a[k] != null), there = fs.existsSync(abs), now = a.new_string ?? a.replacement;
+  const rest = typeof now === "string" ? (there ? "Send it again with old_string, the exact lines that it replaces (or start_line and end_line)." : "The file does not exist yet: send its whole text as content.")
+    : "Send {path, old_string, new_string}, {path, start_line, end_line, replacement} or, for a whole file, {path, content}.";
+  return `Nothing was changed: ${came.length ? `only ${came.join(", ")} came with the path` : "only the path came"}. ${rest}`;
+}
+
 /** Small models fill in every field, and write a new file by replacing "" with its text. What is left empty does not count as a second way to edit. */
 function meant(args: any, abs: string): any {
-  const a = { ...args }, text = (v: unknown) => typeof v === "string" && v !== "", range = Number(a.start_line) > 0;
-  if (text(a.old_string) || text(a.content)) for (const k of ["start_line", "end_line"]) if (!(Number(a[k]) > 0)) delete a[k];
+  const a = { ...args };
+  for (const [k, others] of Object.entries(ALSO)) for (const o of others) if (a[k] === undefined && typeof a[o] === "string") { a[k] = a[o]; delete a[o]; }
+  if (typeof a.old_string === "string" && a.new_string === undefined && typeof a.replacement === "string" && a.start_line == null) { a.new_string = a.replacement; delete a.replacement; }
+  const text = (v: unknown) => typeof v === "string" && v !== "", range = Number(a.start_line) > 0;
+  // old_string has to match exactly, so line numbers beside it add nothing
+  if (text(a.old_string) || text(a.content)) for (const k of ["start_line", "end_line"]) if (!(Number(a[k]) > 0) || (text(a.old_string) && text(a.new_string))) delete a[k];
   if (a.content === "" && (text(a.old_string) || range || text(a.new_string))) delete a.content;
   if (a.old_string !== "") return a;
   let empty = true;
@@ -137,7 +151,7 @@ export const editFileTool: ToolDef = {
     const hasContent = typeof args?.content === "string";
     const modeCount = (hasOldNew ? 1 : 0) + (hasRange ? 1 : 0) + (hasContent ? 1 : 0);
     if (modeCount === 0) {
-      return { ok: false, output: "edit_file needs one of: {old_string,new_string} | {start_line,end_line,replacement} | {content}" };
+      return { ok: false, output: missing(args, abs) };
     }
     if (modeCount > 1) {
       return { ok: false, output: "edit_file received conflicting modes — pass exactly one of old_string/new_string, line range, or content" };

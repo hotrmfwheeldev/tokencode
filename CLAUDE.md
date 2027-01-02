@@ -85,7 +85,8 @@ See README.md for features.
   the later ones read 182 and 87 of their 1,053 tokens. The engine refuses `maxLength` above 2000 in a schema. That model put all
   files into one part (hence the split by file in `readPlan()`) and described a made-up tool instead of writing (hence `NOTHING`).
   Dory 4B built a clock page with two agents twice (18 and 21 minutes without a card). First no one loaded `clock.js`, then it was loaded as a
-  plain script although it used `export`, and nobody called it. `looseEnds()` finds all three. In the second run the main agent wrote its
+  plain script although it used `export`, and nobody called it. Its repair used a default import that
+  did not exist. `looseEnds()` finds all four, and told so, Dory fixed the page (checked in a browser). In the second run the main agent wrote its
   tool calls as plain JSON, so nothing ran: `bareCalls()` runs them if the reply holds nothing else. Its engine does not
   copy the shared start, so every agent reads about 3,300 tokens itself. Never run on a card, so nobody knows yet how many agents pay off.
 - `src/recall.ts` saves and loads the engine's state of a chat (`--slot-save-path`). Checked with the real Qwen4, its helper and another

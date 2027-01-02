@@ -186,7 +186,9 @@ export function startGui(ui: WebUI, d: Deps): string {
   let loading: AbortController | null = null;
   let ahead: AbortController | null = null;
   /** The model for pictures, video or 3D that is loaded, if one is. */
-  const drawing = studio.loaded;
+  const drawing = () => (away ? undefined : studio.loaded());
+  /** The chat model that waits while something is made for it. It is still the one that is chosen. */
+  let away: ReturnType<typeof active> = null;
   let last: string | null = null; // the picture made last in this chat
   /** Gives the model what it had read of this chat before, and lets it read the rest. */
   /** With places for several agents, a chat has no fixed one whose state could be saved. */
@@ -216,6 +218,7 @@ export function startGui(ui: WebUI, d: Deps): string {
   const produce: Make = async (kind, prompt, from, signal) => {
     const m = studio.MAKERS.find((x) => x.kind === kind)!, run = active(), chat = chatId, start = last;
     stopReading();
+    away = run;
     try {
       let r: studio.Made, about: string;
       if (kind === "3D") {
@@ -237,7 +240,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       await stopServer();
       if (run) { // also after Stop: the chat goes on with it
         ui.now(`Loading ${run.profile} again`);
-        await selectModel(d.cfg, run.engine, run.profile);
+        try { await selectModel(d.cfg, run.engine, run.profile); } finally { away = null; }
         hasRead(chat, await recall(chat));
       }
     }
@@ -427,7 +430,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         }
       }
       if (url.pathname === "/engines") {
-        const run = active();
+        const run = away ?? active();
         const own = d.hub ? studio.MAKERS.filter(studio.available) : [], here = own.filter(studio.installed), list = await choices(d.cfg);
         return Response.json({ engine: run?.engine ?? (drawing() ? studio.STUDIO : currentEngine(d.cfg)), model: run?.profile ?? drawing()?.name ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), swarm: !drawing() && d.hire && d.cfg.seats.can > 1 ? { can: d.cfg.seats.can, on: d.cfg.seats.on > 1 } : null, think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
           list: here.length ? [...list, { name: studio.STUDIO, base: "", models: here.map((m) => m.name), running: null }] : list,

@@ -28,16 +28,16 @@ class RingBuffer {
     }
     if (chunk.length > 0) {
       // Reserve room for the elision marker; always keep a meaningful tail.
-      const markerAllowance = Math.min(500, Math.floor(this.cap * 0.1));
-      const tailCap = Math.max(200, this.cap - headBudget - markerAllowance);
-      this.tail = (this.tail + chunk).slice(-tailCap);
+      this.tail += chunk;
+      if (this.tail.length > this.tailCap() * 2) this.tail = this.tail.slice(-this.tailCap()); // not at every line of a chatty server
     }
   }
 
+  private tailCap = () => Math.max(200, this.cap - Math.floor(this.cap * 0.6) - Math.min(500, Math.floor(this.cap * 0.1)));
   text(): string {
-    if (this.total <= this.cap) return this.head + this.tail;
-    const omitted = Math.max(0, this.total - this.head.length - this.tail.length);
-    return `${this.head}\n... [${omitted} chars omitted] ...\n${this.tail}`;
+    if (this.total <= this.cap && this.head.length + this.tail.length === this.total) return this.head + this.tail;
+    const tail = this.tail.slice(-this.tailCap());
+    return `${this.head}\n... [${this.total - this.head.length - tail.length} chars omitted] ...\n${tail}`;
   }
 
   get length(): number {
@@ -66,7 +66,7 @@ export class JobManager implements JobManagerLike {
     opts?: { maxJobs?: number; outCap?: number; shell?: string; onDone?: (job: JobView, note: string) => void }
   ) {
     this.maxJobs = opts?.maxJobs ?? 32;
-    this.outCap = opts?.outCap ?? 64_000;
+    this.outCap = opts?.outCap ?? 400_000;
     this.shellPath = opts?.shell ?? "/bin/bash";
     this.onDone = opts?.onDone;
   }
@@ -119,15 +119,13 @@ export class JobManager implements JobManagerLike {
     const pump = async (stream: NodeJS.ReadableStream | null, buf: RingBuffer) => {
       if (!stream) return;
       try {
-        for await (const chunk of stream as AsyncIterable<Buffer>) {
-          buf.push(chunk.toString("utf8"));
-        }
+        stream.setEncoding("utf8"); // a letter of several bytes can come in two pieces
+        for await (const chunk of stream as AsyncIterable<string>) buf.push(chunk);
       } catch {
         /* stream torn down (kill) — expected */
       }
     };
-    void pump(proc.stdout, job.out);
-    void pump(proc.stderr, job.err);
+    const printed = Promise.all([pump(proc.stdout, job.out), pump(proc.stderr, job.err)]);
 
     if (opts?.timeoutMs && opts.timeoutMs > 0) {
       job.timeoutTimer = setTimeout(() => {
@@ -144,17 +142,22 @@ export class JobManager implements JobManagerLike {
       this.finalize(job, null);
     });
 
-    proc.on("exit", (code, signal) => {
-      this.finalize(job, code, signal ?? undefined);
+    proc.on("exit", async (code, signal) => {
+      const at = Date.now();
+      // Nobody promises that all output is there when a program ends (it always was on Linux, 120 of 120 runs), and with tests
+      // the end counts the failures. A program left running keeps the output open, so once nothing has come for a moment that is all.
+      const quiet = async () => { for (let had = -1; had !== job.out.length + job.err.length; ) { had = job.out.length + job.err.length; await new Promise((r) => setTimeout(r, 100)); } };
+      await Promise.race([printed, quiet()]);
+      this.finalize(job, code, signal ?? undefined, at);
     });
 
     return this.view(job);
   }
 
-  private finalize(job: InternalJob, code: number | null, signal?: string) {
+  private finalize(job: InternalJob, code: number | null, signal?: string, at = Date.now()) {
     if (job.status !== "running") return;
     if (job.timeoutTimer) clearTimeout(job.timeoutTimer);
-    job.endedAt = Date.now();
+    job.endedAt = at;
     job.exitCode = code;
     if (job.killedByUs || signal === "SIGKILL" || signal === "SIGTERM") {
       job.status = "killed";
@@ -187,6 +190,9 @@ export class JobManager implements JobManagerLike {
     }
     return views;
   }
+
+  /** All that was kept of what a command printed. */
+  text(id: string, stream: "out" | "err"): string { return this.jobs.get(id)?.[stream].text() ?? ""; }
 
   tail(id: string, stream: "out" | "err" | "both", maxChars: number): string {
     const j = this.jobs.get(id);

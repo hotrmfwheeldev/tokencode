@@ -363,7 +363,8 @@ there now; when it fits several places, it names the function around each; when 
 something like it, or where else the search finds it. When an edit changes how a function is called, or a field that it
 returns is gone, the model sees at once which other places still use it the old way (JavaScript, TypeScript, Python, Go). Large files are read in parts, so it is
 told which methods it has not seen use the same data, such as a `reset()` further down. If it ran only some of the tests that use the change, the others are asked for before it may finish. When a test that passed fails, it sees what it changed since. Long test output shows each
-cause of failure twice at most and names the other tests, so a run with 26 failures of 120 takes 2,900 letters to read instead of 11,200.
+cause of failure twice at most and names the other tests, so a run with 26 failures of 120 takes 2,900 letters to read instead of 11,200. In long lists of compiler errors,
+the rare ones come first, as the many equal ones mostly follow from them.
 
 The idea and most of these rules come from [Modulator](https://github.com/PathGuided/modulator) by PathGuided (Apache 2.0). In
 [their study](https://pathguided.com/reports/workhorses) Qwen4 finished 56% of 28 programming jobs, each tried three times, with such checks and 38% without.

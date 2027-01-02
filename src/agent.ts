@@ -162,7 +162,7 @@ export class Agent {
       const { job, finished } = await ctx.jobs.wait(view.id, ctx.cfg.shellTimeoutMs, ctx.signal);
       if (!finished) ctx.jobs.kill(view.id, "SIGKILL");
       ok = finished && job.status === "done";
-      const text = condense(command, ctx.jobs.tail(view.id, "both", 20_000));
+      const text = condense(command, ["out", "err"].map((s) => ctx.jobs.text(view.id, s as "out" | "err")).filter(Boolean).join("\n--- stderr ---\n"));
       output = ok ? text.slice(-400) : shorten(text, 5000);
     } catch (err: any) {
       output = String(err?.message ?? err);

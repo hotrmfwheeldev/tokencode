@@ -87,10 +87,9 @@ export const runShellTool: ToolDef = {
 
     const duration = (job.endedAt ?? Date.now()) - job.startedAt;
     const late = !finished || (job.status === "killed" && duration >= timeoutMs); // it can be gone before the wait for it ends
-    const outCap = Math.max(500, Math.floor(ctx.cfg.shellOutputCapChars * 0.7));
-    const errCap = Math.floor(ctx.cfg.shellOutputCapChars * 0.3);
-    const stdout = shorten(condense(cmd, ctx.jobs.tail(view.id, "out", outCap * 4)), outCap);
-    const stderr = shorten(condense(cmd, ctx.jobs.tail(view.id, "err", errCap * 4)), errCap);
+    // Bun and others print everything to stderr, so what one of the two leaves free is for the other.
+    const out = condense(cmd, ctx.jobs.text(view.id, "out")), err = condense(cmd, ctx.jobs.text(view.id, "err")), cap = Math.max(700, ctx.cfg.shellOutputCapChars);
+    const stdout = shorten(out, Math.max(Math.floor(cap * 0.7), cap - err.length)), stderr = shorten(err, Math.max(Math.floor(cap * 0.3), cap - out.length));
 
     const parts: string[] = [`$ ${cmd}`, `cwd: ${relTo(ctx.root, cwd)}`];
     if (late) parts.push(`TIMEOUT after ${fmtMs(timeoutMs)} — process was killed; partial output follows`);

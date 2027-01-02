@@ -48,3 +48,29 @@ test("what is cut out of the middle is named if it failed", () => {
   expect(shorten("abc", 10)).toBe("abc");
   expect(shorten("y".repeat(9000), 4000)).toContain("chars omitted");
 });
+
+test("compiler errors: the one that causes the others comes first, and the others are said twice", () => {
+  const many = Array.from({ length: 60 }, (_, i) => `src/${i < 30 ? "a" : "z"}/use${i}.ts(${i + 1},7): error TS2339: Property 'total' does not exist on type 'Order'.`), one = "src/m/order.ts(3,10): error TS2305: Module '\"./parts\"' has no exported member 'Totals'.\n  Did you mean 'Total'?", odd = "src/k/x.ts(9,1): error TS1005: ';' expected.";
+  const t = condense("npx tsc --noEmit", [...many.slice(0, 30), one, ...many.slice(30, 50), odd, ...many.slice(50), "", "Found 62 errors in 62 files."].join("\n"));
+  const lines = t.split("\n");
+  expect(lines[0]).toStartWith("[62 errors.");
+  expect(lines[1]).toBe(odd);
+  expect(lines.slice(2, 4).join("\n")).toBe(one);
+  expect(t.match(/Property 'total'/g)!.length).toBe(2);
+  expect(t).toContain("[the same in 58 other places: src/a/use2.ts:3, src/a/use3.ts:4,");
+  expect(t).toEndWith("Found 62 errors in 62 files.");
+  const gcc = Array.from({ length: 40 }, (_, i) => `src/part${i}.c:${i + 1}:5: error: unknown type name 'size_type' (as it was in the header)`).join("\n");
+  expect(condense("make", gcc).match(/unknown type/g)!.length).toBe(2);
+  const all = Array.from({ length: 40 }, (_, i) => `src/part${i}.ts(1,1): error TS2322: Type 'A${i}' is not assignable to type 'B${i}', which was expected.`).join("\n");
+  expect(condense("npx tsc", all)).toBe(all);
+});
+
+test("progress bars, and lines without an end", () => {
+  const bar = Array.from({ length: 300 }, (_, i) => `\r[${"#".repeat(i % 40)}] ${i}%`).join("");
+  expect(condense("npm install", `start\r\n${bar}\r\ndone`)).toBe(`start\n[${"#".repeat(299 % 40)}] 299%\ndone`);
+  const from = performance.now(), t = condense("npm run build", `${"x".repeat(300_000)}\nerror: no`);
+  expect(t.length).toBeLessThan(2000);
+  expect(t).toContain("letters of this line");
+  expect(t).toEndWith("error: no");
+  expect(performance.now() - from).toBeLessThan(500);
+});

@@ -1,6 +1,8 @@
 /**
  * tokencode tests — tool execution: read_file, search_code, run_shell, check_job.
  */
+import fs from "node:fs";
+import path from "node:path";
 import { describe, test, expect } from "bun:test";
 import { makeEngine, rmTree, type EngineHandle } from "./helpers";
 import { JobManager } from "../src/jobs";
@@ -169,6 +171,30 @@ describe("search_code", () => {
 });
 
 describe("run_shell", () => {
+  test("the end of long output arrives, letters stay whole, and a program left running does not hold it up", async () => {
+    await withEngine(async (h) => {
+      fs.writeFileSync(path.join(h.root, "much.js"), `process.stdout.write("a" + "é".repeat(150000) + "\\nTHE END\\n");`);
+      for (let i = 0; i < 6; i++) {
+        const id = h.jobs.spawn("node much.js", h.root).id, { finished } = await h.jobs.wait(id, 20_000);
+        expect([finished, h.jobs.text(id, "out") === `a${"é".repeat(150000)}\nTHE END\n`]).toEqual([true, true]);
+      }
+      const from = Date.now(), left = h.jobs.spawn("sleep 5 & echo started", h.root).id;
+      await h.jobs.wait(left, 20_000);
+      expect(h.jobs.text(left, "out")).toBe("started\n");
+      expect(Date.now() - from).toBeLessThan(2500);
+    });
+  });
+  test("a long test run on stderr is seen from start to end, with each failure", async () => {
+    await withEngine(async (h) => {
+      // as `bun test` prints it; before, 4,000 letters were left of it
+      fs.writeFileSync(path.join(h.root, "run.js"), `for (let i = 0; i < 400; i++) console.error(i % 20 ? "(pass) fine " + i : "error: cause " + (i === 200 ? "ODD" : "same") + "\\n      at a (/p/a.ts:1:1) and more words to fill the line up to some length here\\n      at b (/p/b.ts:2:2) and more words to fill the line up to some length here\\n(fail) item " + i); process.exitCode = 1;`);
+      const res = await h.registry.get("run_shell")!.run({ command: "node run.js # test" }, ctxFor(h));
+      for (let i = 0; i < 400; i += 20) expect(res.output).toContain(`(fail) item ${i}\n`);
+      expect(res.output).toContain("cause ODD");
+      expect(res.output).toContain("[380 passing-test lines omitted]");
+      expect(res.output.split("cause same").length).toBe(3);
+    });
+  });
   test("captures stdout and exit code", async () => {
     await withEngine(async (h) => {
       const res = await h.registry.get("run_shell")!.run({ command: "echo shell-ok && echo err-line >&2" }, ctxFor(h));

@@ -142,6 +142,7 @@ export interface JobManagerLike {
   spawn(command: string, cwd: string, opts?: { source?: string; timeoutMs?: number }): JobView;
   get(id: string): JobView | undefined;
   list(): JobView[];
+  text(id: string, stream: "out" | "err"): string;
   tail(id: string, stream: "out" | "err" | "both", maxChars: number): string;
   kill(id: string, sig?: string): boolean;
   wait(id: string, timeoutMs: number, signal?: AbortSignal): Promise<{ job: JobView; finished: boolean }>;

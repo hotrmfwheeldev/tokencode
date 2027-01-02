@@ -9,7 +9,7 @@ import { createLogger } from "../src/log";
 import { launchArgs } from "../src/models";
 import { buildEnvMessage, systemMessage } from "../src/prompt";
 import { Scheduler } from "../src/scheduler";
-import { owners, partText, planFormat, readPlan, seatsFor, work, type Plan } from "../src/swarm";
+import { looseEnds, owners, partText, planFormat, readPlan, seatsFor, work, type Plan } from "../src/swarm";
 import { withEngine } from "./helpers";
 
 const plan: Plan = { agreement: "game.js calls drawCar(ctx, x, y) from car.js.", parts: [{ title: "Car", files: ["src/car.js"], task: "Draw the car." }, { title: "Road", files: ["src/road.js"], task: "Draw the road." }, { title: "Game", files: ["index.html", "src/game.js"], task: "The loop." }] };
@@ -57,6 +57,17 @@ test("all agents begin with the same words, so that the engine reads them once",
   expect(texts[1]).toContain('You do part 2, "Road", and nothing else: Draw the road.');
 });
 
+test("the app finds files that nothing loads, and pages that load what is not there", () => {
+  const ends = (files: Record<string, string>, mine = Object.keys(files)) => looseEnds(mine, Object.keys(files), (f) => files[f]!, (f) => f in files || f === "img/car.png");
+  const dory = { "index.html": '<div id="clock">00:00:00</div>', "clock.js": "setInterval(tick, 1000);" }; // what Dory 4B really wrote
+  expect(ends(dory)).toEqual(["Nothing loads clock.js, so it has no effect."]);
+  expect(ends({ ...dory, "index.html": '<script defer src="clock.js?v=2"></script>' })).toEqual([]);
+  expect(ends({ "index.html": "<link rel=stylesheet href='css/a.css'><img src=img/car.png><script src=https://x.y/z.js></script><a href='no.html'>", "css/b.css": "" })).toEqual(["index.html loads css/a.css, which does not exist.", "Nothing loads css/b.css, so it has no effect."]);
+  expect(ends({ "index.html": '<script type="module" src="./src/main.js"></script>', "src/main.js": 'import { car } from "./car";', "src/car.js": "", "test/car.test.js": "", "server.js": "" })).toEqual([]);
+  expect(ends(dory, ["index.html"])).toEqual([]); // not written by this swarm
+  expect(ends({ "a.py": "", "b.js": "" })).toEqual([]); // no page
+});
+
 /** The page's server with room for three agents. */
 function serve(h: any) {
   const ui = new WebUI(), log = createLogger(null, "x"), events: any[] = [];
@@ -72,6 +83,7 @@ function serve(h: any) {
   return { ui, events, sizes, url, headers, post, until };
 }
 
+const PAGE = "<script src=src/car.js></script><script src=src/road.js></script>\n";
 test("over the real server: split up, built at the same time, put together", async () => {
   let together = 0, most = 0;
   await withEngine((body: any, st) => {
@@ -79,7 +91,7 @@ test("over the real server: split up, built at the same time, put together", asy
     if (body.response_format) return [{ content: JSON.stringify(plan) }, { finish: "stop" }];
     if (!part) return [{ content: "The car game is complete." }, { finish: "stop" }];
     if (last.role === "user") { together++; most = Math.max(most, together); }
-    const call = (file: string) => ({ tool: { index: 0, id: `c${st.count}`, name: "edit_file", args: JSON.stringify({ path: file, content: `// part ${part}\n` }) } });
+    const call = (file: string) => ({ tool: { index: 0, id: `c${st.count}`, name: "edit_file", args: JSON.stringify({ path: file, content: part === 3 ? PAGE : `// part ${part}\n` }) } });
     if (last.role === "user") return [{ delayMs: 60 }, call(part === 1 ? "src/road.js" : plan.parts[part - 1]!.files[0]!), { finish: "tool_calls" }]; // the first one reaches for a file that is not its own
     together = Math.max(0, together - 1);
     return JSON.stringify(last).includes("belongs to another") ? [call("src/car.js"), { finish: "tool_calls" }] : part === 3 ? ({ status: 400, body: "broken" } as any) : [{ content: `Part ${part} is there.` }, { finish: "stop" }];
@@ -93,7 +105,7 @@ test("over the real server: split up, built at the same time, put together", asy
     const of = (t: string) => events.filter((e) => e.type === t), text = (f: string) => fs.readFileSync(path.join(h.root, f), "utf8");
     expect(most).toBe(3); // at the same time
     expect(sizes).toEqual([16384, 16384, 16384]);
-    expect([text("src/car.js"), text("src/road.js"), text("index.html")]).toEqual(["// part 1\n", "// part 2\n", "// part 3\n"]); // nobody wrote over another
+    expect([text("src/car.js"), text("src/road.js"), text("index.html")]).toEqual(["// part 1\n", "// part 2\n", PAGE]); // nobody wrote over another
     expect(of("team")[0].parts.map((p: any) => p.title)).toEqual(["Car", "Road", "Game"]);
     expect(of("teamend")[0].states.map((s: any) => s.state)).toEqual(["done", "done", "failed"]);
     expect(of("teamnow").length).toBeGreaterThan(5);
@@ -172,4 +184,25 @@ test("an agent that only talks is reminded once, and does not count as done", as
   expect(r.failed).toBe(1);
   expect(states[0]!.at(-1)).toBe("failed did not finish (it wrote none of its files). Its files may be missing or unfinished.");
   expect(states[1]!.at(-1)).toStartWith("done");
+});
+
+test("parts that are not connected are named, and looked at once more", async () => {
+  const two: Plan = { agreement: "a", parts: [{ title: "Page", files: ["index.html"], task: "x" }, { title: "Clock", files: ["clock.js"], task: "y" }] };
+  await withEngine((body: any, st) => {
+    if (body.response_format) return [{ content: JSON.stringify(two) }, { finish: "stop" }];
+    const { last, part } = split(body);
+    if (part) return last.role === "user" ? write(st.count, two.parts[part - 1]!.files[0]!, part === 1 ? "<div id=clock></div>\n" : "tick();\n") : [{ content: "My part is there." }, { finish: "stop" }];
+    if (last.role === "user" && last.content.startsWith("This does not fit")) return [{ tool: { index: 0, id: `c${st.count}`, name: "edit_file", args: JSON.stringify({ path: "index.html", old_string: "</div>", new_string: "</div><script src=clock.js></script>" }) } }, { finish: "tool_calls" }];
+    return [{ content: "The clock is complete." }, { finish: "stop" }]; // it is not
+  }, undefined, async (h) => {
+    const { events, post, until } = serve(h), of = (t: string) => events.filter((e) => e.type === t);
+    await post("/send", { text: "Make a clock" });
+    await until(() => of("done").length);
+    const asked = h.mockState.bodies.filter((b: any) => !/You do part/.test(JSON.stringify(b.messages)) && !b.response_format && b.messages.at(-1).role === "user").map((b: any) => b.messages.at(-1).content);
+    expect(asked).toHaveLength(2);
+    expect(fs.readFileSync(path.join(h.root, "index.html"), "utf8")).toContain("<script src=clock.js>");
+    expect(asked[0]).toContain("Found already:\n- Nothing loads clock.js, so it has no effect.");
+    expect(asked[1]).toStartWith("This does not fit together yet:\n- Nothing loads clock.js");
+    expect(of("note").some((e) => e.text.startsWith("Not connected yet: Nothing loads clock.js"))).toBe(true);
+  });
 });

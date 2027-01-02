@@ -4,6 +4,7 @@
  * llama.cpp reads the start that is the same for all of them only once.
  */
 import type { Agent, AgentUI } from "./agent";
+import path from "node:path";
 import { ENOUGH } from "./thinking";
 import type { Config, ToolContext, TurnResult } from "./types";
 
@@ -67,7 +68,7 @@ The parts:
 ${plan.parts.map((q, k) => `${k + 1}. ${q.title}: ${q.files.join(", ")}`).join("\n")}
 
 You do part ${i + 1}, "${p.title}", and nothing else: ${p.task}
-Write only ${p.files.join(", ")}. The other files are being written right now, so they may be missing or unfinished. Do not wait for them and do not create them: trust what was agreed on. Nobody answers questions. Test your part alone if that is possible. End with at most three sentences: what your files offer, and what is still open.`;
+Write only ${p.files.join(", ")}. The other files are being written right now, so they may be missing or unfinished. Do not wait for them and do not create them: trust what was agreed on. Where your files need the others, put in the lines that load them now (script tags, links, imports), as nobody does that for you. Nobody answers questions. Test your part alone if that is possible. End with at most three sentences: what your files offer, and what is still open.`;
 }
 
 /** Who may write which file. One that nobody was given belongs to whoever writes it first. */
@@ -80,14 +81,35 @@ export function owners(plan: Plan): (i: number) => (file: string) => string | nu
   };
 }
 
-export const finishText = (goal: string, plan: Plan, reports: string[]) => `${goal}
+/** What does not fit in a web page: small models forget to load what another agent wrote. Only `mine` are looked at, in a project of `files`. */
+export function looseEnds(mine: string[], files: string[], read: (file: string) => string, exists: (file: string) => boolean): string[] {
+  const own = new Set(mine.map(key)), of = (end: RegExp) => files.filter((f) => end.test(f)), ours = (f: string) => own.has(key(f)), pages = of(/\.html?$/i);
+  if (!pages.length) return [];
+  const text = new Map(of(/\.(?:html?|[cm]?[jt]sx?|css|json|svelte|vue)$/i).map((f) => [f, read(f)])), ends: string[] = [];
+  for (const page of pages.filter(ours)) for (const [, ref] of (text.get(page) ?? "").replace(/<!--[\s\S]*?-->/g, "").matchAll(/<(?:script|link|img|audio|source|video)\b[^>]*?\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/gi)) {
+    let at = ref!.replace(/[?#].*$/, "");
+    try { at = decodeURI(at); } catch { /* as it is */ }
+    if (!at || /^(?:[a-z][\w+.-]*:|\/)/i.test(at) || /[{$]/.test(at)) continue; // from the web, or filled in later
+    if (!exists(path.posix.join(path.posix.dirname(tidy(page)), at))) ends.push(`${page} loads ${ref}, which does not exist.`);
+  }
+  for (const f of of(/\.(?:js|mjs|css)$/i).filter(ours)) {
+    const name = path.posix.basename(tidy(f)), stem = name.replace(/\.\w+$/, "");
+    if (/(?:^|[.\-_])(?:test|spec|config|setup|sw|worker|server|build)(?:[.\-_]|$)|^(?:test|script|tool|bin|server|dist|build)s?\//i.test(tidy(f))) continue; // started in other ways
+    const said = [...text].some(([g, t]) => g !== f && (t.includes(name) || new RegExp(`(?:\\bfrom|\\bimport|\\brequire)\\s*\\(?\\s*["'](?:[^"'\\n]*/)?${stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`).test(t)));
+    if (!said) ends.push(`Nothing loads ${f}, so it has no effect.`);
+  }
+  return [...new Set(ends)];
+}
+export const tieText = (ends: string[]) => `This does not fit together yet:\n${ends.map((e) => `- ${e}`).join("\n")}\nFix it, or say in one sentence why it is meant to be like that.`;
+
+export const finishText = (goal: string, plan: Plan, reports: string[], ends: string[] = []) => `${goal}
 
 (${plan.parts.length} agents have worked on this at the same time, and their files are in the project now. What they had agreed on:
 ${plan.agreement}
 
 Their reports:
 ${plan.parts.map((p, i) => `${i + 1}. ${p.title} (${p.files.join(", ")}): ${reports[i]}`).join("\n")}
-
+${ends.length ? `\nFound already:\n${ends.map((e) => `- ${e}`).join("\n")}\n` : ""}
 Now put it together. Read the files, check that they really fit each other, above all names, arguments and the order in which they load. Add what is missing, test the whole and fix what does not work. Then say in a few sentences what was built.)`;
 
 export type State = "working" | "done" | "failed";

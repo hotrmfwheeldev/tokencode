@@ -31,7 +31,7 @@ import { justTalk } from "./talk";
 import { IMAGE_TYPES, listProject } from "./tools/extra";
 import { safeResolve } from "./util";
 import { persist } from "./persistent";
-import { finishText, planFormat, planText, readPlan, work, type Team } from "./swarm";
+import { finishText, looseEnds, tieText, planFormat, planText, readPlan, work, type Team } from "./swarm";
 import { RepoScanner } from "./repo";
 import { Versions } from "./versions";
 import { createLogger } from "./log";
@@ -623,12 +623,20 @@ export function startGui(ui: WebUI, d: Deps): string {
   /** One task in the chat. With a swarm, several agents build the parts first and the main one puts them together. */
   async function task(text: string, said: string, images?: string[], approve?: (command: string, reason: string) => Promise<boolean>, own = false, stop?: AbortSignal) {
     const last = (loading = new AbortController()), signal = stop ? AbortSignal.any([stop, last.signal]) : last.signal;
-    let put = text;
+    let put = text, built: string[] = [];
     try {
-      if (d.hire && d.cfg.seats.on > 1 && !d.screen?.on && !images?.length && !(!own && justTalk(said))) put = (await team(text, said, approve, own, signal)) ?? text;
+      if (d.hire && d.cfg.seats.on > 1 && !d.screen?.on && !images?.length && !(!own && justTalk(said))) {
+        const t = await team(text, said, approve, own, signal);
+        if (t) { put = t.text; built = t.files; }
+      }
     } finally { if (loading === last) loading = null; }
     if (signal.aborted) { ui.note("Stopped."); return { cancelled: true, shortened: false, toolOps: 0, steps: 0, truncated: false, wallMs: 0, finalText: "", userText: text } as TurnResult; }
-    return d.agent.runTurn(put, d.ctx, approve ? { approve } : undefined, images, own || put !== text);
+    const r = await d.agent.runTurn(put, d.ctx, approve ? { approve } : undefined, images, own || put !== text);
+    const ends = !built.length || r.cancelled || r.error ? [] : await loose(built);
+    if (!ends.length) return r;
+    ui.note(`Not connected yet: ${ends.join(" ")}`);
+    const again = await d.agent.runTurn(tieText(ends), d.ctx, approve ? { approve } : undefined, undefined, true);
+    return { ...again, toolOps: r.toolOps + again.toolOps, finalText: r.finalText, shortened: r.shortened || again.shortened };
   }
   /** null: one agent is enough. */
   async function team(text: string, said: string, approve: ((command: string, reason: string) => Promise<boolean>) | undefined, own: boolean, signal: AbortSignal) {
@@ -660,7 +668,13 @@ export function startGui(ui: WebUI, d: Deps): string {
     d.agent.changed();
     if (signal.aborted) { d.ctx.addNote(`The user asked: """${text}""" ${plan.parts.length} agents began to build it and were stopped, so these files may be missing or unfinished: ${plan.parts.flatMap((p) => p.files).join(", ")}.`); return null; }
     ui.note(`${plan.parts.length} agents wrote ${r.tokens.toLocaleString("en-US")} tokens in ${Math.round(r.seconds)} s, ${Math.round(r.tokens / Math.max(1, r.seconds))} tokens/s together.${r.failed ? ` ${r.failed} did not finish.` : ""}`);
-    return finishText(text, plan, r.reports);
+    const files = plan.parts.flatMap((p) => p.files);
+    return { text: finishText(text, plan, r.reports, await loose(files)), files };
+  }
+  /** Files of a page that were written but are loaded nowhere, and the other way round. */
+  async function loose(files: string[]) {
+    const at = (f: string) => path.join(d.root, f);
+    return looseEnds(files, await names(), (f) => { try { return fs.readFileSync(at(f), "utf8"); } catch { return ""; } }, (f) => fs.existsSync(at(f)));
   }
   /** Every text file of the project, as it is now. */
   async function names() { return (await new RepoScanner(d.root, createLogger(null, "versions")).scan()).files.map((f) => f.path); }

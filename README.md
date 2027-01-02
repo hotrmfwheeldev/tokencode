@@ -171,6 +171,8 @@ on its own files, and at the end the main one reads everything, fits it together
 - Up to 8 agents, one for every 12k tokens of context. They share the context there is, so the swarm takes no more graphics memory.
   A card writes several texts at once much quicker than one after the other, but each single agent is slower than one alone.
 - An agent that wrote none of its files is reminded once, and then shown as failed, so "done" means that there is something.
+- For web pages, the app itself checks whether every script and stylesheet is loaded and whether everything a page loads exists. What is
+  missing is given to the main agent to fix.
 - Requests for a single file, pictures and questions are still handled by one agent. So is everything while screen control is on.
 - The project is saved before the swarm begins, and "Go back to this" returns to that state.
 - It works with persistent mode: each round then makes several improvements at once.

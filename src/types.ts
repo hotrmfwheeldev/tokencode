@@ -152,6 +152,10 @@ export interface ToolContext {
   approve?: (command: string, reason: string) => Promise<boolean>;
   /** In a swarm: null, or why this agent may not write the file. */
   mayWrite?: (file: string) => string | null;
+  /** the only tools for this message, if not all */
+  only?: string[];
+  /** an address the user, a file or a tool named in this chat */
+  mentioned?: (url: string) => boolean;
   root: string;
   cfg: Config;
   jobs: JobManagerLike;

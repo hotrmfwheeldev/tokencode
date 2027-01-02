@@ -19,6 +19,22 @@ export const ENOUGH = "\n\nThat is enough thinking. I act now.\n";
 /** Where "ultra" makes the model look at its work again. */
 export const CHECK = "Before you finish, check your own work like a strict reviewer who wants to find mistakes. Read the changed files again. Look for what the request asked for and is missing, for bugs, and for cases that were forgotten. Run the project's tests or build if it has them. Fix what you find. If everything is right, say in one or two sentences what was done.";
 
+/** At "extra high": files were changed and nothing was run since. */
+export const RUN_IT = "You have not run anything since your last change. Run it or its tests now and read the real output. If nothing in this project can be run, read the changed files once more instead. Fix what is wrong, then finish.";
+/** For an essay or a question about something real, at the high levels. */
+export const LOOK_UP = "The message above is not about the project, so read no project files and save none. If it is about something real (a person, game, place, product, event, number), look the facts up first: two or three search_web calls in one response, then read_page on the best results. Then write the full answer directly in your reply, with what you found. For pure fiction or a joke, write at once.";
+/** 0 to 3: how much the chosen level asks the model to work with its tools instead of from memory. */
+export const thorough = (c: { thinks: Thinks | null; thinking: Level | null }): number => {
+  const level = c.thinking ?? (c.thinks ? usualLevel(c.thinks) : null);
+  return !c.thinks || !level || !levelsOf(c.thinks).includes(level) ? 0 : Math.max(0, ["high", "extra high", "ultra"].indexOf(level) + 1);
+};
+/** Steps to take, as small models follow a list and skip advice. */
+export const useTools = (level: number, web: boolean): string => level < 2
+  ? `Use your tools rather than your memory. Read the files this touches before you write.${web ? " If you are not certain how a library, command or API works, or what an error means, call search_web and then read_page on the best result." : ""} After a change, run it or its tests.`
+  : ["Work in this order, with tools at every step and not from memory:", "1. Find and read every file this touches: search_code, outline, read_file, several calls in one response.",
+    ...(web ? ["2. Look up what you build on: search_web for the library, API, error message or facts, several searches in one response, then read_page on the best one or two. Skip this only for a trivial change."] : []),
+    `${web ? 3 : 2}. Make the change with edit_file.`, `${web ? 4 : 3}. Run it or its tests with run_shell, read the real output, and fix what is wrong until it works.`].join("\n");
+
 /** From llama.cpp's answer to /props. null: this model does not think, or the engine does not say. */
 export function thinksOf(props: any): Thinks | null {
   const template = typeof props?.chat_template === "string" ? props.chat_template : "", levels = props?.chat_template_caps?.reasoning_effort_levels;

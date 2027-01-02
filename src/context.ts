@@ -77,9 +77,14 @@ export class ContextManager {
     this.msgs.push(this.store({ role: "user", content: `[tokencode note] ${text}`, ...(images ? { images } : {}) }, "note"));
   }
 
-  /** Only the newest picture of the screen is kept: old ones cost context and mislead. */
+  /**
+   * Old pictures of the screen cost context and mislead, but everything behind one that is taken out has to be read again.
+   * So one goes while little follows it, and the others stay until there are four.
+   */
   addScreen(image: string): void {
-    this.dropScreens();
+    const old = this.msgs.filter((m) => m.kind === "note" && m.msg.images && m.msg.content.endsWith(SCREEN_NOTE)), after = old.length ? this.msgs.slice(this.msgs.indexOf(old.at(-1)!) + 1) : [];
+    if (old.length > 3) this.dropScreens();
+    else if (old.length && after.reduce((n, m) => n + estimateTokens(m.msg.content), 0) < 1500) old.at(-1)!.msg = { ...old.at(-1)!.msg, images: undefined };
     this.addNote(SCREEN_NOTE, [image]);
   }
   private dropScreens(): void {

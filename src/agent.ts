@@ -8,8 +8,9 @@
  * The loop continues WITHOUT user input after tool results. Cancellation,
  * repeated-call loop guards and compaction happen at safe points.
  */
-import { justTalk, TALK } from "./talk";
-import { CHECK } from "./thinking";
+import { justTalk, smallTalk, TALK } from "./talk";
+import { CHECK, LOOK_UP, RUN_IT, thorough, useTools } from "./thinking";
+import { plainUrl, WEB_TOOLS } from "./web";
 import { typoNote, typos } from "./typos";
 import { finishCall } from "./inference/cutoff";
 import { LOOSER } from "./inference/loops";
@@ -34,6 +35,8 @@ import { EditLog, describeUndo } from "./undo";
 export interface AgentUI extends SchedulerUI {
   streamDelta(text: string): void;
   reasoningDelta(text: string): void;
+  /** One more token was written, whatever it is for. */
+  wrote?(): void;
   streamEnd(info: { ttftMs: number | null; tokensOut: number; tokensPerSec: number; finishReason: string; contextTokens: number | null; steps: number }): void;
   note(text: string): void;
   queueNote(text: string): void;
@@ -51,13 +54,14 @@ export interface AgentUI extends SchedulerUI {
 const VERBS: Record<string, [string, string]> = {
   edit_file: ["Writing changes to", "Saving"], read_file: ["Choosing what to read:", "Reading"], list_files: ["Choosing a folder:", "Listing files"], outline: ["Choosing what to read:", "Reading the outline of"],
   search_code: ["Writing a search:", "Searching for"], run_shell: ["Writing a command:", "Running"], check_job: ["Checking a background job", "Checking a background job"], verify: ["", "Checking the edits with"],
+  search_web: ["Writing a web search:", "Searching the web for"], read_page: ["Choosing a page:", "Reading"],
   rough_cut: ["Planning a cut of", "Cutting"], view_image: ["Choosing an image:", "Looking at"], make_media: ["Describing", "Making"], screen_look: ["Looking at the screen", "Looking at the screen"], screen_do: ["Planning the next clicks", "Using the screen"],
 };
 const tidy = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 90);
 export const doing = (name: string, target: string) => tidy(`${VERBS[name]?.[1] ?? `Running ${name}:`} ${target}`);
 /** The path or command may be there before the rest of the arguments. */
 export function writingCall(name: string, args: string): string {
-  const target = args.match(/"(?:path|command|pattern|query)"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]?.replace(/\\[nt]/g, " ").replace(/\\(.)/g, "$1") ?? "", lines = args.split("\\n").length;
+  const target = args.match(/"(?:path|command|pattern|query|url)"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]?.replace(/\\[nt]/g, " ").replace(/\\(.)/g, "$1") ?? "", lines = args.split("\\n").length;
   return `${tidy(`${VERBS[name]?.[0] ?? `Preparing ${name}:`} ${target}`).replace(/:$/, "")}${name === "edit_file" && lines > 1 ? `, ${lines} lines` : ""}`;
 }
 
@@ -177,7 +181,7 @@ export class Agent {
     let finalText = "";
     let error: string | undefined;
     let overflowRetries = 0;
-    let touched = false, checked = false; // files changed, and "ultra" had the work checked
+    let touched = false, checked = false, ran = false; // files changed, "ultra" had the work checked, and something ran since the last change
     let loops = 0;
     let shortened = false;
 
@@ -203,6 +207,7 @@ export class Agent {
       log,
       signal: controller.signal,
       approve: (command, reason) => this.ui.approve?.(command, reason, controller.signal) ?? Promise.resolve(false),
+      mentioned: (url) => ctxMgr.all().some((m) => m.kind !== "assistant" && plainUrl(m.msg.content).includes(url)),
       markRepoDirty: () => { touched = true; repo.markDirty(); },
       ...ctxOverrides,
     };
@@ -221,7 +226,11 @@ export class Agent {
       }
 
       const talk = !own && !images?.length && !attached && justTalk(userText);
-      if (talk) ctxMgr.addNote(TALK);
+      // An essay about something real is better with the facts looked up, so the high levels may search for it, and only that.
+      const level = thorough(cfg), web = registry.get("search_web") !== undefined, facts = talk && level > 0 && web && !smallTalk(userText);
+      if (talk) ctxMgr.addNote(facts ? LOOK_UP : TALK);
+      else if (!own && level) ctxMgr.addNote(useTools(level, web));
+      if (facts) toolCtx.only = WEB_TOOLS;
 
       const system = systemMessage(cfg, cfg.fallbackToolParse);
       if (ctxMgr.all().length === 0 || (ctxMgr.all()[0] as any)?.kind !== "system") {
@@ -246,14 +255,14 @@ export class Agent {
           res = await client.chat({
             messages: ctxMgr.messages(),
             tools: registry.toOpenAI(),
-            noTools: talk,
+            noTools: talk && !facts,
             brief,
             signal: controller.signal,
             sampling: loops ? LOOSER[loops - 1] : undefined,
-            onContent: (d) => { this.ui.now?.("Writing the reply"); this.ui.streamDelta(d); },
-            onReasoning: (d) => { this.ui.now?.("Thinking"); this.ui.reasoningDelta(d); },
+            onContent: (d) => { this.ui.wrote?.(); this.ui.now?.("Writing the reply"); this.ui.streamDelta(d); },
+            onReasoning: (d) => { this.ui.wrote?.(); this.ui.now?.("Thinking"); this.ui.reasoningDelta(d); },
             onRead: (done, total, rate) => this.ui.now?.(`Reading the conversation, ${amount(done, total, rate)}`, done / total),
-            onCall: (name, args) => this.ui.now?.(writingCall(name, args)),
+            onCall: (name, args) => { this.ui.wrote?.(); this.ui.now?.(writingCall(name, args)); },
           });
         } catch (err: any) {
           if (err instanceof InferError && err.kind === "loop") {
@@ -332,6 +341,10 @@ export class Agent {
             ctxMgr.addNote(CHECK);
             this.ui.note("Ultra: checking the work again.");
             continue;
+          } else if (thorough(cfg) === 2 && touched && !ran && !checked && !own && step < cfg.maxSteps) {
+            checked = true;
+            ctxMgr.addNote(RUN_IT);
+            continue;
           }
           break;
         }
@@ -360,6 +373,7 @@ export class Agent {
         }
 
         const edited = results.some((r) => r.call.name === "edit_file" && r.result.ok);
+        ran = results.some((r) => r.call.name === "run_shell" || r.call.name === "check_job") || (ran && !edited);
         if (cfg.verify && edited && !controller.signal.aborted && !results.some((r) => r.call.name === "run_shell")) {
           await this.verify(toolCtx, ctxMgr);
         }

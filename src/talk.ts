@@ -6,6 +6,8 @@ const KIND = "story|stories|poem|haiku|limerick|song|lyrics|rap|essay|paragraph|
 const ASKS = new RegExp(`\\b(write|make|draft|compose|tell|give|create|come up with|generate|i need|i want|can you do)\\b.{0,60}\\b(${KIND})s?\\b`, "i");
 const CHAT = /^\s*(hi+|hey+|hello|yo|sup|good (morning|evening|afternoon|night)|thanks?( you)?|thx|ty|how are you|who are you|what can you do|what'?s up|lol|cool|nice|great|wow)((,? (there|man|bro|dude|so much|a lot|again|today|doing|for (that|everything|the help)|hi|hey|thanks?( you)?|how are you|what'?s up|cool|nice|great|lol))*[\s!.?,:)]*)$/i;
 
+/** "hey", "thanks": nothing to look up. */
+export const smallTalk = (text: string): boolean => CHAT.test(text);
 /** Is this plain writing or small talk? When in doubt it is not. */
 export function justTalk(text: string): boolean {
   if (text.length > 2000) return false;

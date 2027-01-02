@@ -188,7 +188,7 @@ static void event(const J &e) {
   else if (t == "tune") { Item *i = nullptr; for (auto &x : items) if (x->k == Item::Note && x->live) i = x.get(); if (!i) i = &add(Item::Note); i->live = (bool)e["live"]; i->src = e["text"].s; i->t = Text(W(i->src), Small); i->fresh = true; }
   else if (t == "error") fault(e["text"].s);
   else if (t == "filled") used = e["tokens"].n;
-  else if (t == "stats") { if (cur) cur->live = false; stream = -1; speed = U(num(e["tokensPerSec"].n)); if (e["contextTokens"]) used = e["contextTokens"].n; }
+  else if (t == "stats") { if (cur && cur->live) { cur->live = false; cur->fresh = true; } if (!e["agents"].has()) stream = -1; speed = U(num(e["tokensPerSec"].n, e["agents"].has() ? 0 : 1)) + " tok/s" + (e["agents"].has() ? " from " + std::to_string((int)e["agents"].n) + " agents" : ""); if (e["contextTokens"]) used = e["contextTokens"].n; }
   else if (t == "approval") { Item &i = add(Item::Ask, e["command"].s); i.id = (int)e["id"].n; i.path = e["reason"].s; i.t = Text(W(i.src), Mono); follow = true; FlashWindow(win, TRUE); }
   else if (t == "answered") { for (auto &x : items) if (x->k == Item::Ask && x->id == (int)e["id"].n) { x->k = Item::Note; x->src = (e["ok"] ? "Allowed: " : "Denied: ") + x->src; x->t = Text(W(x->src), Small); x->fresh = true; } }
   else if (t == "screen") fetch("/screen", screenState);
@@ -199,7 +199,7 @@ static void event(const J &e) {
   else if (t == "teamnow" || t == "teamend") { const string id = std::to_string((long long)e["id"].n); const auto put = [](J &p, const J &s) { const auto set = [&p](const char *k, const J &v) { for (auto &f : p.o) if (f.first == k) { f.second = v; return; } p.o.emplace_back(k, v); }; set("state", s["state"]); set("now", s["text"]); };
     for (auto &x : items) if (x->k == Item::Team && x->src == id) { if (t == "teamnow") { const size_t k = (size_t)e["i"].n; if (k < x->team.a.size()) put(x->team.a[k], e); } else for (size_t k = 0; k < x->team.a.size() && k < e["states"].a.size(); k++) put(x->team.a[k], e["states"].a[k]); } }
   else if (t == "saved") { Item &i = add(Item::Saved, e["text"].s); i.path = e["id"].s; i.t = Text(W(i.src), Small); }
-  else if (t == "done") { if (cur) cur->live = false; if (running && GetForegroundWindow() != win) FlashWindow(win, TRUE); running = false; stream = tools = -1; soon(); }
+  else if (t == "done") { if (cur && cur->live) { cur->live = false; cur->fresh = true; } if (running && GetForegroundWindow() != win) FlashWindow(win, TRUE); running = false; stream = tools = -1; soon(); }
   else if (t == "now") setNow(e["text"].s, e["part"].has() ? e["part"].n : -1);
   else if (t == "gone") { setNow(""); if (!updating) whereNote = ". Disconnected. Is tokencode still running?"; }
   if (t == "user" || t == "busy") undo = J();
@@ -594,7 +594,7 @@ static void header(Box b) {
   const Theme &c = C.c; C.fill({b.x, b.y + b.h - 1, b.w, 1}, c.line); float r = b.x + b.w - 46; button("panel", {r, b.y + 11, 34, 34}, L"", I_PANEL, PLAIN, [] { panelOn = !panelOn; }, L"Show or hide files (Ctrl+B)");
   const double size = engines["context"].n; if (size) { const double part = std::min(1.0, used / size); const wstring t = num(part * 100, 0) + L"% of " + kctx(size); const float w = C.width(t, Small); r -= w + 12; const Box m{r - 82, b.y + 11, w + 92, 34}; if (engines["sized"] && hit("ctx", m, openSize, L"Context in use. Click to change its size")) C.fill(m, c.hover, 8); C.label(t, {r, b.y, w + 1, b.h}, c.dim, Small); r -= 72; bricks({r, b.y + b.h / 2 - 4, 62, 8}, 10, part, part > 0.85 ? c.bad : c.accent); r -= 18; }
   if (!speed.empty() || running) { // tokens as they arrive, a quarter of a second per bar
-    if (!speed.empty()) { const wstring t = W(speed) + L" tok/s"; const float w = C.width(t, SmallBold); r -= w; C.label(t, {r, b.y, w + 1, b.h}, c.ink, SmallBold); r -= 12; }
+    if (!speed.empty()) { const wstring t = W(speed); const float w = C.width(t, SmallBold); r -= w; C.label(t, {r, b.y, w + 1, b.h}, c.ink, SmallBold); r -= 12; }
     float most = 4; for (float v : rate) most = std::max(most, v); const int n = 32; if (b.w > 640) { r -= n * 4; for (int i = 0; i < n; i++) { const float h = 3 + 21 * rate[i] / most; C.fill({r + i * 4, b.y + b.h / 2 + 12 - h, 3, h}, rate[i] > 0 ? (running ? c.amber : c.accent) : c.line, 1); } r -= 16; }
   }
   C.label(W(project), {b.x + 24, b.y + 7, std::max(1.f, r - b.x - 30), 24}, c.ink, Bold); C.label(W(root + whereNote), {b.x + 24, b.y + 29, std::max(1.f, r - b.x - 30), 20}, c.dim, Small);
@@ -619,7 +619,18 @@ static void sendMsg() {
 static void stopTask() { persistent = false; N.send("/cancel"); }
 static float dock(Box b, bool draw) { // from the bottom up; returns its height
   const Theme &c = C.c; const float w = std::min(820.f, b.w - 32), x = b.x + (b.w - w) / 2; const int n = std::max(2, std::min(9, (int)SendMessageW(msg, EM_GETLINECOUNT, 0, 0)));
-  const float text = n * 24.f, pics = attached.empty() ? 0 : 76, h = text + pics + 72, strip = nowText.empty() ? 0 : 32, top = (undo.has() && !running ? 42 : 0) + strip; if (!draw) return h + top + 16;
+  const string level = engines["think"]["level"].s, m = engines["model"].s; bool found = false; for (auto &e : engines["list"].a) if (e["name"].s == engines["engine"].s) for (auto &k2 : e["models"].a) found |= k2.s == m;
+  const wstring mt = m.empty() ? L"Choose a model" : W(m) + (found ? L"" : L" (not found)"), cmd = W(check["command"].s); const float full = std::min(300.f, C.width(mt, SmallBold) + 46), icons = (canHub + canTune) * 38.f;
+  // What does not fit gets shorter, one after the other, before the model's name does. With too little room even for icons, what is about the model gets a row of its own.
+  wstring v, tt; float cw = 0, tw = 0, pw = 0, sw = 0, see = 0; int less = 0;
+  const auto left = [&] {
+    v = less > 4 ? L"" : !cmd.empty() ? cmd : less < 2 ? L"Check after edits" : L"Check"; see = !screenState["available"] ? 0 : less < 5 ? 100.f : 34.f; cw = std::min(220.f, buttonW(v, true)); tt = level.empty() ? L"" : less < 1 ? L"Thinking: " + W(level) : capital(level); tw = level.empty() ? 0 : C.width(tt, Small) + 34;
+    pw = less < 3 ? buttonW(L"Persistent", true) : 34; sw = !engines["swarm"].has() ? 0 : less < 4 ? buttonW(L"Swarm", true) : 34; return 48 + cw + pw + sw + (see ? see + 16 : 12);
+  };
+  const auto fits = [&] { const float l = left(); return l + icons + (tw ? tw + 4 : 0) + 64 + std::min(120.f, full) <= w; };
+  while (less < 6 && !fits()) less++;
+  const bool two = less > 5; if (two) for (less = 1; less < 6 && left() > w - 10; less++) {}
+  const float text = n * 24.f, pics = attached.empty() ? 0 : 76, h = text + pics + 72 + (two ? 38 : 0), strip = nowText.empty() ? 0 : 32, top = (undo.has() && !running ? 42 : 0) + strip; if (!draw) return h + top + 16;
   float y = b.y + b.h - h - 16;
   if (strip) { // a brick that breathes, what is going on, for how long, and how far
     const float ty = y - top, mid = ty + 14, left = x + 14; const double s = (GetTickCount64() - nowSince) / 1000.0; const wstring t = W(nowText), ago = s < 2 ? L"" : secs(std::floor(s) * 1000);
@@ -632,25 +643,17 @@ static float dock(Box b, bool draw) { // from the bottom up; returns its height
   const Box k{x, y, w, h}; C.fill(k, c.raise, 16); C.edge(k, GetFocus() == msg ? c.accent : c.line, 16, GetFocus() == msg ? 1.5f : 1);
   msgBox = {x + 18, y + 14 + pics, w - 32, text}; msgShow = true;
   if (pics) for (size_t i = 0; i < attached.size(); i++) { const Box t{x + 18 + i * 76, y + 12, 66, 66}; C.clip(t); picture(attached[i].second, t.x, t.y, 130, 66); C.unclip(); button("pic" + std::to_string(i), {t.x + 42, t.y + 2, 22, 22}, L"", I_X, LINE, [i] { if (i < attached.size()) attached.erase(attached.begin() + i); }, L"Remove image"); }
-  const float by = y + h - 46; float l = x + 10, r = x + w - 48;
+  float by = y + h - (two ? 84 : 46), l = x + 10, r = x + w - 48;
   button("clip", {l, by, 34, 34}, L"", I_CLIP, PLAIN, [] { wchar_t f[2048] = L""; OPENFILENAMEW o{}; o.lStructSize = sizeof o; o.hwndOwner = win; o.lpstrFilter = L"Images\0*.png;*.jpg;*.jpeg;*.gif;*.webp\0"; o.lpstrFile = f; o.nMaxFile = 2048; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR; if (GetOpenFileNameW(&o)) attachFile(f); focusMsg(); }, L"Attach an image. You can also paste or drop one."); l += 38;
-  const string level = engines["think"]["level"].s, m = engines["model"].s; bool found = false; for (auto &e : engines["list"].a) if (e["name"].s == engines["engine"].s) for (auto &k2 : e["models"].a) found |= k2.s == m;
-  const wstring mt = m.empty() ? L"Choose a model" : W(m) + (found ? L"" : L" (not found)"), cmd = W(check["command"].s); const float full = std::min(300.f, C.width(mt, SmallBold) + 46);
-  // What does not fit gets shorter, one after the other, before the model's name does.
-  wstring v, tt; float cw = 0, tw = 0, pw = 0, sw = 0, see = 0;
-  for (int less = 0; less < 6; less++) {
-    v = less > 4 ? L"" : !cmd.empty() ? cmd : less < 2 ? L"Check after edits" : L"Check"; see = !screenState["available"] ? 0 : less < 5 ? 100.f : 34.f; cw = std::min(220.f, buttonW(v, true)); tt = level.empty() ? L"" : less < 1 ? L"Thinking: " + W(level) : capital(level); tw = level.empty() ? 0 : C.width(tt, Small) + 34;
-    pw = less < 3 ? buttonW(L"Persistent", true) : 34; sw = !engines["swarm"].has() ? 0 : less < 4 ? buttonW(L"Swarm", true) : 34;
-    if (r - l - cw - pw - sw - (see ? see + 16 : 12) - (canHub + canTune) * 38 - (tw ? tw + 4 : 0) - 16 >= std::min(120.f, full)) break;
-  }
   button("check", {l, by, cw, 34}, v, I_SHIELD, PLAIN, [] { modal = CHECK; fieldText["check"] = W(check["command"].s); kbd.clear(); redraw(); }, L"Run a command after edits", false, !cmd.empty()); l += cw + 4;
   if (see) { const bool on = (bool)screenState["on"]; button("screen", {l, by, see, 34}, see > 34 ? L"Screen" : L"", I_SCREEN, PLAIN, [on] { const auto flip = [on] { N.send("/screen", body({{"on", on ? "false" : "true"}}), orFault()); }; if (on) return flip();
       vector<Row> t{para(L"tokencode can see everything on your screen, and click and type in other programs, until you turn it off. Screenshots stay on this computer.")}; if (!screenState["vision"]) t.push_back(para(L"The model that is loaded cannot read images, so it works from the names of buttons and fields only.")); openAsk("Let tokencode control the screen?", t, "Turn on", flip); }, L"Let tokencode see and control your screen", false, on); l += see + 4; }
   button("persistent", {l, by, pw, 34}, pw > 34 ? L"Persistent" : L"", I_ENDLESS, PLAIN, [] { if (!lasting) persistent = !persistent; focusMsg(); }, L"Keeps improving the project, round after round, until you press Stop", false, persistent); l += pw + 4;
   if (sw) { const bool on = (bool)engines["swarm"]["on"], can = engines["swarm"]["can"].n > 1; const wstring why = can ? L"Several agents build at the same time, each its own files. Turning it on or off starts the model again." : W(engines["swarm"]["why"].s);
     button("swarm", {l, by, sw, 34}, sw > 34 ? L"Swarm" : L"", I_SWARM, PLAIN, [on] { if (running) return; N.send("/swarm", body({{"on", on ? "false" : "true"}}), [](int code, const string &s) { if (code != 200) fault(s); loadModels(); }); focusMsg(); }, why.c_str(), !can, on); l += sw + 4; }
+  if (two) { by += 38; l = x + 10; }
   if (running) button("stop", {r, by, 36, 36}, L"", I_STOP, GO, stopTask, L"Stop (Esc)"); else button("send", {r, by, 36, 36}, L"", I_UP, GO, sendMsg, L"Send (Enter)");
-  const float mw = std::min(std::max(60.f, r - l - 14 - (canHub + canTune) * 38 - (tw ? tw + 4 : 0)), full); r -= mw + 8;
+  const float mw = std::min(std::max(60.f, r - l - 14 - icons - (tw ? tw + 4 : 0)), full); r = (two ? l + icons + (tw ? tw + 4 : 0) : r - mw - 8);
   { const Box t{r, by, mw, 34}; if (hit("model", t, [] { loadModels(); modal = MENU; menuS = {}; kbd.clear(); SetFocus(win); }, L"Engine and model")) C.fill(t, c.hover, 8); C.label(mt, {t.x + 10, by, mw - 38, 34}, c.ink, SmallBold); icon(I_OPEN, t.x + mw - 24, by + 9, c.dim, 16); }
   if (tw) { r -= tw + 4; const Box t{r, by, tw, 34}; if (hit("think", t, [r, tw] { thinkAt = r + tw / 2; loadModels(); modal = THINK; kbd.clear(); SetFocus(win); }, L"How long the model thinks")) C.fill(t, c.hover, 8); C.label(tt, {t.x + 8, by, tw - 28, 34}, c.dim, Small); icon(I_OPEN, t.x + tw - 22, by + 9, c.dim, 16); }
   if (canHub) { r -= 38; button("hub", {r, by, 34, 34}, L"", I_CUBE, PLAIN, openHub, L"Get models"); } if (canTune) { r -= 38; button("tune", {r, by, 34, 34}, L"", I_BOLT, PLAIN, openTune, L"Find the quickest settings for this model", running); }

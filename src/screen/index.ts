@@ -138,9 +138,10 @@ export class ScreenControl {
     return {
       name: "screen_do",
       description:
-        "Control any Windows app. Give ALL the steps in one call, also for screens that only come later: a name is waited for up to 6 s. You get the new screen back, so do not look again afterwards. Steps: " +
-        '{do:"open",app} starts or switches to an app; {do:"open",url,app?} shows a web page, app being the browser; {do:"click",name} clicks what says that, or use id, or x,y, with optional button, count:2, mods:"ctrl"; {do:"type",text,name?,clear?} types into the field with that name, where \\n presses Enter; {do:"key",keys:"ctrl+s",times?}; {do:"scroll",amount:-3,x?,y?}; {do:"drag",x,y,to_x,to_y}; {do:"focus",window}; {do:"wait_for",text,ms?} waits until a window title or control contains the text; {do:"wait",ms}. ' +
-        "Prefer names you have seen or are sure of, then shortcuts. An id stays valid while the control exists. Use x,y only for what has no name, from the last picture. If a file, command or script can do the job, use the other tools: that is faster than clicking.",
+        "Use any Windows app or web page. Plan the whole task and give ALL its steps in ONE call, also for pages that open on the way: a name is waited for. Example for \"buy green tea in Firefox\":\n" +
+        '{"steps":[{"do":"open","url":"https://shop.com","app":"firefox"},{"do":"type","name":"Search","text":"green tea\\n"},{"do":"click","name":"Green tea 100 g"},{"do":"click","name":"Add to basket"}]}\n' +
+        'Steps: open {app} or {url, app: the browser}; click {name}, or {id}, or {x,y}, with button, count:2 or mods:"ctrl" if needed; type {text, name: the field, clear:true to empty it first}, \\n presses Enter; key {keys:"ctrl+s", times}; scroll {amount:-3}; drag {x,y,to_x,to_y}; focus {window}; wait_for {text}. ' +
+        "name is the text on the button, link or field: take it from the last screen, or write what it most likely says. Use x,y only for what has no name, from the last picture. You get the new screen back, so never wait or look just to see what happened. If a name was not found, the answer lists what is there: go on from it. Files and commands are quicker with the other tools.",
       kind: "write",
       parameters: {
         type: "object",

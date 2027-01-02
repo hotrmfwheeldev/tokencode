@@ -709,6 +709,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       cfg: d.cfg, goal: text, plan, signal, hire: d.hire!,
       exists: (f) => fs.existsSync(path.join(d.root, f)),
       approve: (c, why, s) => (approve ? approve(c, why) : ui.approve(c, why, s)),
+      onSpeed: (tokensPerSec) => ui.tell("stats", { tokensPerSec, agents: plan.parts.length }, "speed"),
       onState: (i, state, t) => {
         if (states[i]!.state === state && states[i]!.text === t) return;
         states[i] = { state, text: t };

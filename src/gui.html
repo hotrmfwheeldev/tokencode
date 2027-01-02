@@ -135,6 +135,7 @@ textarea{display:block;width:100%;border:0;background:none;resize:none;padding:9
 #model{min-width:0;border:0;background:none;padding:6px;border-radius:8px;max-width:240px;font-size:14px;color:var(--dim);cursor:pointer;text-overflow:ellipsis}#model:hover{background:var(--hover);color:var(--ink)}#model option,#model optgroup{background:var(--raise);color:var(--ink)}
 #checkbtn,#screenbtn,#lastbtn,#swarmbtn{font-size:14px;color:var(--dim);padding:6px 10px;max-width:220px}#screenbtn[aria-pressed=true],#lastbtn[aria-pressed=true],#swarmbtn[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600}#screenbtn:disabled{opacity:.6}#swarmbtn[aria-disabled=true]{opacity:.45;cursor:default}#checkbtn span,#screenbtn span,#lastbtn span,#swarmbtn span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#checkbtn.on{color:var(--good)}
 .bar.firm>*{flex-shrink:0}.bar.firm:not(.measure)>#model{flex-shrink:1}.bar:not([data-less="0"]):not([data-less="1"]) #checkbtn:not(.on) b,.bar:is([data-less="3"],[data-less="4"],[data-less="5"]) #lastbtn span,.bar:is([data-less="4"],[data-less="5"]) #swarmbtn span,.bar[data-less="5"] :is(#checkbtn,#screenbtn) span{display:none}#checkbtn b{font-weight:inherit}
+.bar.two{flex-wrap:wrap}.bar.two .gap{flex:0 0 100%;height:0;margin-top:-4px}.bar.two :is(#send,#stop){margin-left:auto}
 #checkbox{padding:8px 10px;border-top:1px solid var(--line);margin-top:4px;font-size:13.5px;color:var(--dim)}#checkbox input{margin-top:5px;font:13px var(--mono);color:var(--ink)}
 #send,#stop{flex:none;width:38px;height:38px;padding:0;justify-content:center;border-radius:50%}
 #stop{background:var(--ink);color:var(--panel)}#stop svg{fill:currentColor;width:14px}
@@ -823,7 +824,7 @@ const on = {
   tune: e => { const d = $("tuning") || add(el("div", "note")); d.id = e.live ? "tuning" : ""; d.textContent = e.text; },
   error: e => { add(el("div", "error", e.text)); },
   filled: e => { used = e.tokens; meter(); },
-  stats: e => { stream = null; $("stats").textContent = e.tokensPerSec.toFixed(1) + " tok/s"; if (e.contextTokens) { used = e.contextTokens; meter(); } },
+  stats: e => { if (!e.agents) stream = null; $("stats").textContent = e.tokensPerSec.toFixed(e.agents ? 0 : 1) + (e.agents ? " tok/s from " + e.agents + " agents" : " tok/s"); if (e.contextTokens) { used = e.contextTokens; meter(); } },
   approval: e => {
     const d = el("div", "ask"), acts = el("div", "acts"), yes = el("button", "line", "Allow"), no = el("button", "go", "Deny");
     d.id = "ask" + e.id;
@@ -1143,12 +1144,14 @@ $("form").onsubmit = async e => {
 };
 $("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); } };
 $("stop").onclick = () => { $("lastbtn").setAttribute("aria-pressed", false); post("/cancel"); };
-/** What does not fit in the row gets shorter, one after the other, before the model's name does. The window does the same. */
+/** What does not fit in the row gets shorter, one after the other, before the model's name does. With too little room even for icons, what is about the model gets a row of its own. The window does the same. */
 function shorten() {
   const bar = $("form").querySelector(".bar"), names = less => { for (const o of $("think").options) { const t = less ? o.value[0].toUpperCase() + o.value.slice(1) : "Thinking: " + o.value; if (o.textContent !== t) o.textContent = t; } };
-  bar.classList.add("firm", "measure"); let fits = false;
+  bar.classList.remove("two"); bar.classList.add("firm", "measure"); let fits = false;
   for (let less = 0; less < 6; less++) { bar.dataset.less = less; names(less); if ((fits = bar.scrollWidth - bar.clientWidth <= Math.max(0, $("model").offsetWidth - 120))) break; }
-  bar.classList.remove("measure"); bar.classList.toggle("firm", fits); // or everything shrinks a little
+  bar.classList.remove("measure"); bar.classList.toggle("two", !fits); if (fits) return;
+  const left = [...bar.children].slice(0, [...bar.children].findIndex(c => c.className === "gap"));
+  for (let less = 1; less < 6; less++) { bar.dataset.less = less; if (left.reduce((n, c) => n + (c.offsetWidth ? c.offsetWidth + 4 : 0), -4) <= bar.clientWidth) break; }
 }
 new ResizeObserver(shorten).observe($("form")); new MutationObserver(shorten).observe($("form"), { subtree: true, attributeFilter: ["hidden"] });
 $("swarmbtn").onclick = async () => { const b = $("swarmbtn"); if (b.getAttribute("aria-disabled") === "true") { if ($("log").lastElementChild?.textContent !== b.title) on.note({ text: b.title }); return; } const res = await post("/swarm", { on: $("swarmbtn").getAttribute("aria-pressed") !== "true" }); if (!res.ok) on.error({ text: await res.text() }); loadModels(); $("text").focus(); };

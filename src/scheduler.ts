@@ -67,6 +67,10 @@ function toolTarget(def: ToolDef | null, parsed: any): string {
       return String(parsed?.command ?? "").slice(0, 60);
     case "screen_do":
       return Array.isArray(parsed?.steps) ? parsed.steps.map((s: any) => [s?.do, s?.app ?? s?.window ?? s?.keys ?? (s?.text ? JSON.stringify(String(s.text).slice(0, 20)) : "")].filter(Boolean).join(" ")).join(", ").slice(0, 120) : "";
+    case "search_web":
+      return String(parsed?.query ?? "").slice(0, 80);
+    case "read_page":
+      return String(parsed?.url ?? "").replace(/^https?:\/\/(www\.)?/, "").slice(0, 80);
     case "check_job":
       return String(parsed?.job_id ?? "all");
     default:
@@ -79,6 +83,8 @@ function briefResult(def: ToolDef | null, r: ToolResult): string {
     return `${(r.meta as any).totalLines} lines`;
   }
   if (def?.name === "search_code" && r.meta) return `${(r.meta as any).matches ?? 0} matches`;
+  if (r.ok && def?.name === "search_web") return `${(r.meta as any)?.hits ?? 0} results`;
+  if (r.ok && def?.name === "read_page") return "read";
   if (def?.name === "run_shell" && (r.meta as any)?.exitCode != null) return `exit ${(r.meta as any).exitCode}`;
   if (r.ok && def?.name === "view_image") return "shown";
   if (r.ok && def?.name === "outline") return "";
@@ -99,7 +105,7 @@ export class Scheduler {
 
   async execute(calls: ToolCall[], ctx: ToolContext): Promise<ScheduledResult[]> {
     const t0 = performance.now();
-    const plans = this.plan(calls);
+    const plans = this.plan(calls, ctx.only);
     const total = calls.length;
     const results: ScheduledResult[] = new Array(total);
     let peak = 0;
@@ -162,13 +168,17 @@ export class Scheduler {
 
   // ------------------------------------------------------------------ planning
 
-  private plan(calls: ToolCall[]): Planned[] {
+  private plan(calls: ToolCall[], only?: string[]): Planned[] {
     return calls.map((call, index) => {
       const def = this.registry.get(call.name) ?? null;
       const parsed = parseModelJson(call.args);
       const p: Planned = { index, call, def, parsed, wave: 0, paths: [] };
       if (!def) {
         p.preError = { ok: false, output: `unknown tool "${call.name}" — available: ${this.registry.names().join(", ")}` };
+        return p;
+      }
+      if (only && !only.includes(call.name)) {
+        p.preError = { ok: false, output: `${call.name} is not for this message, which is not about the project. Write the answer directly in your reply.` };
         return p;
       }
       if (parsed === undefined || parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {

@@ -161,6 +161,8 @@ export interface Team {
   approve(command: string, reason: string, signal: AbortSignal): Promise<boolean>;
   exists(file: string): boolean;
   onState(i: number, state: State, text: string): void;
+  /** tokens per second of all agents together, over the last seconds */
+  onSpeed?(perSecond: number): void;
 }
 
 const NOTHING = (files: string[]) => `None of your files exist yet, so nothing of your part is done. Write ${files.join(", ")} now, with the edit_file tool. Text in your answer is not saved anywhere.`;
@@ -171,10 +173,17 @@ export async function work(t: Team): Promise<{ reports: string[]; failed: number
   // Together they never need more than the context there is
   const cfg: Config = { ...t.cfg, maxContextTokens: each, maxTokens: Math.min(t.cfg.maxTokens, Math.max(2048, Math.floor(each * 0.3))), verify: "" };
   let tokens = 0, failed = 0;
+  const times: number[] = []; // when a token was written
+  const wrote = () => times.push(performance.now());
+  const speed = setInterval(() => {
+    const now = performance.now();
+    while (times.length && times[0]! < now - 3000) times.shift();
+    if (times.length > 20) t.onSpeed?.((times.length * 1000) / Math.max(1000, now - times[0]!));
+  }, 500);
   const reports = await Promise.all(t.plan.parts.map(async (_, i) => {
     let trouble = "";
     const ui: AgentUI = {
-      streamDelta() {}, reasoningDelta() {}, queueNote() {}, flushNotes() {}, batchStart() {}, batchEnd() {}, toolStart() {}, toolEnd() {}, note() {}, warn() {},
+      streamDelta() {}, reasoningDelta() {}, queueNote() {}, flushNotes() {}, batchStart() {}, batchEnd() {}, toolStart() {}, toolEnd() {}, note() {}, warn() {}, wrote,
       streamEnd: (s) => { tokens += s.tokensOut; },
       error: (text) => { trouble = text; },
       now: (text) => { if (text) t.onState(i, "working", text); },
@@ -195,6 +204,6 @@ export async function work(t: Team): Promise<{ reports: string[]; failed: number
     const report = bad ? `did not finish (${r?.cancelled ? "stopped" : r?.error || trouble || "unknown reason"}). Its files may be missing or unfinished.` : `${r!.truncated ? "ran out of steps, so this may be unfinished. " : ""}${r!.finalText.trim().slice(-900) || "no report"}`;
     t.onState(i, bad ? "failed" : "done", bad ? report : r!.finalText.trim());
     return report;
-  }));
+  })).finally(() => clearInterval(speed));
   return { reports, failed, tokens, seconds: (Date.now() - start) / 1000 };
 }

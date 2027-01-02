@@ -317,7 +317,8 @@ static class Program {
     r["windows"] = others;
     r["elements"] = Elements(h, (int)Num(q, "max", 90), r);
     if (Str(q, "image") == "True" || (Str(q, "image") == "few" && (!r.ContainsKey("own") || (int)r["own"] < 4))) {
-      double k = Math.Min(1.0, 1280.0 / Math.Max(view.Width, view.Height));
+      // Qwen models point at the wrong place with less than 1024 tokens of 32 x 32 pixels, says llama.cpp.
+      double k = Math.Min(2.0, Math.Sqrt(1120000.0 / ((double)view.Width * view.Height)));
       using (Bitmap b = Grab(view, Math.Max(1, (int)(view.Width * k)), Math.Max(1, (int)(view.Height * k))))
       using (MemoryStream m = new MemoryStream()) {
         ImageCodecInfo jpeg = null;

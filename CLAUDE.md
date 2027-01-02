@@ -158,6 +158,8 @@ See README.md for features.
   returns (12 to 22), unseen methods of the same file that use the same fields (9 to 23), tests that use the change and have not run (22 to 27). Left out: refusing weakened tests (nothing found in 1,007 patches),
   requirement lists before or after the work (29 without, 27 with), a call to step back when stuck (helps one model, hurts two), less thinking until the
   first edit (Qwen4 would read its chat again at each change of level).
+- Trial with the real Qwen4 (IQ1_S, level low, no card), 0.18.2 against an early state of 0.19 with the gates only: two jobs of 9 and 14 hidden checks, the same number
+  passed (9 and 13), 10 to 20% more time. No gate had to speak. The owner stopped it there, so the hints after edits, the look at extra high and harder jobs are untested with a real model.
 - `src/callers.ts` goes by text. Checked against the TypeScript compiler by giving each of 244 exported functions of this project one more argument: 1,021 of its 1,024 places
   in other files found, 11 wrong ones. Over the last 25 commits it never spoke, rightly. When unsure it stays silent.
 - `src/unseen.ts` knows what the model has seen from the chat itself, by pairs of lines, as `this.size = 0;` alone stands in every constructor. `src/tests.ts` follows imports

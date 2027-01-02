@@ -29,6 +29,7 @@ import { Agent } from "./agent";
 import { buildEnvMessage, systemMessage } from "./prompt";
 import { TerminalUI, PlainUI } from "./ui";
 import { ScreenControl } from "./screen";
+import { Web } from "./web";
 import { Hub } from "./hub";
 import { Updater, VERSION as NUMBER } from "./update";
 import { startGui, WebUI } from "./gui";
@@ -204,6 +205,7 @@ async function main(): Promise<number> {
   const agentDeps = { cfg, client, registry, scheduler, jobs, locks, metrics, repo, log };
   const agent = new Agent(agentDeps, ui);
   const screen = new ScreenControl(registry, cfg);
+  const web = new Web(registry, (text) => ui.note(text));
   process.on("exit", () => screen.disable());
 
   if (printMode) {
@@ -242,7 +244,7 @@ async function main(): Promise<number> {
       void updater.check();
       setInterval(() => void updater.check(), 6 * 3_600_000);
     }
-    const url = startGui(gui, { registry, updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, hire: (own, workerUI) => {
+    const url = startGui(gui, { registry, web, updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, hire: (own, workerUI) => {
       const mind = new ContextManager(own, log);
       mind.setSystem(systemMessage(own, own.fallbackToolParse));
       if (agentDeps.repo.current) mind.setEnv(buildEnvMessage(own, agentDeps.repo.current));

@@ -30,6 +30,7 @@ import type { Updater } from "./update";
 import { riskOf } from "./tools/risk";
 import type { Config, TurnResult } from "./types";
 import { justTalk } from "./talk";
+import type { Web } from "./web";
 import { IMAGE_TYPES, listProject } from "./tools/extra";
 import { safeResolve } from "./util";
 import { persist } from "./persistent";
@@ -141,7 +142,7 @@ export class WebUI implements AgentUI {
   }
 }
 
-interface Deps { /** where the generators are added as a tool */ registry?: ToolRegistry; /** another agent, for a swarm */ hire?: Team["hire"]; /** how long persistent mode waits for an answer, in ms */ patience?: number; agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Config; root: string; port: number; openProject?: (root: string) => Promise<void>; autoload?: { engine: string; model: string } | null; notice?: string; screen?: ScreenControl; hub?: Hub; updater?: Updater; quit?: () => void }
+interface Deps { /** where the generators are added as a tool */ registry?: ToolRegistry; /** searches the internet */ web?: Web; /** another agent, for a swarm */ hire?: Team["hire"]; /** how long persistent mode waits for an answer, in ms */ patience?: number; agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Config; root: string; port: number; openProject?: (root: string) => Promise<void>; autoload?: { engine: string; model: string } | null; notice?: string; screen?: ScreenControl; hub?: Hub; updater?: Updater; quit?: () => void }
 
 export function startGui(ui: WebUI, d: Deps): string {
   const token = crypto.randomUUID().replaceAll("-", "");
@@ -434,7 +435,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (url.pathname === "/engines") {
         const run = away ?? active();
         const own = d.hub ? studio.MAKERS.filter(studio.available) : [], here = own.filter(studio.installed), list = await choices(d.cfg);
-        return Response.json({ engine: run?.engine ?? (drawing() ? studio.STUDIO : currentEngine(d.cfg)), model: run?.profile ?? drawing()?.name ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), swarm: d.hire ? { can: drawing() ? 0 : d.cfg.seats.can, on: !drawing() && d.cfg.seats.on > 1, why: alone() } : null, think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
+        return Response.json({ web: d.web ? { on: d.web.on } : null, engine: run?.engine ?? (drawing() ? studio.STUDIO : currentEngine(d.cfg)), model: run?.profile ?? drawing()?.name ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), swarm: d.hire ? { can: drawing() ? 0 : d.cfg.seats.can, on: !drawing() && d.cfg.seats.on > 1, why: alone() } : null, think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
           list: here.length ? [...list, { name: studio.STUDIO, base: "", models: here.map((m) => m.name), running: null }] : list,
           get: [...(await Promise.all(own.filter((m) => !here.includes(m)).map(async (m) => ({ label: `${{ picture: "Pictures", video: "Video", "3D": "3D models" }[m.kind]}: ${m.name}`, repo: studio.STUDIO, name: m.name, bytes: await studio.toFetch(m), runs: true })))), ...(d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [])] });
       }
@@ -510,6 +511,10 @@ export function startGui(ui: WebUI, d: Deps): string {
           else if (m.engine) await load(m.engine, m.name);
           else await tune([m.name]);
         }).catch(() => {}); // the browser shows the reason from its progress
+      }
+      else if (url.pathname === "/web") {
+        if (running) return new Response("Wait for the current task to finish.", { status: 409 });
+        d.web?.set(body.on === true);
       }
       else if (url.pathname === "/screen") {
         if (body.on !== true) {

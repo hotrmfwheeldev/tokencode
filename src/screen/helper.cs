@@ -66,13 +66,13 @@ static class Program {
 
   class Problem : Exception { public Problem(string m) : base(m) { } }
 
-  [STAThread]
   static volatile bool Closing;
   static readonly System.Collections.Concurrent.BlockingCollection<string> Lines = new System.Collections.Concurrent.BlockingCollection<string>();
   /** Waits, unless the user stops it or takes the mouse. */
   static void Rest(int ms) {
     for (Stopwatch t = Stopwatch.StartNew(); t.ElapsedMilliseconds < ms && !Closing; Thread.Sleep((int)Math.Max(1, Math.Min(20, ms - t.ElapsedMilliseconds)))) if (ms > 100) CheckUser();
   }
+  [STAThread]
   static void Main() {
     // Without this, Windows reports scaled coordinates and clicks miss on high-DPI screens.
     try { if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetProcessDPIAware(); }

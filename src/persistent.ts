@@ -4,7 +4,7 @@ import type { Version } from "./versions";
 
 /** What a round looks at. They take turns, or a small model polishes the same corner for hours. */
 export const AREAS = [
-  { name: "a missing feature", text: "add the one feature that users would miss most" },
+  { name: "a missing feature", text: "add the one feature that users would miss most. If you have search_web, first look up what the best ones of this kind offer" },
   { name: "bugs", text: "look for bugs. Read one part of the code closely, think of unusual input and of what happens in the wrong order, and fix what is wrong" },
   { name: "look and feel", text: "make it look and feel better: layout, colours, movement, clear words, quick reactions" },
   { name: "the first minute", text: "use it in your mind like someone who sees it for the first time, and remove the biggest obstacle" },

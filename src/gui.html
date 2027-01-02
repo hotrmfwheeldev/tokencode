@@ -44,7 +44,7 @@ nav{background:var(--side);border-right:1px solid var(--line);display:flex;flex-
 .none{padding:2px 10px;color:var(--dim);font-size:13px}
 .foot{padding:8px 12px 12px;border-top:1px solid var(--line)}
 #load{padding:10px 20px 12px;border-top:1px solid var(--line);color:var(--dim);font-size:12.5px;font-variant-numeric:tabular-nums}#load div{display:flex;justify-content:space-between;margin-top:4px}#load i{display:block;height:4px;border-radius:2px;background:var(--check);overflow:hidden}#load i::after{content:"";display:block;height:100%;width:var(--used);background:var(--accent);border-radius:2px}#load .full::after{background:var(--bad)}
-#add,#benchbtn,#boostbtn{width:100%;color:var(--dim)}#addform{margin-top:6px}
+#add,#benchbtn,#boostbtn,#webbtn{width:100%;color:var(--dim)}#webbtn span{margin-left:auto;font-size:13px}#webbtn[aria-pressed=true] span{color:var(--accent);font-weight:600}#addform{margin-top:6px}
 
 main{display:flex;flex-direction:column;position:relative;background:var(--panel)}
 header{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 20px;min-height:52px;border-bottom:1px solid var(--line)}
@@ -232,6 +232,7 @@ dialog .acts{margin-top:20px}
 <symbol id="panel" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></symbol>
 <symbol id="swarm" viewBox="0 0 20 20"><path d="M10 3.500 12.500 5v3L10 9.500 7.500 8V5zM5.500 10.500 8 12v3l-2.500 1.500L3 15v-3zM14.500 10.500 17 12v3l-2.500 1.500L12 15v-3z"/></symbol>
 <symbol id="endless" viewBox="0 0 20 20"><path d="M10 10C8.500 8 7.300 7 5.700 7a3 3 0 0 0 0 6c1.600 0 2.800-1 4.300-3s2.700-3 4.300-3a3 3 0 0 1 0 6c-1.600 0-2.800-1-4.300-3z"/></symbol>
+<symbol id="globe" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c5 4.500 5 9.500 0 14M10 3c-5 4.500-5 9.500 0 14"/></symbol>
 <symbol id="gauge" viewBox="0 0 20 20"><path d="M3.500 15a7.500 7.500 0 1 1 13 0M10 11.500l3.500-4"/></symbol>
 <symbol id="bolt" viewBox="0 0 20 20"><path d="M11 2.500 4.500 11.500H10l-1 6 6.500-9H10z"/></symbol>
 <symbol id="menu" viewBox="0 0 20 20"><path d="M3 6h14M3 10h14M3 14h14"/></symbol>
@@ -244,7 +245,7 @@ dialog .acts{margin-top:20px}
   <button id="clear" class="line" title="New chat (Ctrl+N)"><svg class="i"><use href="#plus"/></svg>New chat</button>
   <div id="chats"></div>
   <div id="load" hidden></div>
-  <div class="foot"><button id="benchbtn"><svg class="i"><use href="#gauge"/></svg>Benchmark</button><button id="boostbtn" hidden><svg class="i"><use href="#bolt"/></svg>Free up memory</button><button id="add"><svg class="i"><use href="#folder"/></svg>Add project</button><button id="updatebtn" aria-live="polite" hidden></button><form id="addform" hidden><input id="addpath" placeholder="Folder path, then Enter" aria-label="Folder path"></form></div>
+  <div class="foot"><button id="benchbtn"><svg class="i"><use href="#gauge"/></svg>Benchmark</button><button id="boostbtn" hidden><svg class="i"><use href="#bolt"/></svg>Free up memory</button><button id="webbtn" aria-pressed="false" title="Lets the model look things up on the internet, with Parallel or Exa. Only search words and the addresses of pages go out." hidden><svg class="i"><use href="#globe"/></svg>Web search<span></span></button><button id="add"><svg class="i"><use href="#folder"/></svg>Add project</button><button id="updatebtn" aria-live="polite" hidden></button><form id="addform" hidden><input id="addpath" placeholder="Folder path, then Enter" aria-label="Folder path"></form></div>
 </nav>
 <main>
   <header>
@@ -619,6 +620,7 @@ async function loadModels() {
   for (const e of data.list) for (const [m, f] of Object.entries(e.uses || {})) item("Stop using " + f + " for " + m, "off" + m);
   select.append(more);
   contextSize = data.context; $("ctx").disabled = !data.sized;
+  $("webbtn").hidden = !data.web; $("webbtn").setAttribute("aria-pressed", !!data.web?.on); $("webbtn").lastElementChild.textContent = data.web?.on ? "On" : "Off";
   $("swarmbtn").hidden = !data.swarm;
   if (data.swarm) {
     const can = data.swarm.can > 1;
@@ -718,7 +720,7 @@ function refresh() { // a reopened chat replays many events: fetch once
   waiting = setTimeout(() => { loadModels(); loadChats(); loadFiles(); loadUndo(); loadScreen(); loadTune(); if (shown) preview(shown, undefined, true); }, 30);
 }
 
-const LABELS = { read_file: "Read", edit_file: "Edit", search_code: "Search", run_shell: "Run", check_job: "Check job", outline: "Outline", list_files: "List files", view_image: "View image", make_media: "Make", verify: "Check", screen_look: "Look at screen", screen_do: "Control", rough_cut: "Cut video" };
+const LABELS = { read_file: "Read", edit_file: "Edit", search_code: "Search", run_shell: "Run", check_job: "Check job", outline: "Outline", list_files: "List files", view_image: "View image", make_media: "Make", search_web: "Search the web", read_page: "Read page", verify: "Check", screen_look: "Look at screen", screen_do: "Control", rough_cut: "Cut video" };
 function toolRow(e, state) {
   const d = el("div", "tool " + state), line = el("div", "still");
   line.append(state === "run" ? el("span", "mark") : icon(state === "ok" ? "ok" : "x", "i mark"), el("b", "", LABELS[e.name] || e.name), el("code", "", e.target));
@@ -1154,6 +1156,7 @@ function shorten() {
   for (let less = 1; less < 6; less++) { bar.dataset.less = less; if (left.reduce((n, c) => n + (c.offsetWidth ? c.offsetWidth + 4 : 0), -4) <= bar.clientWidth) break; }
 }
 new ResizeObserver(shorten).observe($("form")); new MutationObserver(shorten).observe($("form"), { subtree: true, attributeFilter: ["hidden"] });
+$("webbtn").onclick = async () => { const res = await post("/web", { on: $("webbtn").getAttribute("aria-pressed") !== "true" }); if (!res.ok) on.error({ text: await res.text() }); loadModels(); };
 $("swarmbtn").onclick = async () => { const b = $("swarmbtn"); if (b.getAttribute("aria-disabled") === "true") { if ($("log").lastElementChild?.textContent !== b.title) on.note({ text: b.title }); return; } const res = await post("/swarm", { on: $("swarmbtn").getAttribute("aria-pressed") !== "true" }); if (!res.ok) on.error({ text: await res.text() }); loadModels(); $("text").focus(); };
 $("lastbtn").onclick = () => { if (!lasting) $("lastbtn").setAttribute("aria-pressed", $("lastbtn").getAttribute("aria-pressed") !== "true"); $("text").focus(); };
 $("screenbtn").onclick = async () => {

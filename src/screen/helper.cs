@@ -325,8 +325,8 @@ static class Program {
     bool whole = Str(q, "whole") == "True";
     IntPtr h = Target(); Activate(h);
     if (Has(q, "settle")) Settle(Bounds(h), (int)Num(q, "settle", 600), (int)Num(q, "quiet", 90));
-    h = Target(); IntPtr b = Behind(h);
-    if (b != IntPtr.Zero) { List<AutomationElement> c = Controls(h, true); if (c == null || c.Count == 0) { Activate(b); h = b; } }
+    h = Target(); IntPtr behind = Behind(h);
+    if (behind != IntPtr.Zero) { List<AutomationElement> some = Controls(h, true); if (some == null || some.Count == 0) { Activate(behind); h = behind; } }
     view = Bounds(whole ? IntPtr.Zero : h);
     r["title"] = Title(h); r["app"] = App(h);
     List<string> others = new List<string>();

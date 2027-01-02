@@ -25,7 +25,7 @@ import { Scheduler } from "./scheduler";
 import { RepoScanner } from "./repo";
 import { ContextManager } from "./context";
 import { InferenceClient, checkEndpointHealth } from "./inference/client";
-import { Agent } from "./agent";
+import { Agent, type AgentUI } from "./agent";
 import { buildEnvMessage, systemMessage } from "./prompt";
 import { TerminalUI, PlainUI } from "./ui";
 import { ScreenControl } from "./screen";
@@ -36,7 +36,8 @@ import { startGui, WebUI } from "./gui";
 import { currentEngine, detectContext, engines, listModels, selectModel } from "./engines";
 import { findLlamaServer, findModels, lastModel, pickModel } from "./models";
 import { stopServer } from "./launcher";
-import { keep } from "./recall";
+import { aside, forget, keep } from "./recall";
+import { look, TOO_LONG, type Look } from "./review";
 import { savedVerify } from "./speed";
 import { projects } from "./chats";
 import { inWindow, noModelsHelp, openBrowser, pickFolder } from "./app";
@@ -204,6 +205,21 @@ async function main(): Promise<number> {
   ctxMgr.setEnv(buildEnvMessage(cfg, scan));
   const agentDeps = { cfg, client, registry, scheduler, jobs, locks, metrics, repo, log };
   const agent = new Agent(agentDeps, ui);
+  /** Another agent with a chat of its own. */
+  const hire: Look["hire"] = (own, workerUI) => {
+    const mind = new ContextManager(own, log);
+    mind.setSystem(systemMessage(own, own.fallbackToolParse));
+    if (agentDeps.repo.current) mind.setEnv(buildEnvMessage(own, agentDeps.repo.current));
+    return { agent: new Agent({ ...agentDeps, cfg: own, client: new InferenceClient(own, log, metrics), scheduler: new Scheduler(registry, locks, jobs, workerUI, metrics, log, own.toolConcurrency) }, workerUI), ctx: mind };
+  };
+  /** In the terminal: the finished work is looked at in a fresh chat. */
+  const see = (brief: string, signal: AbortSignal) => {
+    const at = (f: string) => path.join(rootArg, f);
+    return aside("terminal", ctxMgr.tokens(), () => look({
+      brief, cfg, signal, hire, exists: (f) => fs.existsSync(at(f)), read: (f) => { try { return fs.readFileSync(at(f), "utf8"); } catch { return ""; } },
+      approve: (c, why) => (ui as AgentUI).approve?.(c, why, signal) ?? Promise.resolve(false), now: (t) => (ui as AgentUI).now?.(t),
+    }), TOO_LONG).finally(() => forget("terminal"));
+  };
   const screen = new ScreenControl(registry, cfg);
   const web = new Web(registry, (text) => ui.note(text));
   process.on("exit", () => screen.disable());
@@ -214,7 +230,7 @@ async function main(): Promise<number> {
       process.stderr.write("tokencode: -p/--print requires a task string\n");
       return 1;
     }
-    const result = await agent.runTurn(task, ctxMgr);
+    const result = await agent.runTurn(task, ctxMgr, { look: see });
     if (!result.finalText.endsWith("\n")) process.stdout.write("\n");
     if (result.error) return 2;
     return result.cancelled ? 130 : 0;
@@ -244,12 +260,7 @@ async function main(): Promise<number> {
       void updater.check();
       setInterval(() => void updater.check(), 6 * 3_600_000);
     }
-    const url = startGui(gui, { registry, web, updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, hire: (own, workerUI) => {
-      const mind = new ContextManager(own, log);
-      mind.setSystem(systemMessage(own, own.fallbackToolParse));
-      if (agentDeps.repo.current) mind.setEnv(buildEnvMessage(own, agentDeps.repo.current));
-      return { agent: new Agent({ ...agentDeps, cfg: own, client: new InferenceClient(own, log, metrics), scheduler: new Scheduler(registry, locks, jobs, workerUI, metrics, log, own.toolConcurrency) }, workerUI), ctx: mind };
-    }, root: rootArg, port: Number(args.port ?? 0), autoload, notice, screen, hub: new Hub(() => findLlamaServer(cfg.llamaServer)) });
+    const url = startGui(gui, { registry, web, updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, hire, root: rootArg, port: Number(args.port ?? 0), autoload, notice, screen, hub: new Hub(() => findLlamaServer(cfg.llamaServer)) });
     if (args.app === true && !inWindow) openBrowser(url);
     process.stdout.write(`tokencode is running at ${url}\nPress Ctrl+C to stop.\n`);
     let stopping = false;
@@ -315,7 +326,7 @@ async function main(): Promise<number> {
     processing = true;
     term.setBusy(true);
     try {
-      await agent.runTurn(line, ctxMgr);
+      await agent.runTurn(line, ctxMgr, { look: see });
     } finally {
       processing = false;
       term.setBusy(false);

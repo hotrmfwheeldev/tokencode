@@ -117,10 +117,9 @@ export function broken(files: string[], read: (file: string) => string): string[
 
 /** A line of a file that only a module may have. */
 const MODULE = /^\s*(?:export\s+(?:default\b|const\b|let\b|var\b|class\b|async\b|function\b|[{*])|import(?:\s+[\w$]|\s*[{*"']))/m;
-/** What does not fit in a web page: small models forget to load what another agent wrote. Only `mine` are looked at, in a project of `files`. */
+/** What does not fit together: pages that load what is not there, and imports of names that do not exist. Small models forget to load what another agent wrote. Only `mine` are looked at, in a project of `files`. */
 export function looseEnds(mine: string[], files: string[], read: (file: string) => string, exists: (file: string) => boolean): string[] {
   const own = new Set(mine.map(key)), of = (end: RegExp) => files.filter((f) => end.test(f)), ours = (f: string) => own.has(key(f)), pages = of(/\.html?$/i);
-  if (!pages.length) return [];
   const text = new Map(of(/\.(?:html?|[cm]?[jt]sx?|css|json|svelte|vue)$/i).map((f) => [f, read(f)])), ends: string[] = [];
   for (const page of pages.filter(ours)) for (const [tag, ref] of (text.get(page) ?? "").replace(/<!--[\s\S]*?-->/g, "").matchAll(/<(?:script|link|img|audio|source|video)\b[^>]*?\s(?:src|href)\s*=\s*["']?([^"'\s>]+)[^>]*/gi)) {
     let at = ref!.replace(/[?#].*$/, "");
@@ -130,7 +129,7 @@ export function looseEnds(mine: string[], files: string[], read: (file: string) 
     if (!exists(file)) ends.push(`${page} loads ${ref}, which does not exist.`);
     else if (/^<script\b/i.test(tag) && !/\stype\s*=\s*["']?module\b/i.test(tag) && MODULE.test([...text].find(([f]) => key(f) === key(file))?.[1] ?? "")) ends.push(`${page} loads ${ref} as a plain script, but ${ref} uses import or export, so the browser refuses it. It needs <script type="module">.`);
   }
-  for (const f of of(/\.(?:js|mjs|css)$/i).filter(ours)) {
+  for (const f of pages.length ? of(/\.(?:js|mjs|css)$/i).filter(ours) : []) {
     const name = path.posix.basename(tidy(f)), stem = name.replace(/\.\w+$/, "");
     if (/(?:^|[.\-_])(?:test|spec|config|setup|sw|worker|server|build)(?:[.\-_]|$)|^(?:test|script|tool|bin|server|dist|build)s?\//i.test(tidy(f))) continue; // started in other ways
     const said = [...text].some(([g, t]) => g !== f && (t.includes(name) || new RegExp(`(?:\\bfrom|\\bimport|\\brequire)\\s*\\(?\\s*["'](?:[^"'\\n]*/)?${stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`).test(t)));
@@ -142,13 +141,15 @@ export function looseEnds(mine: string[], files: string[], read: (file: string) 
       if (offers.length && !acts && !offers.some(used)) ends.push(`Nothing calls what ${f} exports (${offers.slice(0, 4).join(", ")}), so it has no effect.`);
     }
   }
-  for (const [f, t] of text) for (const [, one, some, ref] of plain(t).matchAll(/\bimport\s+(?!type\b)(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s*as\s+[\w$]+)?\s*from\s*["'](\.[^"'\n]+)["']/g)) {
-    const at = path.posix.join(path.posix.dirname(tidy(f)), ref!), file = files.find((g) => ["", ".js", ".mjs", ".ts", ".tsx", ".jsx", "/index.js", "/index.ts"].some((e) => key(g) === key(at + e)));
+  const by = new Map([...files].reverse().map((f) => [key(f), f])), stems = [...own].map((f) => path.posix.basename(f).replace(/\.\w+$/, "")), near = new RegExp(stems.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") || "$^", "i");
+  for (const [f, t] of text) if (/\.(?:html?|[cm]?[jt]sx?|svelte|vue)$/i.test(f) && (ours(f) || near.test(t) || stems.includes("index"))) for (const [, one, some, ref] of plain(t).replace(/`(?:\\.|[^`\\])*`/g, "``").matchAll(/(?<=^|[;>}]|\n)\s*import\s+(?!type\b)(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s*as\s+[\w$]+)?\s*from\s*["'](\.[^"'\n]+)["']/g)) {
+    const at = path.posix.join(path.posix.dirname(tidy(f)), ref!), bare = at.replace(/\.[cm]?jsx?$/i, ""), file = [...["", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx", ".d.ts", ".json", ".vue", ".svelte", "/index.js", "/index.mjs", "/index.ts", "/index.tsx", "/index.jsx"].map((e) => at + e), ...(bare === at ? [] : [".ts", ".tsx", ".mts", ".cts"].map((e) => bare + e))].map((g) => by.get(key(g))).find(Boolean);
+    if (!file && ours(f) && /^(?:|\.[cm]?[jt]sx?)$/i.test(path.posix.extname(ref!)) && !at.startsWith("..") && !exists(at)) { ends.push(`${f} imports ${ref}, which does not exist.`); continue; }
     const has = file && (ours(f) || ours(file)) && /\.[cm]?[jt]sx?$/i.test(file) ? exportsOf(text.get(file) ?? "") : null;
     if (!has) continue;
     const gone = [...(one ? ["default"] : []), ...(some ?? "").split(",").map((n) => n.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0]!).filter(Boolean)].filter((n) => !has.includes(n));
     const real = has.filter((n) => n !== "default");
-    if (gone.length) ends.push(`${f} imports ${gone.map((n) => (n === "default" ? `a default (${one})` : n)).join(", ")} from ${ref}, which ${has.length ? `only exports ${has.map((n) => (n === "default" ? "a default" : n)).join(", ")}` : "exports nothing"}, so the browser stops there.${gone[0] === "default" && real.length ? ` Write import { ${real.includes(one!) ? one : real[0]} } from "${ref}".` : ""}`);
+    if (gone.length) ends.push(`${f} imports ${gone.map((n) => (n === "default" ? `a default (${one})` : n)).join(", ")} from ${ref}, which ${has.length ? `only exports ${has.map((n) => (n === "default" ? "a default" : n)).join(", ")}` : "exports nothing"}, so ${pages.length ? "the browser stops there" : "it fails as soon as it is loaded"}.${gone[0] === "default" && real.length ? ` Write import { ${real.includes(one!) ? one : real[0]} } from "${ref}".` : ""}`);
   }
   return [...new Set(ends)];
 }

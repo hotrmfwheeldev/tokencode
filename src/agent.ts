@@ -9,11 +9,12 @@
  * repeated-call loop guards and compaction happen at safe points.
  */
 import { justTalk, smallTalk, TALK } from "./talk";
-import { ACT, asks, circling, parts, SAY } from "./reply";
-import { CHECK, LOOK_UP, RUN_IT, thorough, useTools } from "./thinking";
+import { ACT, asks, circling, parts, SAY, SHOWN } from "./reply";
+import { LOOK_UP, RUN_IT, thorough, useTools } from "./thinking";
 import { plainUrl, WEB_TOOLS } from "./web";
 import { typoNote, typos } from "./typos";
 import { finishCall } from "./inference/cutoff";
+import { bareCalls } from "./inference/strictcalls";
 import { LOOSER } from "./inference/loops";
 import fs from "node:fs";
 import type { ChatMessage, Config, Logger, ToolCall, ToolContext, TurnResult } from "./types";
@@ -26,12 +27,14 @@ import type { ContextManager } from "./context";
 import { RepoScanner, type RepoScan } from "./repo";
 import { IMAGE_TYPES } from "./tools/extra";
 import { condense } from "./tools/condense";
-import { attachment } from "./speed";
+import { attachment, suggestVerify } from "./speed";
 import { buildEnvMessage, systemMessage } from "./prompt";
 import { safeResolve, fnv1a } from "./util";
 import { JobManager } from "./jobs";
 import { LockManager } from "./locks";
 import { EditLog, describeUndo } from "./undo";
+import { Gates, Proofs } from "./gates";
+import { briefFor, findingsText } from "./review";
 
 export interface AgentUI extends SchedulerUI {
   streamDelta(text: string): void;
@@ -98,6 +101,9 @@ export class Agent {
   private lastSigCount = 0;
   /** Edits of the last task that changed files. */
   private edits: EditLog | null = null;
+  /** What this project's own checks said, also in earlier tasks. */
+  private proofs = new Proofs();
+  private proofsOf = "";
 
   constructor(private deps: AgentDeps, private ui: AgentUI) {}
 
@@ -162,10 +168,11 @@ export class Agent {
     this.ui.toolEnd("verify", command, Date.now() - started, ok, ok ? "passed" : "failed");
     return { ok, output };
   }
-  private async verify(ctx: ToolContext, ctxMgr: ContextManager): Promise<void> {
+  private async verify(ctx: ToolContext, ctxMgr: ContextManager): Promise<{ ok: boolean; output: string }> {
     const { ok, output } = await this.check(ctx);
     ctx.markRepoDirty();
     if (!ctx.signal.aborted) ctxMgr.addNote(`ran \`${ctx.cfg.verify}\` after your edits: ${ok ? "PASSED. Do not run it again." : "FAILED. Fix the cause."}\n${output}`);
+    return { ok, output };
   }
 
   /** Reads the conversation ahead while the user is still typing. Only for a server on this computer, where it is free. */
@@ -195,7 +202,7 @@ export class Agent {
     let error: string | undefined;
     let overflowRetries = 0, faults = 0, loads = 0;
     const waits = cfg.maxRetries ? this.deps.waits ?? [1000, 4000, 10_000] : [];
-    let touched = false, checked = false, ran = false; // files changed, "ultra" had the work checked, and something ran since the last change
+    let tried = false; // the model was asked to run what it changed
     let loops = 0;
     let shortened = false;
 
@@ -222,8 +229,42 @@ export class Agent {
       signal: controller.signal,
       approve: (command, reason) => this.ui.approve?.(command, reason, controller.signal) ?? Promise.resolve(false),
       mentioned: (url) => ctxMgr.all().some((m) => m.kind !== "assistant" && plainUrl(m.msg.content).includes(url)),
-      markRepoDirty: () => { touched = true; repo.markDirty(); },
+      markRepoDirty: () => repo.markDirty(),
       ...ctxOverrides,
+    };
+    if (this.proofsOf !== root) { this.proofs = new Proofs(); this.proofsOf = root; }
+    const text = (f: string) => { try { return fs.readFileSync(safeResolve(root, f), "utf8"); } catch { return ""; } };
+    const gates = new Gates({
+      proofs: this.proofs, level: thorough(cfg), part: !!toolCtx.mayWrite, changes: () => edits.changes(), read: text,
+      files: async () => ((await repo.refreshIfDirty()) ?? repo.current)?.files.map((f) => f.path.replaceAll("\\", "/")) ?? [],
+      exists: (f) => { try { return fs.existsSync(safeResolve(root, f, { mustExist: false })); } catch { return false; } },
+      run: async (args) => (await scheduler.execute([{ id: `again_${++toolOps}`, name: "run_shell", args: JSON.stringify(args), source: "native" }], toolCtx))[0]!.result,
+      known: () => suggestVerify(root),
+    });
+    /** Times the finished work may still be looked at in a fresh chat, and the state in which it was looked at last. */
+    let looks = !toolCtx.look ? 0 : thorough(cfg) === 3 && !own ? 2 : thorough(cfg) >= 2 ? 1 : 0, looked = "";
+    /** The model says that it is done. What it is told if that is not so, or null. */
+    const open = async (): Promise<string | null> => {
+      const hold = await gates.finish();
+      if (controller.signal.aborted) return null;
+      if (hold) { this.ui.note(hold.said); return hold.told; }
+      if (gates.open.length) this.ui.note(`Still open: ${gates.open.join(" ")}`);
+      if (thorough(cfg) >= 2 && gates.untried && !tried && !own) { tried = true; return RUN_IT; }
+      const changes = edits.changes(), state = fnv1a(JSON.stringify(changes.map((c) => [c.path, c.now])));
+      if (!looks || state === looked || changes.reduce((n, c) => n + Math.abs((c.now ?? "").length - (c.before ?? "").length) + (c.now === c.before ? 0 : 20), 0) < 60) return null;
+      looks--; looked = state;
+      this.ui.note("Somebody looks at the work with fresh eyes: the same model, in a separate chat.");
+      const before = ctxMgr.all().filter((m) => m.kind === "user").map((m) => m.msg.content).slice(0, -1).slice(-3);
+      const found = await toolCtx.look!(briefFor(userText, own ? [] : before, changes, gates.state()), controller.signal);
+      for (const c of edits.changes()) { // whoever looks must not change anything, and a command can
+        const was = changes.find((w) => w.path === c.path);
+        if (was && was.now !== null && was.now !== c.now) try { fs.writeFileSync(safeResolve(root, c.path), was.now); } catch { /* then it stays */ }
+      }
+      if (controller.signal.aborted) return null;
+      log.event("agent.look", { found: typeof found === "string" ? found : found.length });
+      if (typeof found === "string" || !found.length) { this.ui.note(typeof found === "string" ? found : "Nothing wrong was found."); return null; }
+      this.ui.note(`Found ${found.length === 1 ? "one thing" : `${found.length} things`} to check:\n${found.map((f) => `• ${f.file}: ${f.problem}`).join("\n")}`);
+      return findingsText(found);
     };
 
     try {
@@ -251,7 +292,7 @@ export class Agent {
         ctxMgr.setSystem(system);
       }
 
-      let brief: number | undefined, act = false, circles = 0, asked = false;
+      let brief: number | undefined, act = false, circles = 0, asked = false, shows = 0;
       const quiet = own || (!talk && !asks(userText)); // the user wants the work, so what is written on the way is not a reply
       const seen = new Set<string>(); // every state a file had in this task: changing it back and forth is no progress
       let idle = 0, most = cfg.maxSteps * 10, last = false;
@@ -362,10 +403,11 @@ export class Agent {
         if (res.promptTokens) ctxMgr.measured(res.promptTokens, ctxTokens);
         if (last) res.toolCalls = []; // written as text all the same
         const { aside, reply } = parts(res.content), ends = res.toolCalls.length === 0, full = res.finishReason === "length";
-        const more = !ends || full || last ? null
-          : !reply && (aside || res.reasoning) && !asked ? "say"
-          : cfg.thinking === "ultra" && touched && !checked ? "check"
-          : thorough(cfg) === 2 && touched && !ran && !checked && !own ? "run" : null;
+        const unsaid: string | null = !ends || full || last ? null : !reply && (aside || res.reasoning) && !asked ? SAY : null;
+        // Small models write a call into their reply as an example of it, and nothing runs.
+        const shown = ends && !full && !last && !talk && shows < 2 && bareCalls(res.content, registry.toOpenAI().map((t) => t.function.name), true).length > 0;
+        if (shown) { shows++; act = true; this.ui.note("The model only wrote down what it wants to do, so it was told to do it."); }
+        const more: string | null = shown ? SHOWN : unsaid ?? (ends && !full && !last && !talk ? await open() : null);
         if (reply) finalText = reply;
         if (quiet && ends && !more) {
           this.ui.takeBack?.(text);
@@ -412,18 +454,9 @@ export class Agent {
           if (full) {
             truncated = true;
             ctxMgr.addNote("the previous response hit the token limit and was cut off; continue where you left off");
-          } else if (more === "say") {
-            asked = true;
-            ctxMgr.addNote(SAY);
-            continue;
-          } else if (more === "check") {
-            checked = true;
-            ctxMgr.addNote(CHECK);
-            this.ui.note("Ultra: checking the work again.");
-            continue;
-          } else if (more === "run") {
-            checked = true;
-            ctxMgr.addNote(RUN_IT);
+          } else if (more) {
+            asked ||= unsaid !== null;
+            ctxMgr.addNote(more);
             continue;
           }
           break;
@@ -432,7 +465,13 @@ export class Agent {
         this.ui.flushNotes();
         const results = await scheduler.execute(res.toolCalls, toolCtx);
         toolOps += results.length;
-        ctxMgr.addToolResults(results.map((r) => ({ call: r.call, result: r.result })));
+        const args = results.map((r) => { try { return JSON.parse(r.call.args); } catch { return {}; } });
+        const told = gates.after(results.map((r, i) => ({ name: r.call.name, args: args[i], result: r.result, cut: cut.some((c) => c.name === r.call.name && c.kept) })));
+        results.forEach((r, i) => {
+          const job = r.call.name === "check_job" ? jobs.get(String(args[i]?.job_id ?? "")) : undefined;
+          if (job && job.status !== "running") told[i] += gates.job(job.id, job.exitCode, (job.endedAt ?? Date.now()) - job.startedAt, r.result.output);
+        });
+        ctxMgr.addToolResults(results.map((r, i) => ({ call: r.call, result: told[i] ? { ...r.result, output: r.result.output + told[i] } : r.result })));
         const news = toolCtx.news?.();
         if (news) ctxMgr.addNote(news);
 
@@ -455,9 +494,9 @@ export class Agent {
         }
 
         const edited = results.some((r) => r.call.name === "edit_file" && r.result.ok);
-        ran = results.some((r) => r.call.name === "run_shell" || r.call.name === "check_job") || (ran && !edited);
         if (cfg.verify && edited && !controller.signal.aborted && !results.some((r) => r.call.name === "run_shell")) {
-          await this.verify(toolCtx, ctxMgr);
+          const { ok, output } = await this.verify(toolCtx, ctxMgr);
+          if (!controller.signal.aborted) gates.checked(cfg.verify, ok, output);
         }
 
         // Loop guard: identical tool-call batches repeated 3 times → stop honestly.

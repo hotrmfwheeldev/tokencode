@@ -17,7 +17,8 @@ import * as helper from "./helper";
 import * as dory from "./dory";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active, stopServer } from "./launcher";
-import { forget, hasRead as wasRead, keep as keepRead, recall } from "./recall";
+import { aside, forget, hasRead as wasRead, keep as keepRead, recall } from "./recall";
+import { look, TOO_LONG, type Look } from "./review";
 import { mediaTool, type Make } from "./tools/media";
 import type { ToolRegistry } from "./tools";
 import * as studio from "./studio";
@@ -150,7 +151,7 @@ export class WebUI implements AgentUI {
   }
 }
 
-interface Deps { /** where the generators are added as a tool */ registry?: ToolRegistry; /** searches the internet */ web?: Web; /** another agent, for a swarm */ hire?: Team["hire"]; /** how long persistent mode waits for an answer, in ms */ patience?: number; agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Config; root: string; port: number; openProject?: (root: string) => Promise<void>; autoload?: { engine: string; model: string } | null; notice?: string; screen?: ScreenControl; hub?: Hub; updater?: Updater; quit?: () => void }
+interface Deps { /** where the generators are added as a tool */ registry?: ToolRegistry; /** searches the internet */ web?: Web; /** another agent, for a swarm or to look at finished work */ hire?: Look["hire"]; /** how long persistent mode waits for an answer, in ms */ patience?: number; agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Config; root: string; port: number; openProject?: (root: string) => Promise<void>; autoload?: { engine: string; model: string } | null; notice?: string; screen?: ScreenControl; hub?: Hub; updater?: Updater; quit?: () => void }
 
 export function startGui(ui: WebUI, d: Deps): string {
   const token = crypto.randomUUID().replaceAll("-", "");
@@ -717,7 +718,12 @@ export function startGui(ui: WebUI, d: Deps): string {
     } finally { if (loading === last) loading = null; }
     if (signal.aborted) { ui.note("Stopped."); return { cancelled: true, shortened: false, toolOps: 0, steps: 0, truncated: false, wallMs: 0, finalText: "", userText: text } as TurnResult; }
     const more = { revive, ...(approve ? { approve } : {}) };
-    const r = await d.agent.runTurn(put, d.ctx, more, images, own || put !== text);
+    /** The finished work is looked at in a fresh chat. With several places, this chat keeps its own meanwhile. */
+    const see = (brief: string, s: AbortSignal) => {
+      const other = () => look({ brief, cfg: d.cfg, signal: s, hire: d.hire!, read: content, exists: (f) => fs.existsSync(path.join(d.root, f)), revive, approve: (c, why) => (approve ? approve(c, why) : ui.approve(c, why, s)), now: (t) => ui.now(t) });
+      return d.cfg.seats.on > 1 ? other() : aside(chatId, d.ctx.tokens(), other, TOO_LONG);
+    };
+    const r = await d.agent.runTurn(put, d.ctx, { ...more, ...(d.hire ? { look: see } : {}) }, images, own || put !== text);
     if (!r.cancelled && !r.error) late();
     const ends = !built.length || r.cancelled || r.error ? [] : [...built.filter((f) => !fs.existsSync(path.join(d.root, f))).map((f) => `${f} was planned, but does not exist.`), ...await loose(built)];
     if (!ends.length) return r;

@@ -335,6 +335,33 @@ the disk stay free, the oldest go first, and deleting a chat deletes its file.
 "Thinking" line, where you can read it, and the reply comes once at the end. Answers to questions, essays and stories still appear while they are written.
 A model that goes in circles ("Actually, maybe… Wait, let me check…") is cut off and has to use a tool next, at most twice per message.
 
+### Done means done
+
+Small models like to say "done" too early. Before tokencode believes it, it looks at what the task changed. As long as all is well the
+model hears nothing of it, so a task that goes well takes no longer.
+
+| What is checked | What happens |
+|---|---|
+| Syntax of changed files, and files that end in the middle | the model hears of it right after the edit, and has to fix it |
+| Tests, type checks, linters and builds that the model ran before its last change | tokencode runs them again by itself, without asking the model. If one fails, the model gets the output and goes on. If it had passed before, it is told that its own change broke it |
+| Gaps such as `// ... rest of the code`, conflict markers, `.only(` in tests, a `TODO: implement` | the model fills them or says why they are meant to be there |
+| Imports and pages that name files or functions which do not exist | the same. What was wrong before the task does not count |
+| From High on: the project's own `npm test`, `cargo test` or `go test` was never run | the model is asked to run it once |
+| From Extra high on: a look with fresh eyes | see below |
+
+A model that cannot fix something is not held forever: after a few tries the task ends, and a note says what is still open. tokencode only
+repeats commands that the model ran already in this project, that do nothing but check, and that take less than a minute. For
+anything else, set a command under "Check after edits".
+
+**A look with fresh eyes.** At Extra high the same model looks at the finished work in a second chat. It sees your request, the
+changes and what was tested, but not how the work came about. It may read files and run things, and cannot change any. Only mistakes
+that point at a line which is really there are passed on, and the first chat checks each before it changes anything. Ultra looks once more after
+the fixes. The reply waits for all of this. With a model file that tokencode started, the first chat is saved meanwhile and is not read again.
+
+The idea and most of these rules come from [Modulator](https://github.com/PathGuided/modulator) by PathGuided (Apache 2.0). In
+[their study](https://pathguided.com/reports/workhorses) Qwen4 finished 56% of 28 programming jobs, each tried three times, with such checks and 38% without.
+tokencode's version is written anew and has not been measured like that.
+
 ### How long the model thinks
 
 **Thinking** beside the model menu (`/think <level>` in the terminal) sets how long the model thinks before it writes. The choice is kept
@@ -345,9 +372,9 @@ for each model, and only levels the model can do are shown. Qwen4 has all of the
 | Off | writes at once; quickest, for small changes |
 | Very low | at most about 160 tokens of thinking per step |
 | Low | short thinking, as the model was trained to |
-| High | the usual; also looks up what may have changed since its training |
-| Extra high | the longest the model was trained for; also runs what it changed before it ends |
-| Ultra | extra high, and after changing files it goes through its own work once more |
+| High | the usual; also looks up what may have changed since its training, and runs the project's tests before it ends |
+| Extra high | the longest the model was trained for; also runs what it changed, then looks for mistakes [with fresh eyes](#done-means-done) |
+| Ultra | extra high, and after fixing what was found it looks once more |
 
 More thinking is slower. Qwen4 writes the level at the top of the conversation, so after a change it reads the chat once more.
 

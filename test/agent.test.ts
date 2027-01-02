@@ -227,3 +227,36 @@ describe("agent loop", () => {
     });
   });
 });
+
+test("a call that the reply only shows as text is asked for again, and made", async () => {
+  const shown = (args: object) => "I will write it:\n\n```json\n" + JSON.stringify({ name: "edit_file", arguments: args }, null, 2) + "\n```", sent: any[] = [];
+  await withEngine((body: any, st) => {
+    sent.push(body);
+    return [[{ content: shown({ path: "a.txt", content: "hello" }) }, { finish: "stop" }], [{ content: shown({ path: "a.txt", content: "hello" }) }, { finish: "stop" }], [{ content: "Written." }, { finish: "stop" }]][st.count - 1]!;
+  }, undefined, async (h) => {
+    const r = await h.agent.runTurn("write hello into a.txt", h.ctxMgr);
+    expect(sent[1].messages.at(-1).content).toContain("only shows the call");
+    expect(sent[1].tool_choice).toBe("required");
+    expect(fs.readFileSync(path.join(h.root, "a.txt"), "utf8")).toContain("hello");
+    expect(r.finalText).toBe("Written.");
+  });
+});
+
+test("a check that the model ran is run again by itself, and the task only ends once it passes", async () => {
+  const call = (id: string, name: string, args: object) => [{ tool: { index: 0, id, name, args: JSON.stringify(args) } }, { finish: "tool_calls" }], sent: any[] = [];
+  const file = "export const sum = (a, b) => a + b;\n", checks = "import { sum } from './sum.js';\nif (sum(1, 2) !== 3) { console.log('1 failed'); process.exit(1); }\nconsole.log('1 passed');\n";
+  await withEngine((body: any, st) => {
+    sent.push(body);
+    return [
+      call("a", "edit_file", { path: "lib/sum.js", content: file }), call("b", "edit_file", { path: "lib/sum.test.js", content: checks }), call("c", "run_shell", { command: "bun lib/sum.test.js" }),
+      call("d", "edit_file", { path: "lib/sum.js", content: file.replace("+", "-") }), [{ content: "All done." }, { finish: "stop" }],
+      call("e", "edit_file", { path: "lib/sum.js", content: file }), [{ content: "Done, sum adds again." }, { finish: "stop" }],
+    ][st.count - 1]!;
+  }, undefined, async (h) => {
+    const r = await h.agent.runTurn("write sum", h.ctxMgr);
+    expect(sent).toHaveLength(7); // no request for the checks themselves
+    expect(sent[5].messages.at(-1).content).toContain("`bun lib/sum.test.js` passed before and fails now");
+    expect(sent[5].messages.at(-1).content).toContain("1 failed");
+    expect(r.finalText).toBe("Done, sum adds again.");
+  });
+});

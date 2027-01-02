@@ -1,0 +1,9 @@
+tokencode
+
+The checks before a task may end (src/gates.ts) and the look at finished work in a fresh chat (src/review.ts) follow the rules
+and the published studies of Modulator. They were written anew for tokencode.
+
+  Modulator
+  Copyright 2026 PathGuided (https://pathguided.com/)
+  https://github.com/PathGuided/modulator
+  Apache License 2.0, a copy is in assets/LICENSE-modulator.txt

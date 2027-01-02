@@ -55,7 +55,7 @@ export function saveVerify(root: string, command: string): void {
 export function suggestVerify(root: string): string {
   try {
     const scripts = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).scripts ?? {};
-    return scripts.test ? "npm test" : "";
+    return scripts.test && !/no test specified/.test(scripts.test) ? "npm test" : "";
   } catch {
     return fs.existsSync(path.join(root, "Cargo.toml")) ? "cargo test" : fs.existsSync(path.join(root, "go.mod")) ? "go test ./..." : "";
   }

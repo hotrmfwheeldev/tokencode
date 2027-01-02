@@ -58,6 +58,17 @@ export class EditLog {
     }
   }
 
+  /** What the task has changed so far, as text. `before` null: the file is new, `now` null: it is gone. */
+  changes(): { path: string; before: string | null; now: string | null }[] {
+    return [...this.entries].flatMap(([file, e]) => {
+      try {
+        const now = readOrNull(file);
+        if (same(e.before, now) || [e.before, now].some((b) => b && (b.length > 1_000_000 || b.includes(0)))) return [];
+        return [{ path: relTo(this.root, file).split(path.sep).join("/"), before: e.before?.toString("utf8") ?? null, now: now?.toString("utf8") ?? null }];
+      } catch { return []; }
+    });
+  }
+
   get size(): number {
     return this.entries.size;
   }

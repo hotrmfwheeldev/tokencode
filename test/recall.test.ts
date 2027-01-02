@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { active, startServer, stopServer } from "../src/launcher";
-import { forget, hasRead, keep, recall, recallArgs, tidy } from "../src/recall";
+import { aside, forget, hasRead, keep, recall, recallArgs, tidy } from "../src/recall";
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokencode-recall-")), before = process.env.TOKENCODE_HOME;
 process.env.TOKENCODE_HOME = home;
@@ -83,4 +83,23 @@ test("the oldest files go when they take too much", () => {
   expect(files().sort()).toEqual(["mid.x.bin", "new.x.bin"]);
   tidy("mid.x.bin", 50);
   expect(files()).toEqual(["mid.x.bin"]);
+});
+
+test("something else can be read in between, and the chat comes back", async () => {
+  await start();
+  let seen = "";
+  const other = async () => { hasRead("aside", 500); seen = files().join(); return 1; };
+  expect(await aside("one", 9000, other, 0)).toBe(1);
+  expect(seen).toContain("one."); // saved before
+  hasRead("one", 0); // the engine has it again, so nothing is loaded a second time
+  expect(await recall("one")).toBe(0);
+  expect(await aside("short", 1000, other, 0)).toBe(1); // read again quickly
+  expect(files()).toHaveLength(1);
+  await stopServer();
+  // no place to save a long chat: then it is left alone
+  await startServer({ engine: "local", profile: "m", base: `http://127.0.0.1:${port}/v1`, command: [process.execPath, script, "-m", model, "--port", port] });
+  expect(await aside("one", 50_000, other, 0)).toBe(0);
+  expect(await aside("one", 5000, other, 0)).toBe(1);
+  await stopServer();
+  expect(await aside("one", 50_000, other, 0)).toBe(1); // an engine that somebody else started
 });

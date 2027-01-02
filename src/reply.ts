@@ -20,3 +20,5 @@ export function circling(text: string): boolean {
 }
 export const ACT = "You were going in circles, so that was cut off. Do not think aloud. Make the next tool call now: read the exact lines with read_file, search with search_code, run it to see the real error, or make the change.";
 export const SAY = "Nothing of that reached the user, as all of it was thinking. If something is still to do, do it now with tool calls. Otherwise write the short reply now.";
+/** The reply shows a call of a tool as text, so nothing of it was done. */
+export const SHOWN = "Nothing was run or changed: your reply only shows the call as text. Call the tool itself now.";

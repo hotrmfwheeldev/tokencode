@@ -10,5 +10,5 @@ window/build.sh
 curl -fsSL -o dist/llama.zip "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA/llama-$LLAMA-bin-win-vulkan-x64.zip"
 echo "$LLAMA_SHA256  dist/llama.zip" | sha256sum -c -
 unzip -q dist/llama.zip -d dist/llama && rm dist/llama.zip
-cp assets/LICENSE-llama.cpp.txt dist/llama/LICENSE-llama.cpp.txt
+cp assets/LICENSE-llama.cpp.txt assets/LICENSE-modulator.txt dist/llama/
 makensis -V2 "-DVERSION=$(bun -p 'require("./package.json").version')" installer/tokencode.nsi

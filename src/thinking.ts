@@ -9,16 +9,13 @@ export const ABOUT: Record<Level, string> = {
   "very low": "A few sentences of thinking",
   low: "Short thinking",
   medium: "The usual for this model",
-  high: "Plans before it writes",
-  "extra high": "Thinks as long as it can. For hard problems",
-  ultra: "Extra high, then it checks its own work again",
+  high: "Plans before it writes, and tests its work",
+  "extra high": "Thinks long, then looks for mistakes with fresh eyes",
+  ultra: "Extra high, and looks at its fixes once more",
 };
 /** Most tokens of thinking per step. The model is then told to act. */
 const MOST: Partial<Record<Level, number>> = { "very low": 160, low: 1000 };
 export const ENOUGH = "\n\nThat is enough thinking. I act now.\n";
-/** Where "ultra" makes the model look at its work again. */
-export const CHECK = "Before you finish, check your own work like a strict reviewer who wants to find mistakes. Go through the request and list every single thing it asks for. For each one, find the lines that do it, or write what is missing. Passing tests are not proof: try the cases nobody tested, such as empty or wrong input, doing it twice, and stopping halfway. Run the project's tests or build if it has them. Fix what you find. If everything is right, say in one or two sentences what was done.";
-
 /** At "extra high": files were changed and nothing was run since. */
 export const RUN_IT = "You have not run anything since your last change. Run it or its tests now and read the real output. If nothing in this project can be run, read the changed files once more instead. Fix what is wrong, then finish.";
 /** For an essay or a question about something real, at the high levels. */

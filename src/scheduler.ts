@@ -106,7 +106,7 @@ export class Scheduler {
 
   async execute(calls: ToolCall[], ctx: ToolContext): Promise<ScheduledResult[]> {
     const t0 = performance.now();
-    const plans = this.plan(calls, ctx.only);
+    const plans = this.plan(calls, ctx.only, ctx.onlyWhy);
     const total = calls.length;
     const results: ScheduledResult[] = new Array(total);
     let peak = 0;
@@ -169,7 +169,7 @@ export class Scheduler {
 
   // ------------------------------------------------------------------ planning
 
-  private plan(calls: ToolCall[], only?: string[]): Planned[] {
+  private plan(calls: ToolCall[], only?: string[], why?: string): Planned[] {
     return calls.map((call, index) => {
       const def = this.registry.get(call.name) ?? null;
       const parsed = parseModelJson(call.args);
@@ -179,7 +179,7 @@ export class Scheduler {
         return p;
       }
       if (only && !only.includes(call.name)) {
-        p.preError = { ok: false, output: `${call.name} is not for this message, which is not about the project. Write the answer directly in your reply.` };
+        p.preError = { ok: false, output: why ?? `${call.name} is not for this message, which is not about the project. Write the answer directly in your reply.` };
         return p;
       }
       if (parsed === undefined || parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {

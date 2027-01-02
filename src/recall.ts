@@ -87,6 +87,21 @@ export async function recall(chat: string): Promise<number> {
   }
 }
 
+/**
+ * Lets the engine read something else than this chat, and gives it back what it had read. A long chat that could not be saved would have to be
+ * read again, so then nothing is done but `no`.
+ */
+export async function aside<T>(chat: string, tokens: number, other: () => Promise<T>, no: T, most = 20_000): Promise<T> {
+  const run = active(), server = run?.child;
+  if (!server) return other(); // started by somebody else, or on another computer, which keep chats in their own way
+  hasRead(chat, tokens);
+  await keep();
+  const h = held as typeof held; // `keep` changes it
+  if (tokens > most && !(h && h.saved > tokens - 1000)) return no;
+  hasRead("aside", 0);
+  try { return await other(); } finally { if (h?.saved) await recall(chat); else held = null; }
+}
+
 const names = () => { try { return fs.readdirSync(dir()).filter((n) => n.endsWith(".bin")); } catch { return []; } };
 /** A deleted chat leaves nothing behind. */
 export function forget(chat: string): void {

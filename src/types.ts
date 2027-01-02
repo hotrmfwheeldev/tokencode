@@ -4,6 +4,7 @@
  * This module is intentionally dependency-free (types apart): every other module may import
  * from it without creating cycles.
  */
+import type { Finding } from "./review";
 import type { Level, Thinks } from "./thinking";
 
 // ---------------------------------------------------------------------------
@@ -160,6 +161,10 @@ export interface ToolContext {
   must?: string;
   /** the only tools for this message, if not all */
   only?: string[];
+  /** what a call of another tool is told */
+  onlyWhy?: string;
+  /** Has the finished work looked at in a fresh chat. A text says why that did not work. */
+  look?: (brief: string, signal: AbortSignal) => Promise<Finding[] | string>;
   /** an address the user, a file or a tool named in this chat */
   mentioned?: (url: string) => boolean;
   root: string;

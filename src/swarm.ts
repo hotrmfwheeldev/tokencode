@@ -68,7 +68,7 @@ The parts:
 ${plan.parts.map((q, k) => `${k + 1}. ${q.title}: ${q.files.join(", ")}`).join("\n")}
 
 You do part ${i + 1}, "${p.title}", and nothing else: ${p.task}
-Write only ${p.files.join(", ")}. The other files are being written right now, so they may be missing or unfinished. Do not wait for them and do not create them: trust what was agreed on. Where your files need the others, put in the lines that load them now (script tags, links, imports), as nobody does that for you. Nobody answers questions. Test your part alone if that is possible. End with at most three sentences: what your files offer, and what is still open.`;
+Write only ${p.files.join(", ")}. The other files are being written right now, so they may be missing or unfinished. Do not wait for them and do not create them: trust what was agreed on. Where your files need the others, put in the lines that load and start them now (script tags, links, imports, calls), as nobody does that for you. Nobody answers questions. Test your part alone if that is possible. End with at most three sentences: what your files offer, and what is still open.`;
 }
 
 /** Who may write which file. One that nobody was given belongs to whoever writes it first. */
@@ -82,21 +82,31 @@ export function owners(plan: Plan): (i: number) => (file: string) => string | nu
 }
 
 /** What does not fit in a web page: small models forget to load what another agent wrote. Only `mine` are looked at, in a project of `files`. */
+/** A line of a file that only a module may have. */
+const MODULE = /^\s*(?:export\s+(?:default\b|const\b|let\b|var\b|class\b|async\b|function\b|[{*])|import(?:\s+[\w$]|\s*[{*"']))/m;
 export function looseEnds(mine: string[], files: string[], read: (file: string) => string, exists: (file: string) => boolean): string[] {
   const own = new Set(mine.map(key)), of = (end: RegExp) => files.filter((f) => end.test(f)), ours = (f: string) => own.has(key(f)), pages = of(/\.html?$/i);
   if (!pages.length) return [];
   const text = new Map(of(/\.(?:html?|[cm]?[jt]sx?|css|json|svelte|vue)$/i).map((f) => [f, read(f)])), ends: string[] = [];
-  for (const page of pages.filter(ours)) for (const [, ref] of (text.get(page) ?? "").replace(/<!--[\s\S]*?-->/g, "").matchAll(/<(?:script|link|img|audio|source|video)\b[^>]*?\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/gi)) {
+  for (const page of pages.filter(ours)) for (const [tag, ref] of (text.get(page) ?? "").replace(/<!--[\s\S]*?-->/g, "").matchAll(/<(?:script|link|img|audio|source|video)\b[^>]*?\s(?:src|href)\s*=\s*["']?([^"'\s>]+)[^>]*/gi)) {
     let at = ref!.replace(/[?#].*$/, "");
     try { at = decodeURI(at); } catch { /* as it is */ }
     if (!at || /^(?:[a-z][\w+.-]*:|\/)/i.test(at) || /[{$]/.test(at)) continue; // from the web, or filled in later
-    if (!exists(path.posix.join(path.posix.dirname(tidy(page)), at))) ends.push(`${page} loads ${ref}, which does not exist.`);
+    const file = path.posix.join(path.posix.dirname(tidy(page)), at);
+    if (!exists(file)) ends.push(`${page} loads ${ref}, which does not exist.`);
+    else if (/^<script\b/i.test(tag) && !/\stype\s*=\s*["']?module\b/i.test(tag) && MODULE.test([...text].find(([f]) => key(f) === key(file))?.[1] ?? "")) ends.push(`${page} loads ${ref} as a plain script, but ${ref} uses import or export, so the browser refuses it. It needs <script type="module">.`);
   }
   for (const f of of(/\.(?:js|mjs|css)$/i).filter(ours)) {
     const name = path.posix.basename(tidy(f)), stem = name.replace(/\.\w+$/, "");
     if (/(?:^|[.\-_])(?:test|spec|config|setup|sw|worker|server|build)(?:[.\-_]|$)|^(?:test|script|tool|bin|server|dist|build)s?\//i.test(tidy(f))) continue; // started in other ways
     const said = [...text].some(([g, t]) => g !== f && (t.includes(name) || new RegExp(`(?:\\bfrom|\\bimport|\\brequire)\\s*\\(?\\s*["'](?:[^"'\\n]*/)?${stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`).test(t)));
     if (!said) ends.push(`Nothing loads ${f}, so it has no effect.`);
+    else { // it is loaded, but it may only offer things that nobody uses
+      const code = text.get(f) ?? "", offers = [...code.matchAll(/^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|var|class)\s+([\w$]+)/gm)].map((m) => m[1]!);
+      const acts = code.split("\n").some((l) => /^[\w$([`]/.test(l) && !/^(?:export|import|async|function|class|const|let|var)\b/.test(l));
+      const used = (n: string) => { const word = new RegExp(`(?<![\\w$])${n.replaceAll("$", "\\$")}(?![\\w$])`, "g"); return [...text].some(([g, t]) => g === f ? (t.replace(/"[^"\n]*"|'[^'\n]*'/g, "").match(word)?.length ?? 0) > 1 : /\.(?:html?|[cm]?[jt]sx?|svelte|vue)$/i.test(g) && word.test(t.replace(/\b(?:id|class|name)\s*=\s*["']?[^"'>]*/gi, "").replace(/<title>.*?<\/title>/gi, "").replaceAll(name, ""))); };
+      if (offers.length && !acts && !offers.some(used)) ends.push(`Nothing calls what ${f} exports (${offers.slice(0, 4).join(", ")}), so it has no effect.`);
+    }
   }
   return [...new Set(ends)];
 }

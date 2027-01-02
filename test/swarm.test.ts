@@ -66,6 +66,14 @@ test("the app finds files that nothing loads, and pages that load what is not th
   expect(ends({ "index.html": '<script type="module" src="./src/main.js"></script>', "src/main.js": 'import { car } from "./car";', "src/car.js": "", "test/car.test.js": "", "server.js": "" })).toEqual([]);
   expect(ends(dory, ["index.html"])).toEqual([]); // not written by this swarm
   expect(ends({ "a.py": "", "b.js": "" })).toEqual([]); // no page
+  // What Dory 4B built: each file fine, the page dead.
+  const clock = 'export function clock(id = "clock") {\n  return setInterval(() => {\n    document.getElementById(id).textContent = new Date().toString();\n  }, 1000);\n}\n', dead = '<html><title>Clock</title><div id="clock"></div><script src="clock.js"></script></html>';
+  expect(ends({ "index.html": dead, "clock.js": clock })).toEqual(['index.html loads clock.js as a plain script, but clock.js uses import or export, so the browser refuses it. It needs <script type="module">.', "Nothing calls what clock.js exports (clock), so it has no effect."]);
+  expect(ends({ "index.html": dead.replace("<script src", '<script type="module" src'), "clock.js": clock })).toEqual(["Nothing calls what clock.js exports (clock), so it has no effect."]);
+  expect(ends({ "index.html": dead.replace('<script src="clock.js">', '<script type="module">import { clock } from "./clock.js"; clock();'), "clock.js": clock })).toEqual([]);
+  expect(ends({ "index.html": dead.replace("<script src", '<script type="module" src'), "clock.js": clock + "clock();\n" })).toEqual([]);
+  expect(ends({ "index.html": '<script type=module src="main.js"></script>', "main.js": 'import { a } from "./a.js";\na();\n', "a.js": "export const a = () => 1;\nexport const unused = 2;\n" })).toEqual([]);
+  expect(ends({ "index.html": '<script src="a.js"></script>', "a.js": "// export the data\nconst important = 1;\nexports = important;\nimportant.toFixed();\n" })).toEqual([]);
 });
 
 /** The page's server with room for three agents. */

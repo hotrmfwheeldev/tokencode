@@ -1,4 +1,4 @@
-// Run on Windows before a release: both engines for pictures and video download, unpack and start. There is no card there.
+// Run on Windows before a release: both engines for pictures and video download, unpack and start, and the one for 3D unpacks. There is no card there.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,5 +33,13 @@ console.log("ok: set up at", studio.engine());
 // Started without models it must say what is missing, not fail to load a library.
 const r = Bun.spawnSync([plain, "--listen-port", "8739"], { timeout: 20_000 });
 console.log("without a model:", (r.stdout.toString() + r.stderr.toString()).trim().slice(-200));
+// The engine for 3D is fetched, unpacked and looked through, not started: nobody has made a model with it here.
+await studio.unpack(false, kit, p, signal, false, studio.SHAPES);
+const shapes = studio.engine(studio.SHAPES);
+if (!shapes) throw new Error("the engine for 3D is not in use");
+const own = path.dirname(shapes), needs = new Set(fs.readdirSync(own).filter((f) => /^(trellis-cli\.exe|ggml.*\.dll)$/.test(f)).flatMap((f) => imports(path.join(own, f))));
+const missing = [...needs].filter((f) => !/^(api-ms-|vulkan-1\.dll)/i.test(f) && !fs.existsSync(path.join(own, f)) && !fs.existsSync(path.join(process.env.SystemRoot!, "System32", f)));
+if (missing.length) throw new Error(`3D, missing: ${missing.join(", ")}`);
+console.log(`ok: the engine for 3D is set up at ${shapes}, and its ${needs.size} libraries are here (the Vulkan one comes with a graphics driver)`);
 fs.rmSync(process.env.TOKENCODE_HOME, { recursive: true, force: true });
 process.exit(0);

@@ -837,7 +837,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (maker) {
         if (!studio.installed(maker)) throw new Error(`${maker.name} is not downloaded yet.`);
         await studio.load(maker, loading.signal);
-        if (maker.kind === "3D") ui.note(`Ready: ${maker.name}. Attach a picture of one thing${studio.installed(studio.MAKERS[0]!) ? ", or describe it" : ""}. Say "high detail" for a finer model, which takes longer and needs more than 8 GB on the card. To write code again, choose a chat model.`);
+        if (maker.kind === "3D") ui.note(`Ready: ${maker.name}. Attach a picture of one thing${studio.installed(studio.MAKERS[0]!) ? ", or describe it" : ""}. Say "high detail" for a finer model, which takes longer and needs more than 8 GB on the card. 3D is new and nobody has tried it on a graphics card yet. To write code again, choose a chat model.`);
         else ui.note(maker.kind === "video" ? `Ready: ${maker.name}. Describe a clip, or attach a picture to bring it to life. Say "vertical" or "5 seconds" for another shape or length. To write code again, choose a chat model.`
           : `Ready: ${maker.name}. Describe a picture, or attach one and say what to change. Say "portrait", "wide" or "1280x720" for another shape. To write code again, choose a chat model.`);
         return true;

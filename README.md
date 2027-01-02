@@ -281,6 +281,8 @@ they do not fit on the graphics card together.
   picture, and "animate it" starts a clip from it.
 - For 3D, attach a picture of one thing. From text alone, FLUX.2 klein has to be installed too: it draws the thing first.
   Drag the finished model to turn it. "high detail" makes a finer one, which takes longer and needs more than 8 GB on the card.
+  3D is new in 0.16.0 and has not been tried on a graphics card yet, so how long it takes and whether 8 GB are always enough is unknown.
+  If it fails, `~/.tokencode/studio/last-3d.txt` holds what the engine said.
 - Results are saved in `Pictures/tokencode`: pictures as PNG, clips as AVI, 3D models as GLB (for Blender, three.js, Godot and others).
 - **Your chat model can use them too**, as soon as they are installed: "make a page with a 3D teapot that turns". It saves
   the picture, the clip (as WebM, for browsers) or the 3D model in the project. Meanwhile the chat model leaves the graphics card, then it

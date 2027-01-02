@@ -281,7 +281,7 @@ export async function sculpt(m: Maker, picture: string, text: string, seed: numb
   const end = () => killTree(child, "SIGKILL"), before = { at: 0 };
   let said = "", line = "";
   const hear = (b: Buffer) => {
-    said = (said + b).slice(-4000);
+    said = (said + b).slice(-60_000);
     const lines = (line + b).split(/[\r\n]/);
     line = lines.pop()!.slice(-2000);
     if (!signal.aborted) for (const l of lines) { const d = stage(l, before); if (d) tell(d.text, d.part); }
@@ -295,8 +295,10 @@ export async function sculpt(m: Maker, picture: string, text: string, seed: numb
     const code = await new Promise<number | null>((done, fail) => { child.on("error", fail); child.on("close", done); });
     if (signal.aborted) throw new Error("Stopped.");
     if (code !== 0 || !size(path.join(home(), out))) {
+      const log = path.join(home(), "studio", "last-3d.txt");
+      fs.writeFileSync(log, `${[path.basename(cmd!), ...args].join(" ")}\nended with ${code}\n\n${said}`);
       const why = said.trim().split(/[\r\n]+/).filter((l) => /\[trellis\]|fail|error|memory/i.test(l)).pop() ?? said.trim().slice(-300);
-      throw new Error(`The 3D model could not be made: ${why.replace(/^\[trellis\]\s*/, "") || "the engine ended and said nothing"}. If memory ran out, close other programs.`);
+      throw new Error(`The 3D model could not be made: ${why.replace(/^\[trellis\]\s*/, "") || "the engine ended and said nothing"}. If memory ran out, close other programs. All it said is in ${log}.`);
     }
     return { file: keep(fs.readFileSync(path.join(home(), out)), text, "glb"), seconds: (Date.now() - start) / 1000, seed };
   } finally {

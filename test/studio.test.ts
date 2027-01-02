@@ -99,6 +99,7 @@ test.skipIf(process.platform === "win32")("3D that is stopped or fails says so",
   await expect(shaped("sleep 20")).rejects.toThrow("Stopped.");
   expect(Date.now() - start).toBeLessThan(5000);
   await expect(shaped('echo "[trellis] failed: out of memory on Vulkan0" >&2; exit 1')).rejects.toThrow("could not be made: failed: out of memory on Vulkan0. If memory");
+  expect(fs.readFileSync(path.join(home, "studio", "last-3d.txt"), "utf8")).toContain("ended with 1\n\n[1/6] preprocess");
   await expect(studio.sculpt(solid, "data:image/webp;base64,AAAA", "x", 1, new AbortController().signal, () => {}, "none")).rejects.toThrow("PNG or JPEG");
 });
 test("512 unless more detail is asked for", () => {

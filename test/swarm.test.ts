@@ -9,7 +9,7 @@ import { createLogger } from "../src/log";
 import { launchArgs } from "../src/models";
 import { buildEnvMessage, systemMessage } from "../src/prompt";
 import { Scheduler } from "../src/scheduler";
-import { owners, partText, readPlan, seatsFor, work, type Plan } from "../src/swarm";
+import { owners, partText, planFormat, readPlan, seatsFor, work, type Plan } from "../src/swarm";
 import { withEngine } from "./helpers";
 
 const plan: Plan = { agreement: "game.js calls drawCar(ctx, x, y) from car.js.", parts: [{ title: "Car", files: ["src/car.js"], task: "Draw the car." }, { title: "Road", files: ["src/road.js"], task: "Draw the road." }, { title: "Game", files: ["index.html", "src/game.js"], task: "The loop." }] };
@@ -34,6 +34,11 @@ test("a plan gives every file to one agent", () => {
   expect(halves.map((x) => x.files)).toEqual([["game.js", "sound.js"], ["garage.js"]]);
   expect(halves[1]!.task).toContain("garage.js. do it");
   for (const bad of ["", "no json", "{}", '{"parts":[{"files":"a"}]}']) expect(readPlan(bad, 4)).toBeNull();
+});
+
+test("thinking before the plan is kept short, and never longer than the user wants", () => {
+  const budget = (limit?: number) => (planFormat(4, limit) as any).thinking_budget_tokens;
+  expect([budget(), budget(160), budget(1000), budget(0)]).toEqual([500, 160, 500, undefined]);
 });
 
 test("agents keep to their files, and the first to write a new one has it", () => {

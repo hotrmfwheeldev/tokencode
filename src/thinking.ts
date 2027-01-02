@@ -15,7 +15,7 @@ export const ABOUT: Record<Level, string> = {
 };
 /** Most tokens of thinking per step. The model is then told to act. */
 const MOST: Partial<Record<Level, number>> = { "very low": 160, low: 1000 };
-const ENOUGH = "\n\nThat is enough thinking. I act now.\n";
+export const ENOUGH = "\n\nThat is enough thinking. I act now.\n";
 /** Where "ultra" makes the model look at its work again. */
 export const CHECK = "Before you finish, check your own work like a strict reviewer who wants to find mistakes. Read the changed files again. Look for what the request asked for and is missing, for bugs, and for cases that were forgotten. Run the project's tests or build if it has them. Fix what you find. If everything is right, say in one or two sentences what was done.";
 

@@ -4,6 +4,7 @@
  * llama.cpp reads the start that is the same for all of them only once.
  */
 import type { Agent, AgentUI } from "./agent";
+import { ENOUGH } from "./thinking";
 import type { Config, ToolContext, TurnResult } from "./types";
 
 /** Least context for one agent: the instructions and tools, which are shared, and room for its own files. */
@@ -23,7 +24,10 @@ const schema = (most: number) => ({
     parts: { type: "array", minItems: 1, maxItems: most, items: { type: "object", required: ["title", "files", "task"], additionalProperties: false, properties: { title: { type: "string", maxLength: 60 }, files: { type: "array", items: { type: "string", maxLength: 120 }, minItems: 1, maxItems: 12 }, task: { type: "string", maxLength: 1000 } } } },
   },
 });
-export const planFormat = (most: number) => ({ response_format: { type: "json_schema", json_schema: { name: "plan", schema: schema(most) } } });
+/** Dory 4B wrote its whole plan while thinking, and then once more. By 500 tokens it knew the parts. */
+const THOUGHT = 500;
+/** `limit`: tokens of thinking that the user's choice allows, if it has a limit, and 0 for none. */
+export const planFormat = (most: number, limit = THOUGHT) => ({ ...(limit ? { thinking_budget_tokens: Math.min(THOUGHT, limit), reasoning_budget_message: ENOUGH } : {}), response_format: { type: "json_schema", json_schema: { name: "plan", schema: schema(most) } } });
 export const planText = (goal: string, most: number) => `${goal}
 
 (Before the work begins, split it up for at most ${most} agents who work at the same time and cannot talk to each other. They do not see this conversation, only the request above and your answer, so write down everything they need to know from it. Use as many as there are independent parts. Every file belongs to one part only, so prefer several files over one large file. Answer with JSON:

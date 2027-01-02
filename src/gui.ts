@@ -7,7 +7,7 @@ import type { ContextManager } from "./context";
 import type { JobManager } from "./jobs";
 import type { ScreenControl } from "./screen";
 import { chooseThinking, choices, currentEngine, rescan, selectModel, contextLimit as limitOf, localModel, localModels } from "./engines";
-import { ABOUT, levelsOf, usualLevel } from "./thinking";
+import { ABOUT, levelsOf, thinkingFields, usualLevel } from "./thinking";
 import { install as installCuda, missing as cudaMissing, SIZE as CUDA_SIZE } from "./cuda";
 import { bundledServer, cudaServer, doryCudaServer, doryServer, findLlamaServer, isDory, modelSettings, saveSettings, type LocalModel } from "./models";
 import * as boost from "./boost";
@@ -635,7 +635,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     const most = d.cfg.seats.on;
     let failed = false;
     ui.now("Splitting up the work");
-    const plan = await d.agent.ask(d.ctx, planText(text, most), planFormat(most), signal).then((t) => readPlan(t, most)).catch((e) => { failed = true; if (!signal.aborted) ui.note(`The work was not split up: ${e.message}`); return null; });
+    const plan = await d.agent.ask(d.ctx, planText(text, most), planFormat(most, d.cfg.thinking === "off" ? 0 : thinkingFields(d.cfg.thinks, d.cfg.thinking).thinking_budget_tokens as number | undefined), signal).then((t) => readPlan(t, most)).catch((e) => { failed = true; if (!signal.aborted) ui.note(`The work was not split up: ${e.message}`); return null; });
     if (!plan || signal.aborted) { if (!signal.aborted && !failed) ui.note("One agent does this, as there is nothing to split up."); return null; }
     if (!own) {
       const v = new Versions(d.root).save(await names(), `Before "${said.slice(0, 80)}"`);

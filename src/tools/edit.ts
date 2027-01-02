@@ -68,6 +68,19 @@ function findWhitespaceNearMatch(content: string, needle: string): string | null
   return null;
 }
 
+/** Small models fill in every field, and write a new file by replacing "" with its text. What is left empty does not count as a second way to edit. */
+function meant(args: any, abs: string): any {
+  const a = { ...args }, text = (v: unknown) => typeof v === "string" && v !== "", range = Number(a.start_line) > 0;
+  if (text(a.old_string) || text(a.content)) for (const k of ["start_line", "end_line"]) if (!(Number(a[k]) > 0)) delete a[k];
+  if (a.content === "" && (text(a.old_string) || range || text(a.new_string))) delete a.content;
+  if (a.old_string !== "") return a;
+  let empty = true;
+  try { empty = fs.statSync(abs).size < 4096 && !fs.readFileSync(abs, "utf8").trim(); } catch { /* not there yet */ }
+  if (!text(a.content) && !range && text(a.new_string) && empty) a.content = a.new_string;
+  if (text(a.content) || range) { delete a.old_string; delete a.new_string; }
+  return a;
+}
+
 export const editFileTool: ToolDef = {
   name: "edit_file",
   description:
@@ -103,6 +116,7 @@ export const editFileTool: ToolDef = {
     const no = ctx.mayWrite?.(relTo(ctx.root, abs));
     if (no) return { ok: false, output: no };
 
+    args = meant(args, abs);
     const hasOldNew = typeof args?.old_string === "string";
     const hasRange = args?.start_line != null || args?.end_line != null;
     const hasContent = typeof args?.content === "string";

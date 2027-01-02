@@ -187,7 +187,8 @@ on its own files, and at the end the main one reads everything, fits it together
 
 - Up to 8 agents, one for every 12k tokens of context. They share the context there is, so the swarm takes no more graphics memory.
   A card writes several texts at once much quicker than one after the other, but each single agent is slower than one alone.
-- An agent that only describes its files has to write them in its next reply, and code it shows in the chat is saved as the file it belongs to.
+- An agent that only describes its files has to write them in its next reply, and code it shows in the chat, or a file it only wrote the call for, is
+  saved where it belongs.
   After that, or when an agent fails, a new one takes over and goes on from there. What is still missing is written in the last step, which is asked
   once more if a planned file is not there then. So "done" means that there is something.
 - An agent that is done helps the others. It first writes files that a slower agent has not begun, or that one left behind. If there are none, it checks

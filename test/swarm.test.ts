@@ -234,6 +234,17 @@ test("an agent that only talks has to write next, then someone new tries, and th
   expect(states.map((s) => s.at(-1))).toEqual(["failed src/car.js, src/wheel.js not written yet. The last step does it.", "done I wrote road.js.", "done Both files are there now."]);
 });
 
+test("a file counts when the model only wrote the call for it, also of a tool it made up", () => {
+  const call = (path: string, name = "write_file", more = {}) => JSON.stringify({ name, arguments: { path, content: `// ${path.replace("./", "")}\n`, ...more } }, null, 2), fence = (t: string) => `\`\`\`json\n${t}\n\`\`\``;
+  const page: [string, string][] = [["index.html", "// index.html\n"]];
+  for (const t of [call("index.html"), fence(call("index.html")), `Here it is:\n\n${fence(call("./index.html", "create_file"))}\n\nIt loads all scripts.`]) expect([t, shown(t, ["index.html", "b.js"])]).toEqual([t, page]);
+  expect(shown(`${fence(call("a.js"))}\n\n${fence(call("b.js", "edit_file"))}`, ["a.js", "b.js"]).map(([f]) => f)).toEqual(["a.js", "b.js"]);
+  // the real Qwen2.5 Coder 1.5B, asked for four files
+  const line = (path: string, text: string) => JSON.stringify({ name: "edit_file", arguments: { path, old_string: "", new_string: text } }), four = `<tools>\n${line("src/clock.js", "if (a) { b('}'); }")}\n${line("src/style.css", "a { b: c }")}\n${line("index.html", "<p>")}\n{"name": "edit_file", "arguments": {"path": "da`;
+  expect(shown(four, ["clock.js", "date.js", "style.css"])).toEqual([["clock.js", "if (a) { b('}'); }"], ["style.css", "a { b: c }"]]);
+  for (const t of [call("other.js"), call("../index.html"), call("index.html", "write_file", { append: true }), call("index.html").slice(0, -4), JSON.stringify({ name: "index.html", version: "1" })]) expect([t, shown(t, ["index.html"])]).toEqual([t, []]);
+});
+
 test("code in a reply is only saved where it clearly belongs", () => {
   const code = "a\nb\nc\nd\ne", block = (lang: string, text = code) => `\`\`\`${lang}\n${text}\n\`\`\``;
   expect(shown(`Here it is:\n${block("js")}`, ["a.js"])).toEqual([["a.js", `${code}\n`]]);

@@ -5,6 +5,7 @@
  */
 import type { Agent, AgentUI } from "./agent";
 import path from "node:path";
+import { looseCalls } from "./inference/strictcalls";
 import { gist } from "./persistent";
 import { ENOUGH } from "./thinking";
 import type { Config, ToolContext, TurnResult } from "./types";
@@ -211,8 +212,14 @@ export interface Team {
 
 const NOTHING = (files: string[], all: boolean) => `${all ? "None of your files exist yet, so nothing of your part is done." : `${files.join(", ")} ${files.length > 1 ? "do" : "does"} not exist yet, so your part is not done.`} Write ${files.join(", ")} now, with the edit_file tool. Text in your answer is not saved anywhere.`;
 
-/** Small models sometimes show a file in their reply instead of writing it. Only blocks that clearly are one of `files`. */
+/** Small models sometimes show a file in their reply instead of writing it, or write the call as text. Only what clearly is one of `files`. */
 export function shown(reply: string, files: string[]): [string, string][] {
+  const calls = looseCalls(reply).flatMap(({ args: a }): [string, string][] => {
+    const text = typeof a.content === "string" && a.content ? a.content : !a.old_string && typeof a.new_string === "string" ? a.new_string : "", at = key(String(a.path ?? a.file_path ?? a.file ?? ""));
+    const same = files.filter((f) => key(f) === at), near = files.filter((f) => path.posix.basename(key(f)) === path.posix.basename(at)), f = same[0] ?? (near.length === 1 && !at.startsWith("..") ? near[0] : undefined); // src/clock.js for clock.js
+    return f && text.trim() && !a.append ? [[f, text]] : [];
+  });
+  if (calls.length) return [...new Map(calls)];
   const out: [string, string][] = [], left = new Set(files), kind = (f: string) => path.posix.extname(f).slice(1).toLowerCase(), same: Record<string, string> = { javascript: "js", typescript: "ts", python: "py", markdown: "md", mjs: "js", jsx: "js", tsx: "ts" };
   const blocks = [...reply.matchAll(/(^|\n)([^\n]*)\n*\n?```([\w+-]*)[^\n]*\n([\s\S]*?)\n```/g)].map((m) => ({ before: m[2]!, lang: same[m[3]!.toLowerCase()] ?? m[3]!.toLowerCase(), code: m[4]! })).filter((b) => b.code.split("\n").length >= 5 && !/\.\.\. ?(rest|existing|remaining|your)|(rest|remaining) of (the|your) code/i.test(b.code));
   const fits = (f: string, lang: string) => !lang || lang === (same[kind(f)] ?? kind(f));

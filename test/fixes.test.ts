@@ -69,8 +69,8 @@ test("vision: a viewed image is sent to the model as image content", async () =>
 
 test("a demanded call counts when it is written as text, and nobody waits for the empty lines after it", async () => {
   const names = ["edit_file"], call = '{\n  "name": "edit_file",\n  "arguments": {"path": "a.js", "content": "if (x) {\\n}"}\n}', of = (t: string) => bareCalls(t, names, true).map((c) => JSON.parse(c.args).path);
-  for (const t of [call, `\`\`\`json\n${call}\n\`\`\`\n\n\n`, `Here is the file:\n\n\`\`\`json\n${call}\n\`\`\``, `I write it now.\n${call}`]) expect([t, of(t)]).toEqual([t, ["a.js"]]);
-  for (const t of [`\`\`\`js\nconst a = [\n  1];\n{ b(); }\n\`\`\``, call.slice(0, -3), `${call.replace("edit_file", "run_shell")}`, "I will write it.", ""]) expect([t, of(t)]).toEqual([t, []]);
+  for (const t of [call, `\`\`\`json\n${call}\n\`\`\`\n\n\n`, `Here is the file:\n\n\`\`\`json\n${call}\n\`\`\``, `I write it now.\n${call}`, call.replace("edit_file", "write_file"), `<tools>\n${call}\n</tools>`]) expect([t, of(t)]).toEqual([t, ["a.js"]]);
+  for (const t of [`\`\`\`js\nconst a = [\n  1];\n{ b(); }\n\`\`\``, call.slice(0, -3), `${call.replace("edit_file", "run_shell").replace("content", "command")}`, "I will write it.", ""]) expect([t, of(t)]).toEqual([t, []]);
 
   const blank = Array.from({ length: 400 }, () => [{ delayMs: 2 }, { content: "\n" }]).flat(), file = "```js\nconst a = 1;\n```";
   for (const text of [`\`\`\`json\n${call}\n\`\`\``, file]) await withEngine(() => [{ content: text }, ...blank, { finish: "length" }], undefined, async (h: any) => {

@@ -147,6 +147,24 @@ describe("edit_file", () => {
     });
   });
 
+  test("fields that were only filled in because they exist do not count", async () => {
+    await withEngine(async (h) => {
+      const ctx = ctxFor(h), edit = (a: object) => h.registry.get("edit_file")!.run(a, ctx), text = (f: string) => fs.readFileSync(path.join(h.root, f), "utf8");
+      // a new file, as small models write it
+      for (const [f, a] of [["n1.js", { old_string: "", new_string: "a();\n" }], ["n2.js", { old_string: "", new_string: "a();\n", content: "a();\n" }], ["n3.js", { old_string: "", new_string: "", content: "a();\n", start_line: 0, end_line: 0, replacement: "" }]] as const) {
+        expect((await edit({ path: f, ...a })).output).toStartWith(`created ${f}`);
+        expect(text(f)).toBe("a();\n");
+      }
+      expect((await edit({ path: "n1.js", old_string: "a", new_string: "b", content: "", start_line: 0 })).ok).toBe(true);
+      expect((await edit({ path: "n2.js", old_string: "", new_string: "", start_line: 1, end_line: 1, replacement: "c();" })).ok).toBe(true);
+      expect([text("n1.js"), text("n2.js")]).toEqual(["b();\n", "c();\n"]);
+      // but a file that has text is never replaced by a change that says nothing about it
+      expect((await edit({ path: "n1.js", old_string: "", new_string: "x();\n" })).ok).toBe(false);
+      expect(text("n1.js")).toBe("b();\n");
+      expect((await edit({ path: "empty.js", content: "" })).ok).toBe(true);
+    });
+  });
+
   test("conflicting modes rejected", async () => {
     await withEngine(async (h) => {
       const ctx = ctxFor(h);

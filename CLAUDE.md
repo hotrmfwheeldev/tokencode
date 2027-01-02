@@ -113,6 +113,10 @@ See README.md for features.
 - A demanded call (`must`): llama.cpp allows text before the call and no end without one. The real Qwen2.5 Coder 1.5B wrote the call as fenced JSON,
   then empty lines up to the limit, so the loop watch threw all of it away. Now eight empty lines end such a reply, and `bareCalls(…, true)` takes the
   call out of its fence. Without `must`, fenced JSON stays an answer.
+- What that model wrote when it "wrote none of its files" (recorded): all four files, complete, as `<tools>` lines or as a made-up `write_file`, with
+  `old_string: ""` for a new file, all fields filled in at once, or `src/clock.js` for `clock.js`. `shown()` now takes those for an agent's own missing
+  files (`looseCalls()`), and `meant()` in `edit.ts` ignores fields that were only filled in because they exist. Look at what a model wrote before
+  blaming it.
 - Swarm speed with Dory 4B on the RTX 4060 (user, 6 agents): all quick at once, reading 800 to 1,200 tokens/s. One alone writes 50 to 60,
   as Dory goes through its layers twice per token and waits for the card's memory; several share that reading.
 - Shortening (`maybeCompact`): everything that stays is read again. A simulated session of 2 million tokens at 128k read 4.9 million again when it

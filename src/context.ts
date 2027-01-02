@@ -181,7 +181,9 @@ export class ContextManager {
   maybeCompact(opts?: { force?: boolean; allowCurrentTurnDrop?: boolean }): CompactionReport | null {
     const maxCtx = this.cfg.maxContextTokens;
     const trigger = opts?.force ? -1 : Math.floor(maxCtx * this.cfg.compactTrigger);
-    const target = Math.floor(maxCtx * (opts?.force ? 0.3 : 0.55));
+    // All that is left is read again. In a long session at 128k (simulated, 2 million new tokens) going down to 55% of the context
+    // meant reading 4.9 million tokens again, to 35% 1.7 million. A small context has nothing to give away.
+    const target = Math.floor(maxCtx * (opts?.force ? 0.3 : maxCtx >= 49152 ? 0.35 : 0.55));
     const before = this.filled();
     if (before <= trigger) return null;
 

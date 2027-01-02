@@ -23,6 +23,8 @@ export interface ChatParams {
   tools?: OpenAIToolSpec[];
   /** the tools are shown but may not be used */
   noTools?: boolean;
+  /** the reply has to call this tool */
+  must?: string;
   /** most tokens of thinking for this request, whatever level was chosen */
   brief?: number;
   signal?: AbortSignal;
@@ -143,7 +145,7 @@ export class InferenceClient {
       };
       if (params.tools && params.tools.length > 0) {
         body.tools = params.tools;
-        body.tool_choice = params.noTools ? "none" : "auto"; // still sent, so that what the server has read already stays valid
+        body.tool_choice = params.noTools ? "none" : params.must ? { type: "function", function: { name: params.must } } : "auto"; // still sent, so that what the server has read already stays valid
       }
       if (!this.plain.has(this.cfg.endpoint)) {
         if (this.cfg.sendCachePrompt) body.cache_prompt = true;
@@ -204,6 +206,7 @@ export class InferenceClient {
         this.cfg.maxContextTokens = limit;
         this.cfg.maxTokens = Math.min(this.cfg.maxTokens, Math.floor(limit / 4));
       }
+      if (params.must && /tool_choice/i.test(detail)) { clearTimeout(idleTimer!); return this.attemptOnce({ ...params, must: undefined }, hooks, most); } // an older engine
       // A strict server may reject the llama.cpp extensions: retry once without them.
       if ((res.status === 400 || res.status === 422) && !this.plain.has(this.cfg.endpoint) && /cache_prompt|chat_template_kwargs|stream_options|return_progress|unknown|unrecognized|extra|unexpected/i.test(detail) && !/context/i.test(detail)) {
         this.plain.add(this.cfg.endpoint);

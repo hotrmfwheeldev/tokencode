@@ -5,6 +5,7 @@
  */
 import type { Agent, AgentUI } from "./agent";
 import path from "node:path";
+import { gist } from "./persistent";
 import { ENOUGH } from "./thinking";
 import type { Config, ToolContext, TurnResult } from "./types";
 
@@ -51,7 +52,7 @@ export function readPlan(text: string, most: number): Plan | null {
   try { raw = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch { return null; }
   const taken = new Set<string>(), parts: Part[] = [];
   for (const p of Array.isArray(raw?.parts) ? raw.parts.slice(0, most) : []) {
-    const files = (Array.isArray(p?.files) ? p.files : []).filter((f: unknown): f is string => typeof f === "string").map(tidy).filter((f: string) => f && !taken.has(key(f)) && !!taken.add(key(f)));
+    const files = (Array.isArray(p?.files) ? p.files : []).filter((f: unknown): f is string => typeof f === "string").map(tidy).filter((f: string) => f && !MADE.test(f) && !taken.has(key(f)) && !!taken.add(key(f)));
     if (files.length && typeof p.task === "string") parts.push({ title: String(p.title ?? "").trim().slice(0, 60) || files[0]!, files, task: p.task.trim() });
   }
   const one = parts[0];
@@ -61,6 +62,8 @@ export function readPlan(text: string, most: number): Plan | null {
   }
   return parts.length > 1 ? { agreement: String(raw.agreement ?? "").trim(), parts } : null;
 }
+/** Files that a program makes. Dory planned a "physics.js.map" next to every script. */
+const MADE = /\.(map|lock|log)$|(^|\/)(node_modules|\.git)\//i;
 const tidy = (f: string) => f.trim().replaceAll("\\", "/").replace(/^(\.?\/)+/, "");
 const key = (f: string) => tidy(f).toLowerCase(); // Windows does not tell Car.js from car.js
 
@@ -160,12 +163,27 @@ export interface Team {
   hire(cfg: Config, ui: AgentUI): { agent: Pick<Agent, "runTurn" | "cancel">; ctx: Parameters<Agent["runTurn"]>[1] };
   approve(command: string, reason: string, signal: AbortSignal): Promise<boolean>;
   exists(file: string): boolean;
+  /** saves a file for an agent that only showed it in its reply */
+  save?(file: string, text: string): void;
   onState(i: number, state: State, text: string): void;
   /** tokens per second of all agents together, over the last seconds */
   onSpeed?(perSecond: number): void;
 }
 
-const NOTHING = (files: string[]) => `None of your files exist yet, so nothing of your part is done. Write ${files.join(", ")} now, with the edit_file tool. Text in your answer is not saved anywhere.`;
+const NOTHING = (files: string[], all: boolean) => `${all ? "None of your files exist yet, so nothing of your part is done." : `${files.join(", ")} ${files.length > 1 ? "do" : "does"} not exist yet, so your part is not done.`} Write ${files.join(", ")} now, with the edit_file tool. Text in your answer is not saved anywhere.`;
+
+/** Small models sometimes show a file in their reply instead of writing it. Only blocks that clearly are one of `files`. */
+export function shown(reply: string, files: string[]): [string, string][] {
+  const out: [string, string][] = [], left = new Set(files), kind = (f: string) => path.posix.extname(f).slice(1).toLowerCase(), same: Record<string, string> = { javascript: "js", typescript: "ts", python: "py", markdown: "md", mjs: "js", jsx: "js", tsx: "ts" };
+  const blocks = [...reply.matchAll(/(^|\n)([^\n]*)\n*\n?```([\w+-]*)[^\n]*\n([\s\S]*?)\n```/g)].map((m) => ({ before: m[2]!, lang: same[m[3]!.toLowerCase()] ?? m[3]!.toLowerCase(), code: m[4]! })).filter((b) => b.code.split("\n").length >= 5 && !/\.\.\. ?(rest|existing|remaining|your)|(rest|remaining) of (the|your) code/i.test(b.code));
+  const fits = (f: string, lang: string) => !lang || lang === (same[kind(f)] ?? kind(f));
+  for (const b of blocks) {
+    const near = `${b.before}\n${b.code.split("\n").slice(0, 2).join("\n")}`, named = [...left].filter((f) => near.includes(path.posix.basename(f)) && fits(f, b.lang)), could = [...left].filter((f) => fits(f, b.lang));
+    const f = named.length === 1 ? named[0]! : !named.length && could.length === 1 && blocks.filter((c) => fits(could[0]!, c.lang)).length === 1 ? could[0]! : null;
+    if (f) { left.delete(f); out.push([f, `${b.code}\n`]); }
+  }
+  return out;
+}
 
 /** All parts at once. Returns what each agent reported, and how much was written. */
 export async function work(t: Team): Promise<{ reports: string[]; failed: number; tokens: number; seconds: number }> {
@@ -188,21 +206,27 @@ export async function work(t: Team): Promise<{ reports: string[]; failed: number
       error: (text) => { trouble = text; },
       now: (text) => { if (text) t.onState(i, "working", text); },
     } as AgentUI;
-    const { agent, ctx } = t.hire(cfg, ui), stop = () => agent.cancel();
+    const { files, task } = t.plan.parts[i]!, missing = () => files.filter((f) => !t.exists(f)), whole = partText(t.goal, t.plan, i);
+    let { agent, ctx } = t.hire(cfg, ui), r: TurnResult | null = null;
+    const stop = () => agent.cancel();
     t.signal.addEventListener("abort", stop, { once: true });
     t.onState(i, "working", "Starting");
-    let r: TurnResult | null = null;
     try {
-      const { files } = t.plan.parts[i]!, turn = (text: string) => agent.runTurn(text, ctx, { approve: (c, why) => t.approve(c, why, t.signal), mayWrite: may(i) } as Partial<ToolContext>, undefined, true);
-      const empty = () => !t.signal.aborted && !!r && !r.error && !r.cancelled && !files.some(t.exists);
-      if (!t.signal.aborted) r = await turn(partText(t.goal, t.plan, i));
-      if (empty()) r = await turn(NOTHING(files)); // small models sometimes only describe what they would write
-      if (empty()) { trouble = "it wrote none of its files"; r = null; }
+      const turn = async (text: string, must?: string) => {
+        if (t.signal.aborted || r?.cancelled) return;
+        r = await agent.runTurn(text, ctx, { approve: (c, why) => t.approve(c, why, t.signal), mayWrite: may(i), must } as Partial<ToolContext>, undefined, true);
+        if (!r.cancelled) for (const [f, code] of shown(r.finalText, missing())) if (!may(i)(f)) t.save?.(f, code);
+      };
+      await turn(whole);
+      // Small models sometimes only describe what they would write. Then the next reply has to be a file, and after that someone new tries.
+      if (missing().length) await turn(NOTHING(missing(), missing().length === files.length), "edit_file");
+      if (missing().length === files.length && !t.signal.aborted) { ({ agent, ctx } = t.hire(cfg, ui)); await turn(`${whole}\n\nBegin now: write the complete ${files[0]} with the edit_file tool.`, "edit_file"); }
     } catch (e: any) { trouble = e?.message ?? String(e); r = null; } finally { t.signal.removeEventListener("abort", stop); }
-    const bad = !r || !!r.error || r.cancelled;
+    const end = r as TurnResult | null, gone = missing(), none = gone.length === files.length, bad = !end || !!end.error || end.cancelled || none;
     if (bad) failed++;
-    const report = bad ? `did not finish (${r?.cancelled ? "stopped" : r?.error || trouble || "unknown reason"}). Its files may be missing or unfinished.` : `${r!.truncated ? "ran out of steps, so this may be unfinished. " : ""}${r!.finalText.trim().slice(-900) || "no report"}`;
-    t.onState(i, bad ? "failed" : "done", bad ? report : r!.finalText.trim());
+    const todo = gone.length ? ` ${gone.join(", ")} ${gone.length > 1 ? "are" : "is"} missing and nobody else writes ${gone.length > 1 ? "them" : "it"}, so do that first. The task was: ${task}` : "";
+    const report = bad ? `did not finish (${end?.cancelled ? "stopped" : end?.error || trouble || "it wrote none of its files"}).${todo || " Its files may be unfinished."}` : `${end!.truncated ? "ran out of steps, so this may be unfinished. " : ""}${end!.finalText.trim().slice(-900) || "no report"}${todo}`;
+    t.onState(i, bad ? "failed" : "done", !bad ? gist(end!.finalText) || files.join(", ") : end?.cancelled || t.signal.aborted ? "Stopped" : gone.length ? `${gone.join(", ")} not written yet. The last step does it.` : `Stopped early: ${end?.error || trouble}`);
     return report;
   })).finally(() => clearInterval(speed));
   return { reports, failed, tokens, seconds: (Date.now() - start) / 1000 };

@@ -256,6 +256,7 @@ export class Agent {
             messages: ctxMgr.messages(),
             tools: registry.toOpenAI(),
             noTools: talk && !facts,
+            must: step === 1 ? toolCtx.must : undefined,
             brief,
             signal: controller.signal,
             sampling: loops ? LOOSER[loops - 1] : undefined,

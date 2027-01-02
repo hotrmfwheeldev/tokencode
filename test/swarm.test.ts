@@ -9,7 +9,7 @@ import { createLogger } from "../src/log";
 import { launchArgs } from "../src/models";
 import { buildEnvMessage, systemMessage } from "../src/prompt";
 import { Scheduler } from "../src/scheduler";
-import { looseEnds, owners, partText, planFormat, readPlan, seatsFor, work, type Plan } from "../src/swarm";
+import { looseEnds, owners, partText, planFormat, readPlan, seatsFor, shown, work, type Plan } from "../src/swarm";
 import { withEngine } from "./helpers";
 
 const plan: Plan = { agreement: "game.js calls drawCar(ctx, x, y) from car.js.", parts: [{ title: "Car", files: ["src/car.js"], task: "Draw the car." }, { title: "Road", files: ["src/road.js"], task: "Draw the road." }, { title: "Game", files: ["index.html", "src/game.js"], task: "The loop." }] };
@@ -184,24 +184,41 @@ test("in persistent mode every round is split up", async () => {
   });
 });
 
-test("an agent that only talks is reminded once, and does not count as done", async () => {
-  const asked: string[][] = [[], []], states: string[][] = [[], []], there = new Set<string>();
-  const two: Plan = { agreement: "a", parts: plan.parts.slice(0, 2) };
+test("an agent that only talks has to write next, then someone new tries, and the rest goes to the last step", async () => {
+  const asked: { i: number; text: string; must?: string; agent: number }[] = [], states: string[][] = [[], [], []], there = new Map<string, string>(); let agents = 0;
+  const plan: Plan = { agreement: "a", parts: [{ title: "car", files: ["src/car.js", "src/wheel.js"], task: "the car" }, { title: "road", files: ["src/road.js"], task: "the road" }, { title: "sky", files: ["sky.js", "sky.css"], task: "the sky" }] };
+  const code = Array.from({ length: 6 }, (_, i) => `const sky${i} = ${i};`).join("\n");
   const r = await work({
-    cfg: { maxContextTokens: 24576, maxTokens: 4000 } as any, goal: "Make a car game", plan: two, signal: new AbortController().signal, approve: async () => true, exists: (f) => there.has(f),
-    onState: (i, state, text) => void states[i]!.push(`${state} ${text}`),
-    hire: () => ({ ctx: {} as any, agent: { cancel() {}, runTurn: async (text: string) => {
-      const i = asked[0]!.length ? (text.includes("road.js now") || text.includes("You do part 2") ? 1 : 0) : 0;
-      asked[i]!.push(text);
-      if (i === 1 && asked[1]!.length === 2) there.add("src/road.js"); // the second one understands the reminder
-      return { finalText: '{"name": "create_file"}', cancelled: false, truncated: false, steps: 1, toolOps: 0, wallMs: 1, userText: text } as any;
-    } } }),
+    cfg: { maxContextTokens: 24576, maxTokens: 4000 } as any, goal: "Make a car game", plan, signal: new AbortController().signal, approve: async () => true,
+    exists: (f) => there.has(f), save: (f, text) => void there.set(f, text), onState: (i, state, text) => void states[i]!.push(`${state} ${text}`),
+    hire: () => { const agent = ++agents; let i = -1; return { ctx: {} as any, agent: { cancel() {}, runTurn: async (text: string, _: unknown, o: any) => {
+      if (i < 0) i = +text.match(/You do part (\d)/)![1]! - 1;
+      asked.push({ i, text, must: o.must, agent });
+      if (i === 1 && o.must) there.set("src/road.js", "x"); // it writes as soon as it has to
+      const said = i === 0 ? "I would make a car." : i === 1 ? "I wrote `road.js`. It has curves and hills." : o.must ? "- Both files are there now." : `Here is the sky.\n\n**sky.js**\n\`\`\`js\n${code}\n\`\`\``;
+      if (i === 2 && o.must) there.set("sky.css", "y");
+      return { finalText: said, cancelled: false, truncated: false, steps: 1, toolOps: 0, wallMs: 1, userText: text } as any;
+    } } }; },
   });
-  expect(asked.map((a) => a.length)).toEqual([2, 2]);
-  expect(asked[0]![1]).toContain("Write src/car.js now, with the edit_file tool");
+  const of = (i: number) => asked.filter((a) => a.i === i);
+  expect(of(0).map((a) => a.must)).toEqual([undefined, "edit_file", "edit_file"]);
+  expect(of(0)[1]!.text).toContain("None of your files exist yet");
+  expect(of(0)[2]!.agent).not.toBe(of(0)[0]!.agent);
+  expect(of(0)[2]!.text).toEndWith("write the complete src/car.js with the edit_file tool.");
+  expect(of(1).length).toBe(2);
+  expect(there.get("sky.js")).toBe(`${code}\n`); // it was only in the reply
+  expect(of(2)[1]!.text).toStartWith("sky.css does not exist yet");
   expect(r.failed).toBe(1);
-  expect(states[0]!.at(-1)).toBe("failed did not finish (it wrote none of its files). Its files may be missing or unfinished.");
-  expect(states[1]!.at(-1)).toStartWith("done");
+  expect(r.reports[0]).toContain("src/car.js, src/wheel.js are missing and nobody else writes them, so do that first. The task was: the car");
+  expect(states.map((s) => s.at(-1))).toEqual(["failed src/car.js, src/wheel.js not written yet. The last step does it.", "done I wrote road.js.", "done Both files are there now."]);
+});
+
+test("code in a reply is only saved where it clearly belongs", () => {
+  const code = "a\nb\nc\nd\ne", block = (lang: string, text = code) => `\`\`\`${lang}\n${text}\n\`\`\``;
+  expect(shown(`Here it is:\n${block("js")}`, ["a.js"])).toEqual([["a.js", `${code}\n`]]);
+  expect(shown(`a.js:\n${block("js")}\n\nb.js:\n${block("javascript")}`, ["a.js", "b.js"]).map(([f]) => f)).toEqual(["a.js", "b.js"]);
+  for (const [text, files] of [[`${block("js")}\n${block("js")}`, ["a.js"]], [block("js"), ["a.js", "b.js"]], [block("css"), ["a.js"]], [block("js", "a\nb"), ["a.js"]], [block("js", `${code}\n// ... rest of the code`), ["a.js"]], ["no code", ["a.js"]]] as [string, string[]][]) expect([text, shown(text, files)]).toEqual([text, []]);
+  expect(readPlan(JSON.stringify({ agreement: "", parts: [{ title: "a", files: ["a.js", "a.js.map"], task: "x" }, { title: "b", files: ["b.js.map"], task: "x" }, { title: "c", files: ["c.js"], task: "x" }] }), 4)?.parts.map((p) => p.files)).toEqual([["a.js"], ["c.js"]]);
 });
 
 test("parts that are not connected are named, and looked at once more", async () => {

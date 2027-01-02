@@ -149,3 +149,17 @@ describe("context compaction", () => {
     expect(kinds).toEqual(["system", "env"]);
   });
 });
+
+test("a large context is shortened far enough that it is not read again all the time", () => {
+  const long = "word ".repeat(4000), run = (max: number) => {
+    const ctx = new ContextManager(cfgFor(max), createLogger(null, "t")); let again = 0, fresh = 0;
+    ctx.setSystem({ role: "system", content: "s" });
+    for (let i = 0; i < 120; i++) {
+      ctx.addUser(`task ${i}`); ctx.bumpStep();
+      ctx.addAssistant({ role: "assistant", content: long }); fresh += 5000;
+      again += ctx.maybeCompact()?.tokensAfter ?? 0;
+    }
+    return again / fresh;
+  };
+  expect(run(131072)).toBeLessThan(1);
+});

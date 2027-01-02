@@ -713,6 +713,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     const r = await work({
       cfg: d.cfg, goal: text, plan, signal, hire: d.hire!,
       exists: (f) => fs.existsSync(path.join(d.root, f)),
+      save: (f, code) => { try { const at = safeResolve(d.root, f); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, code); } catch { /* then the agent is asked again */ } },
       approve: (c, why, s) => (approve ? approve(c, why) : ui.approve(c, why, s)),
       onSpeed: (tokensPerSec) => ui.tell("stats", { tokensPerSec, agents: plan.parts.length }, "speed"),
       onState: (i, state, t) => {

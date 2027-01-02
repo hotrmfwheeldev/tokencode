@@ -125,8 +125,8 @@ See README.md for features.
   the full size. Decoding a clip without tiles took all 15 GB of memory.
   Never run on a graphics card; the engines only start on GitHub's Windows machine (`installer/test-studio.ts`).
 - 3D (`src/studio.ts`, `src/view3d.ts`): `trellis-cli` runs once per model, as `trellis-server` answers every website (CORS) and cannot stop
-  a job. **The real program was never started, here or on Windows**: its options and progress lines come from its source, and the tests use a
-  script that prints them. Memory on 8 GB cards and the time are unknown. The server draws GLB files itself, so page and window share that.
+  a job. **The real program never made a model, here or on Windows**: 0.9.1 was only started on Linux with `--help`. The options and progress lines
+  the app uses were compared with the source of 0.9.1, and the tests use a script that prints them. Memory on 8 GB cards and the time are unknown. The server draws GLB files itself, so page and window share that.
 - `make_media` (`src/tools/media.ts`): `produce()` in `gui.ts` stops the chat engine, makes the thing and loads the engine again with its saved state.
   Tried with a made-up chat engine and a made-up 3D program. The tool list stands before every chat, so `offer()` only changes it when a model is loaded.
 - Benchmark: run with scripted models only, never a real one.

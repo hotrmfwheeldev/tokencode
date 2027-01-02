@@ -80,7 +80,8 @@ function toolTarget(def: ToolDef | null, parsed: any): string {
 
 function briefResult(def: ToolDef | null, r: ToolResult): string {
   if (def?.name === "read_file" && r.meta && typeof (r.meta as any).totalLines === "number") {
-    return `${(r.meta as any).totalLines} lines`;
+    const { totalLines: all, from, to } = r.meta as any;
+    return from > 1 || to < all ? `lines ${from}-${to} of ${all}` : `${all} lines`;
   }
   if (def?.name === "search_code" && r.meta) return `${(r.meta as any).matches ?? 0} matches`;
   if (r.ok && def?.name === "search_web") return `${(r.meta as any)?.hits ?? 0} results`;

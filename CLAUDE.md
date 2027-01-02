@@ -141,7 +141,7 @@ See README.md for features.
 - Strata looked at again (2 January 2027). New since December: its offshoot PolyStrata names 16 GB of memory as the floor for UD-IQ2_XS (an estimate)
   and reports 64 tokens/s writing, 1,110 reading and 8.8 GiB of memory on an RTX 5060 laptop with 32 GB. On an RTX 5070 laptop with the same file,
   tuned llama.cpp wrote 76 and Strata 95 (pepitedata.com). RTX 4060 laptops with 32 and 64 GB: 1,900 to 2,400 reading, but 17 to 25 GiB of memory with larger
-  files. Nobody reported 16 GB with an 8 GB card. MIT license. It would be one more engine and a download of about 24 GB, so the user decides.
+  files. Nobody reported 16 GB with an 8 GB card. MIT license. The owner has tried it on the target PC: the same speed as llama.cpp. So it is not built in.
 - "47% better at coding" (a video about Modulator, PathGuided): Qwen4 at full precision finished 38% of 28 jobs, 56% with checks and a review by the same
   model in a fresh session, 50 minutes each. 48 of 51 bugs had passed the project's tests. Taken from it as well: an edit
   that misses its place shows the lines that stand there (`aimed()`).
@@ -162,7 +162,8 @@ See README.md for features.
   passed (9 and 13), 10 to 20% more time. No gate had to speak. The owner stopped it there, so the hints after edits, the look at extra high and harder jobs are untested with a real model.
 - Where the time goes (two recorded jobs, level low): at the owner's speeds writing takes six times as long as reading, and only a quarter of what Qwen4 wrote ended up in files.
   So `routine()` limits thinking to 600 tokens after a step that went well, and to 300 after a passed check. Only the limit, never the effort: in Modulator's repeat run a lower effort
-  led to more steps, and with Qwen4 it would change the top of the chat.
+  led to more steps, and with Qwen4 it would change the top of the chat. Recorded at level high, its first two steps held hardly any thinking (30 and 488 letters), so this may save little.
+  Counted with its tokenizer, 27 to 34% of what it wrote was in files at the end; the rest was not taken apart. The owner wanted the release first.
 - `src/callers.ts` goes by text. Checked against the TypeScript compiler by giving each of 244 exported functions of this project one more argument: 1,021 of its 1,024 places
   in other files found, 11 wrong ones. Over the last 25 commits it never spoke, rightly. When unsure it stays silent.
 - `src/unseen.ts` knows what the model has seen from the chat itself, by pairs of lines, as `this.size = 0;` alone stands in every constructor. `src/tests.ts` follows imports

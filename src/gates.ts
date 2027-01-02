@@ -194,6 +194,8 @@ export class Gates {
     return said;
   }
 
+  /** Reads files for a second at most: in a large project on a slow disk, a hint is not worth a longer wait. What is not read counts as empty. */
+  private brisk(most = 1000): (f: string) => string { const until = performance.now() + most; return (f) => (performance.now() < until ? this.t.read(f) : ""); }
   private shown: Shown;
   private told = new Set<string>();
   /** The files as they were when `users()` looked last. */
@@ -208,7 +210,7 @@ export class Gates {
       this.seen.set(c.path, c.now);
       return before === null || before === c.now || faults(c.path, c.now).length ? [] : [{ path: c.path, before, now: c.now }];
     });
-    const said = edits.length && !this.t.part ? usersOf(edits, await this.t.files(), (f) => this.t.read(f)) : "";
+    const said = edits.length && !this.t.part ? usersOf(edits, await this.t.files(), this.brisk()) : "";
     const more = edits.map((e) => unseen(e.path, e.before, e.now, this.shown)).filter((u) => u && !this.told.has(u.replace(/\d+/g, "#")));
     for (const u of more) this.told.add(u.replace(/\d+/g, "#"));
     return [said && `${said}\nChange those that need it.`, ...more].filter(Boolean).map((s) => `\n\n[${s}]`).join("");
@@ -335,7 +337,7 @@ export class Gates {
     // 4. Only some of the tests that use what was changed have run.
     const ran = [...proofs.all.values()].filter((p) => p.at === proofs.rev && p.now).map((p) => p.name);
     if (!this.t.part && !bad.length && ran.length && !this.holds.has("unrun")) {
-      const rest = unrun(code.map((c) => c.path), ran, await this.t.files(), (f) => this.t.read(f));
+      const rest = unrun(code.map((c) => c.path), ran, await this.t.files(), this.brisk());
       const whole = rest && rest.tests.length > 6 ? this.t.known?.() : "", how = whole || rest?.command;
       if (rest && this.once("unrun", 1)) return { told: `You are not done: these tests use what you changed, but have not run since: ${rest.tests.slice(0, 12).join(", ")}${rest.tests.length > 12 ? ` and ${rest.tests.length - 12} more` : ""}. Run them too${how ? `: \`${how}\`` : ""}. Read the output and fix what is wrong in the code.`, said: `Not done yet: ${rest.tests.length === 1 ? "a test that uses" : `${rest.tests.length} tests that use`} the change ${rest.tests.length === 1 ? "has" : "have"} not run.` };
     }

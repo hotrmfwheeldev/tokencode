@@ -19,7 +19,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, async
 const ps = async (script: string) => {
   const p = Bun.spawn(["powershell.exe", "-NoProfile", "-STA", "-Command", `$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type 'using System; using System.Runtime.InteropServices; public class U { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r); [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r); public struct R { public int l, t, r, b; } }'
+Add-Type 'using System; using System.Runtime.InteropServices; public class U { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r); [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r); public struct R { public int l, t, r, b; } }'
 $p = Get-Process -Id ${win.pid}; $h = $p.MainWindowHandle; function At($x, $y) { [IntPtr](($y -shl 16) -bor $x) }
 ${script}`], { stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
@@ -58,6 +58,20 @@ ${shot("window-select")}
   check(memory < 100, "it is lighter than the window with web parts was (100 MB)");
   const [idle] = await use(); await Bun.sleep(5000); const [later] = await use();
   console.log(`ok: doing nothing for 5 seconds took ${Math.round(later - idle)} ms`);
+
+  // "Add project" is the last button of the sidebar here. Windows' own dialog comes up at once, and its choice is sent.
+  const chosen = "C:\\tokencode-new";
+  const took = Number(await ps(`[void](New-Item -ItemType Directory '${chosen}' -Force); [void][U]::SetForegroundWindow($h); $r = New-Object U+R; [void][U]::GetClientRect($h, [ref]$r); $at = At 120 ($r.b - 25)
+[void][U]::PostMessage($h, 0x200, [IntPtr]0, $at); [void][U]::PostMessage($h, 0x201, [IntPtr]1, $at); [void][U]::PostMessage($h, 0x202, [IntPtr]0, $at)
+$t = [Diagnostics.Stopwatch]::StartNew(); function Dialog { [U]::FindWindow($null, 'Choose the project folder') }
+while ($t.ElapsedMilliseconds -lt 15000 -and (Dialog) -eq [IntPtr]::Zero) { Start-Sleep -m 20 }
+$ms = $t.ElapsedMilliseconds; Start-Sleep 2; ${shot("window-folder")}
+[void][U]::SetForegroundWindow((Dialog)); [Windows.Forms.SendKeys]::SendWait('${chosen}'); Start-Sleep -m 700
+for ($i = 0; $i -lt 3 -and (Dialog) -ne [IntPtr]::Zero; $i++) { [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 1 }
+"$ms"`));
+  const added = got.filter((g) => g.startsWith("/project/add ")).map((g) => JSON.parse(g.slice(13)).path);
+  check(took < 5000 && added.length === 1 && added[0].toLowerCase() === chosen.toLowerCase(), `Add project opens the folder dialog after ${took} ms and sends the choice: ${JSON.stringify(added)}`);
+
   tell("approval", { id: 7, command: "rm -rf old", reason: "recursive delete" });
   await Bun.sleep(600);
   await ps("[void]$p.CloseMainWindow()"); await Bun.sleep(1500);

@@ -1198,7 +1198,11 @@ const chatPost = async (path, body) => {
 $("clear").onclick = async () => { if (await chatPost("/chat/new")) $("text").focus(); };
 const onWindows = navigator.platform.startsWith("Win");
 $("add").onclick = () => {
-  if (onWindows) return chatPost("/project/add");
+  if (onWindows) { // its folder dialog takes a moment to come up
+    const b = $("add");
+    b.disabled = true; b.title = "The folder dialog is opening";
+    return chatPost("/project/add").finally(() => { b.disabled = false; b.title = ""; });
+  }
   $("addform").hidden = false;
   $("addpath").focus();
 };

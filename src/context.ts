@@ -97,7 +97,10 @@ export class ContextManager {
 
   addToolResults(results: Array<{ call: { id: string; name: string }; result: { ok: boolean; output: string } }>): void {
     for (const r of results) {
-      const content = r.result.ok ? r.result.output : `ERROR: ${r.result.output}`;
+      let content = r.result.ok ? r.result.output : `ERROR: ${r.result.output}`;
+      // Word for word what stands further up, such as a file that is read again or a test run that says the same: once is enough to read.
+      if (content.length > 1200 && this.msgs.some((m) => m.kind === "tool" && m.msg.content === content))
+        content = `Exactly the same as the earlier ${r.call.name} result further up that begins with "${content.split("\n", 1)[0]!.slice(0, 100)}". Nothing has changed since, so use that one.`;
       this.msgs.push(
         this.store({ role: "tool", tool_call_id: r.call.id, name: r.call.name, content }, "tool")
       );

@@ -24,10 +24,12 @@ const write = (file: string, data: unknown) => {
 export function projects(): string[] {
   return read<string[]>(path.join(base(), "projects.json"), []).filter((p) => fs.existsSync(p));
 }
-export function addProject(root: string): string {
+/** `behind` the one that is open, if it does not open now. */
+export function addProject(root: string, behind = false): string {
   const full = fs.realpathSync(path.resolve(root));
   if (!fs.statSync(full).isDirectory()) throw new Error("not a folder");
-  write(path.join(base(), "projects.json"), [full, ...projects().filter((p) => p !== full)]);
+  const others = projects().filter((p) => p !== full);
+  write(path.join(base(), "projects.json"), behind ? [...others.slice(0, 1), full, ...others.slice(1)] : [full, ...others]);
   return full;
 }
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;

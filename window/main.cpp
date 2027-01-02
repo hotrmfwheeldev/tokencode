@@ -7,6 +7,7 @@
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <wincrypt.h>
 #include <windowsx.h>
 #include <memory>
@@ -504,6 +505,16 @@ static void drawCard(size_t i, float x, float &y, float w) {
   y += 36; C.edge({x, y0, w, y - y0}, c.line, 12); y += 12;
 }
 static void useStart(int code, const string &s) { if (code != 200) return fault(code ? s : "tokencode does not answer."); const J a = J::parse(s); if (a["engine"].has()) N.send("/model", body({{"engine", q(a["engine"].s)}, {"model", q(a["model"].s)}}), orFault()); }
+/** Windows' own folder dialog, opened by this window itself. The server's one starts PowerShell first, which takes seconds while a model fills the memory. */
+static void addFolder() {
+  Ref<IFileOpenDialog> d; Ref<IShellItem> item; DWORD o = 0; PWSTR p = nullptr;
+  const auto add = [](const string &path) { N.send("/project/add", body({{"path", q(path)}}), [](int code, const string &s) { if (code != 200) return fault(code ? s : "tokencode does not answer."); fetch("/chats", chats); }); };
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog, (void **)d.out()))) return add("");
+  d->GetOptions(&o); d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR); d->SetTitle(L"Choose the project folder"); d->SetOkButtonLabel(L"Add project");
+  const HRESULT r = d->Show(win); focusMsg(); if (r == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return; if (FAILED(r)) return add("");
+  if (FAILED(d->GetResult(item.out())) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &p))) return fault("That folder cannot be used as a project.");
+  const string path = U(p); CoTaskMemFree(p); add(path);
+}
 static void addStart() {
   wchar_t f[2048] = L""; OPENFILENAMEW o{}; o.lStructSize = sizeof o; o.hwndOwner = win; o.lpstrFilter = L"Start files\0*.bat;*.cmd\0"; o.lpstrFile = f; o.nMaxFile = 2048; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetOpenFileNameW(&o)) return; close();
@@ -594,7 +605,7 @@ static void sidebar(Box b) {
   const auto row = [&](const char *id, const wstring &t, const char *ic, Fn f, bool go = false, bool off = false) { button(id, {b.x + 10, y, b.w - 20, 34}, t, ic, go ? GO : PLAIN, std::move(f), L"", off); y += 36; };
   row("bench", L"Benchmark", I_GAUGE, [] { modal = BENCH; modalS = {}; kbd.clear(); SetFocus(win); loadBench(); }); if (canBoost) row("boost", L"Free up memory", I_BOLT, openBoost);
   if (engines["web"].has()) { const bool on = (bool)engines["web"]["on"]; button("web", {b.x + 10, y, b.w - 20, 34}, L"Web search", I_GLOBE, PLAIN, [on] { N.send("/web", body({{"on", on ? "false" : "true"}}), [](int code, const string &s) { if (code != 200) fault(s); loadModels(); }); }, L"Lets the model look things up on the internet, with Parallel or Exa. Only search words and the addresses of pages go out."); C.label(on ? L"On" : L"Off", {b.x + 20, y, b.w - 42, 34}, on ? c.accent : c.dim, on ? SmallBold : Small, 2); y += 36; }
-  row("folder", L"Add project", I_FOLDER, [] { N.send("/project/add", "{\"path\":\"\"}", [](int code, const string &s) { if (code != 200 && s != "no project folder was chosen") fault(s); }); });
+  row("folder", L"Add project", I_FOLDER, addFolder);
   if (update.has()) { const bool rdy = (bool)update["ready"]; const wstring t = rdy ? L"Update to " + W(update["ready"].s) : update["part"].has() ? L"Downloading update, " + num(std::floor(update["part"].n * 100), 0) + L"%" : update["busy"] ? L"Checking for updates" : updateAsked ? (update["error"] ? L"Update check failed" : L"Up to date, " + W(update["version"].s)) : L"Check for updates, " + W(update["version"].s);
     row("update", t, I_DOWN, [rdy] { if (!rdy) { N.send("/update/check", "{}", [](int code, const string &s) { if (code != 200) fault(s); else { updateAsked = true; loadUpdate(); } }); return; }
       openAsk("Update tokencode now?", {para(L"It closes, installs the new version and opens again by itself. Your chats and models stay.")}, "Update", [] { N.send("/update", "{}", [](int code, const string &s) { if (code != 200) return fault(s); updating = true; N.quiet = true; whereNote = ". Updating. tokencode opens again by itself."; redraw(); }); }); }, rdy, update["busy"] && !rdy); }

@@ -24,7 +24,7 @@ import * as studio from "./studio";
 import { addLauncher, copyRunning, launcherFor, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
 import { addProject, deleteChat, listChats, loadChat, newId, projects, saveChat } from "./chats";
-import { pickFolder } from "./app";
+import { chooseFolder } from "./app";
 import { benchmark, keep, results, TASKS, type Progress } from "./bench";
 import type { Updater } from "./update";
 import { riskOf } from "./tools/risk";
@@ -333,8 +333,8 @@ export function startGui(ui: WebUI, d: Deps): string {
           ui.now(settledHelper ? "Timing Qwen4 with settings that are new in this version, once" : "Timing Qwen4 with its helper model and other settings, once");
           const t = await tryHelper(fast, m.model, file, { signal, limit: contextLimit() }).catch((e) => { if (signal.aborted) throw e; return null; }), one = (n: number) => n.toFixed(1);
           if (t && !settledHelper) ui.note(t.args.includes("-md") ? `The helper model is used: ${one(t.after.fresh)} tokens/s for new text, ${one(t.before.fresh)} without it.` : `Qwen4 runs without the helper model, which was no help on this computer: ${one(t.before.fresh)} tokens/s for new text.`);
-          if (t && settledHelper) ui.note(t.after.fresh > t.before.fresh * 1.03 || t.after.edit > t.before.edit * 1.03 ? `New settings are quicker. Tokens/s for new text: ${one(t.after.fresh)}, before ${one(t.before.fresh)}. For text that stands in the chat already: ${one(t.after.edit)}, before ${one(t.before.edit)}.` : `The settings stay as they were, as the new ones were no quicker here: ${one(t.before.fresh)} tokens/s for new text.`);
-          if (t?.after.long) ui.note(`Long texts are read at ${rate(t.after.long)} tokens/s${t.before.long && t.after.long > t.before.long * 1.1 ? `, ${rate(t.before.long)} with the settings from before` : ""}.`);
+          if (t && settledHelper) ui.note(t.after.fresh > t.before.fresh * 1.03 || t.after.edit > t.before.edit * 1.03 ? `New settings are quicker. Tokens/s for new text: ${one(t.after.fresh)}, before ${one(t.before.fresh)}. For text that stands in the chat already: ${one(t.after.edit)}, before ${one(t.before.edit)}.` : t.after.long && t.before.long && t.after.long > t.before.long * 1.1 ? `Qwen4 reads more at once now. Writing stays at ${one(t.after.fresh)} tokens/s, ${one(t.before.fresh)} before.` : `The settings stay as they were, as the new ones were no quicker here: ${one(t.before.fresh)} tokens/s for new text.`);
+          if (t?.after.long) ui.note(`Long texts are read at ${rate(t.after.long)} tokens/s${t.before.long && t.after.long > t.before.long * 1.1 ? `, ${rate(t.before.long)} before` : ""}.`);
         }
       } else if (!size && !own) return;
       ui.now(`Loading ${name}`);
@@ -632,14 +632,22 @@ export function startGui(ui: WebUI, d: Deps): string {
         if (m) useFor(m.file, null);
       }
       else if (["/chat/new", "/chat/open", "/chat/delete", "/project/add"].includes(url.pathname)) {
+        const add = url.pathname === "/project/add";
+        let folder = add ? String(body.path ?? "").trim() : "";
+        if (add && !folder) {
+          if (process.platform !== "win32") return new Response("Type a folder path.", { status: 400 });
+          try { folder = await chooseFolder(); } catch (e: any) { return new Response(e.message, { status: 400 }); }
+          if (!folder) return Response.json({ ok: true }); // closed without a choice
+        }
+        if (running && add) {
+          try { ui.note(`${path.basename(addProject(folder, true))} was added to your projects. It can be opened once this task is done.`); } catch (e: any) { return new Response(e.message, { status: 400 }); }
+          return Response.json({ ok: true });
+        }
         if (running) return new Response("Wait for the current task to finish, or press Stop.", { status: 409 });
         running = true; // nothing may start while the project changes
         try {
-          if (url.pathname === "/project/add") {
-            const folder = String(body.path ?? "").trim() || (process.platform === "win32" ? pickFolder() : "");
-            if (!folder) return new Response("Type a folder path.", { status: 400 });
-            await switchTo(addProject(folder));
-          } else if (url.pathname === "/chat/delete") {
+          if (add) await switchTo(addProject(folder));
+          else if (url.pathname === "/chat/delete") {
             deleteChat(String(body.id));
             forget(String(body.id));
             if (body.id === chatId) await switchTo(d.root);

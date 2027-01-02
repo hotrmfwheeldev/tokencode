@@ -2,13 +2,21 @@
 import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 
+const CHOOSE = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose the project folder for tokencode'; if ($d.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost = $true})) -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $d.SelectedPath }";
 export function pickFolder(): string {
   if (process.platform !== "win32") return process.cwd();
-  const script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose the project folder for tokencode'; if ($d.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost = $true})) -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $d.SelectedPath }";
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-STA", "-Command", script], { encoding: "utf8" });
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-STA", "-Command", CHOOSE], { encoding: "utf8" });
   const chosen = r.stdout?.trim();
   if (!chosen) throw new Error("no project folder was chosen");
   return chosen;
+}
+
+/** The same without holding up the page meanwhile. "": closed without a choice. */
+export async function chooseFolder(): Promise<string> {
+  const p = Bun.spawn(["powershell.exe", "-NoProfile", "-STA", "-Command", CHOOSE], { stdin: "ignore", stdout: "pipe", stderr: "pipe" }); // "windowsHide" would hide the dialog too
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  if (!out.trim() && err.trim()) throw new Error(`The folder dialog could not be opened: ${err.trim().split("\n")[0]}`);
+  return out.trim();
 }
 
 /** Started by tokencode-window.exe, which shows the page itself. */

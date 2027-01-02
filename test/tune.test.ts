@@ -106,7 +106,8 @@ const each = [[8, 166], [16, 190], [4, 196], [4, 178], [8, 206]].flatMap(([n, si
 const qwen4: Layout = { ...moe, arch: "qwen4exp", resident: 9419 * MiB, experts: 7512 * MiB, each, words: 273 * MiB, vocab: 248_320, guess: 464 * MiB, lazy: 10.7 * GiB, perToken: 13_350, layers: 40, mtp: true, scores: true };
 const full = { ...free(6.8, 9), ram: 15.7 * GiB };
 /** What the card then holds, by the numbers llama.cpp gave for this file. */
-const held = (a: string[], context: number) => (1634 + 70 + num(a, "--moe-cache-mib") + (a.includes("-ub") ? num(a, "-ub") : 512) * (0.115 + (3.51 * context) / MiB)) * MiB + 13_350 * context + each.slice(num(a, "-ncmoe")).reduce((x, y) => x + y, 0);
+const work = (batch: number, context: number) => Math.max(0.228 * batch, batch * (0.15 + (1.5 * context) / MiB)) + (batch < 4096 ? 32 + (2048 * context) / MiB : 0);
+const held = (a: string[], context: number) => (1634 + 70 + num(a, "--moe-cache-mib") + work(a.includes("-ub") ? num(a, "-ub") : 512, context)) * MiB + 13_350 * context + each.slice(num(a, "-ncmoe")).reduce((x, y) => x + y, 0);
 
 test("before optimizing, an NVIDIA card is filled with experts, but never over its end", () => {
   for (const context of [32768, 98304]) for (const vram of [4.5, 6, 6.8]) {
@@ -115,7 +116,7 @@ test("before optimizing, an NVIDIA card is filled with experts, but never over i
     expect(left).toBeLessThan(1.1 * GiB);
   }
   const args = usual(qwen4, false, full, true, 32768);
-  expect(args.join(" ")).toMatch(/^-ngl 99 -fa on -ncmoe \d+ --moe-cache-mib \d+ --moe-cache-cpu-share 0 -ub 2048 -lm none --cache-ram 512 -ot per_layer_token_embd=CPU$/);
+  expect(args.join(" ")).toMatch(/^-ngl 99 -fa on -ncmoe \d+ --moe-cache-mib \d+ --moe-cache-cpu-share 0 -ub 4096 -b 4096 -lm none --cache-ram 512 -ot per_layer_token_embd=CPU$/);
   expect(num(args, "--moe-cache-mib")).toBeGreaterThan(3500);
   const inMemory = (a: string[]) => each.slice(0, num(a, "-ncmoe")).reduce((x, y) => x + y, 0);
   expect(inMemory(args)).toBeLessThan(7.1 * GiB); // Windows locks no more than half of 15.7 GB
@@ -124,7 +125,7 @@ test("before optimizing, an NVIDIA card is filled with experts, but never over i
   expect(inMemory(short)).toBeLessThan(5 * GiB);
   const tight = usual(qwen4, false, { ...full, memory: 3 * GiB }, true, 32768); // not enough to hold them: a second cache there
   expect(tight).not.toContain("-lm");
-  expect(num(tight, "--moe-cache-host-mib")).toBe(2560);
+  expect(num(tight, "--moe-cache-host-mib")).toBe(2048); // what reading 4096 at once takes in memory is left free
   expect(usual(qwen4, false, { ...full, memory: 1 * GiB }, true, 32768)).not.toContain("--moe-cache-host-mib");
   expect(usual(qwen4, false, { ...full, vram: 1 * GiB }, true, 32768)).toEqual([]);
   expect(usual(qwen4, false, full, false)).toEqual([]);
@@ -137,7 +138,7 @@ test("Qwen4 gets a large context, also when other programs hold the memory", asy
   for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
   // the 2-bit file one size up, with about 6 GB of 16 free: a user got 16k here, and a card that was half empty
   const larger = { ...qwen4, resident: (9419 + 1878) * MiB, experts: 9390 * MiB, each: each.map((x) => x * 1.25), perToken: 20_480, perTokenSmall: 13_350 };
-  const at = (layout: Layout, vram: number, memory: number, limit = Infinity) => { saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 3 } }); return fit(cuda, m, limit, { ...full, vram: vram * GiB, memory: memory * GiB }); };
+  const at = (layout: Layout, vram: number, memory: number, limit = Infinity) => { saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 4 } }); return fit(cuda, m, limit, { ...full, vram: vram * GiB, memory: memory * GiB }); };
   const tight = await at(larger, 6.8, 3.9);
   expect(tight.context).toBeGreaterThanOrEqual(90_000);
   expect(tight.kv).toContain("q8_0");
@@ -156,7 +157,7 @@ test("any context can be typed in, and is weighed before it is used", async () =
   fs.mkdirSync(cudaDir(), { recursive: true });
   for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
   const layout = { ...qwen4, perTokenSmall: 13_600, context: 1024 * K }, free = { ...full, vram: 6.8 * GiB, memory: 9.5 * GiB };
-  const set = (wish?: number) => saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 3 }, wish }), at = async (wish: number | undefined, f = free, x: typeof m & { mmproj?: string } = m, limit = Infinity) => { set(wish); return fit(cuda, x, limit, f); };
+  const set = (wish?: number) => saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 4 }, wish }), at = async (wish: number | undefined, f = free, x: typeof m & { mmproj?: string } = m, limit = Infinity) => { set(wish); return fit(cuda, x, limit, f); };
   const auto = await at(undefined), long = await at(240 * K), most = await at(1024 * K);
   expect(auto.context).toBe(96 * K);
   expect(long.context).toBe(240 * K);
@@ -183,7 +184,7 @@ test("any context can be typed in, and is weighed before it is used", async () =
   expect(await say("96k")).toMatchObject({ fits: true, level: "good" });
   expect(await say("240k")).toMatchObject({ fits: true, level: "slow", context: 240 * K });
   expect((await say("240k"))!.text).toMatch(/^Fits, and takes 3\.\d GB\. Writing would be about \d+% slower .* more than about 100k/);
-  expect((await say("240k"))!.text).toContain("New text would be read about 30% slower"); // batches of 1024 instead of 2048
+  expect((await say("240k"))!.text).toContain("New text would be read about 50% slower"); // batches of 1024 instead of 4096
   expect((await say("96k"))!.text).not.toContain("slower");
   expect(await say("240k", { ...free, memory: 2 * GiB })).toMatchObject({ fits: true, level: "bad" }); // much would come from disk
   expect(await say("800k")).toMatchObject({ fits: false, level: "bad" });
@@ -193,7 +194,7 @@ test("any context can be typed in, and is weighed before it is used", async () =
   fs.rmSync(cudaDir(), { recursive: true });
   // without an NVIDIA card, and for a model that is no mixture of experts
   const plain = { ...m, file: "/nowhere/plain.gguf" }, dense = { ...moe, experts: 0, resident: 5 * GiB, perToken: 40_000, perTokenSmall: 21_000, context: 256 * K };
-  saveSettings(plain.file, { shape: { bytes: m.bytes, layout: dense, v: 3 }, wish: 200 * K });
+  saveSettings(plain.file, { shape: { bytes: m.bytes, layout: dense, v: 4 }, wish: 200 * K });
   const spill = await fit("/nowhere/llama-server", plain, Infinity, free);
   expect(spill).toMatchObject({ context: 200 * K, whole: false });
   expect(spill.kv).toContain("q8_0");
@@ -222,7 +223,7 @@ test("the card is filled by what llama.cpp really left free, and the helper mode
   for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
   fs.writeFileSync(file, "");
   fs.truncateSync(file, helper.SIZE);
-  const fresh = () => { saveSettings(m.file, { shape: { bytes: m.bytes, layout: qwen4, v: 3 }, speed: undefined }); };
+  const fresh = () => { saveSettings(m.file, { shape: { bytes: m.bytes, layout: qwen4, v: 4 }, speed: undefined }); };
   fresh();
   const { context } = await fit(cuda, m, Infinity, full);
   const card = (a: string[]) => held(a, context) + 300 * MiB + (a.includes("-md") ? 310 * MiB : 0), seen: string[][] = [];
@@ -251,22 +252,28 @@ test("long texts are read in larger batches when that is quicker on this card, a
   fs.mkdirSync(cudaDir(), { recursive: true });
   for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
   const batch = (a: string[]) => num(a, "-ub"), seen: string[][] = [];
-  const run = async (gain: number, writing: number, free = full) => {
-    saveSettings(m.file, { shape: { bytes: m.bytes, layout: qwen4, v: 3 }, speed: undefined });
-    return tryHelper(cuda, m, null, { free, signal, trial: async (a) => { seen.push(a); const big = batch(a) === 4096; return { read: 900, long: big ? 1000 * gain : 1000, fresh: big ? 40 * writing : 40, edit: big ? 40 * writing : 40 }; } });
+  // someone who updates from 0.17 reads in steps of 2048, which was timed there
+  const old: any = { args: ["-ngl", "99", "-fa", "on", "-ncmoe", "35", "--moe-cache-mib", "3000", "--moe-cache-cpu-share", "0", "-ub", "2048"], before: base, after: base, at: 1, server: cuda, batches: true, tried: 2 };
+  const run = async (gain: number, writing: number, free = full, speed = old, most = 4096) => {
+    saveSettings(m.file, { shape: { bytes: m.bytes, layout: qwen4, v: 4 }, speed });
+    seen.length = 0;
+    return tryHelper(cuda, m, null, { free, signal, limit: 65536, trial: async (a) => { seen.push(a); const big = batch(a) > 2048; return { read: 900, long: big ? 1000 * gain * (batch(a) > most ? 1.02 : batch(a) / 4096) : 1000, fresh: big ? 40 * writing : 40, edit: big ? 40 * writing : 40 }; } });
   };
   const won = await run(1.25, 0.99);
+  expect(seen.map(batch)).toEqual([2048, 4096, 8192]);
+  expect(batch((await run(1.5, 1, full, old, 8192)).args)).toBe(8192);
+  expect(batch((await run(1.25, 1, full, null)).args)).toBe(4096); // a new model starts there
+  expect(batch(seen[0]!)).toBe(4096);
   expect(won.args.join(" ")).toMatch(/-ub 4096.* -b 4096/);
   expect(won).toMatchObject({ batches: true, after: { long: 1250 }, before: { long: 1000 } });
   expect(won.helper).toBeUndefined(); // still to be timed
   for (const flag of ["-ub", "-b"]) expect(won.args.filter((x) => x === flag)).toHaveLength(1);
   expect(batch((await run(1.25, 0.9)).args)).toBe(2048); // writing would suffer
   expect(batch((await run(1.05, 1)).args)).toBe(2048); // hardly quicker
-  seen.length = 0;
-  expect(batch((await run(1.25, 1, { ...full, vram: 4.6 * GiB })).args)).toBeLessThan(4096);
-  expect(seen.map(batch)).not.toContain(4096); // no room, so it is not tried
+  await run(1.25, 1, { ...full, vram: 4.2 * GiB });
+  expect(seen.map(batch)).not.toContain(8192); // no room, so it is not tried
   // with less free later on, the batches shrink again
-  const less = safe(won.args, { context: 98304, note: "", whole: false, layout: qwen4, args: ["standard"], free: { ...full, vram: 5.2 * GiB }, kv: [] });
+  const less = safe(won.args, { context: 98304, note: "", whole: false, layout: qwen4, args: ["standard"], free: { ...full, vram: 3.6 * GiB }, kv: [] });
   expect(batch(less)).toBeLessThan(4096);
   expect(less).not.toContain("-b");
   fs.rmSync(cudaDir(), { recursive: true });
@@ -277,7 +284,7 @@ test("the processor's share and repeated text are timed once, and kept only if t
   for (const f of [cuda, cudaReady()]) fs.writeFileSync(f, "");
   const share = (a: string[]) => num(a, "--moe-cache-cpu-share"), seen: string[][] = [];
   const run = (gain: number, edit: number, speed?: any) => {
-    saveSettings(m.file, { shape: { bytes: m.bytes, layout: qwen4, v: 3 }, speed });
+    saveSettings(m.file, { shape: { bytes: m.bytes, layout: qwen4, v: 4 }, speed });
     seen.length = 0;
     return tryHelper(cuda, m, null, { free: full, signal, trial: async (a) => { seen.push(a); const w = share(a) ? 30 * gain : 30; return { read: 900, long: 1000, fresh: w, edit: a.includes("ngram-mod") ? w * edit : w }; } });
   };
@@ -311,7 +318,7 @@ test("two engines are raced once, and the quicker is used from then on", async (
 });
 test("nothing better keeps the settings it started with", async () => {
   const m = { ...model, file: "/nowhere/whole.gguf" };
-  saveSettings(m.file, { shape: { bytes: m.bytes, layout: { ...dense, resident: 1e9 }, v: 3 } });
+  saveSettings(m.file, { shape: { bytes: m.bytes, layout: { ...dense, resident: 1e9 }, v: 4 } });
   const r = await optimize("/nowhere/llama-server", m, { signal: new AbortController().signal, trial: async () => base });
   expect(summary(r)).toContain("already the quickest");
 });
@@ -382,7 +389,7 @@ test("results of an older set of trials are used, but offered again", async () =
 
 test("a context in 8 bits is used when it buys clearly more room", async () => {
   const m = { ...model, file: "/nowhere/four.gguf" }, at = async (layout: Layout, f: { vram: number; memory: number }, limit = Infinity) => {
-    saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 3 } });
+    saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 4 } });
     return fit("/nowhere/llama-server", m, limit, f);
   };
   // Qwen4 in 2 bits on a card with 8 GB and a computer with 16 GB, after Windows and other programs
@@ -398,7 +405,7 @@ test("a model works alone for a reason, and the largest ones get a swarm too whe
   const K = 1024, m = { ...model, file: "/nowhere/alone.gguf" }, server = cudaServer() ?? "/nowhere/llama-server";
   const small: Layout = { ...dense, resident: 2.5 * GiB, perToken: 36_864 };
   const ask = async (layout: Layout, vram: number, now: number) => {
-    saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 3 } });
+    saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 4 } });
     const o = await others(server, m, Infinity, { ...free(vram, 9), ram: 16 * GiB }), at = (c: number) => { const r = o.at(c); return r.context < c ? 0 : seatsFor(r.context, r.whole, r.layout?.window); };
     return { can: at(now), why: whyAlone(now, layout.context, at, o.free.vram, o.card(24576)) };
   };

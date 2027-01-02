@@ -36,7 +36,7 @@ export function chooseContext(l: Layout, free: Free, limit = Infinity, cached = 
 }
 
 /** Raise this when `Layout` gains something, so that files are read again. */
-const SHAPE = 3;
+const SHAPE = 4;
 /** How the file uses memory. Reading and measuring take a few seconds, so the answer is kept. */
 async function shape(server: string, m: LocalModel): Promise<Layout> {
   const saved = modelSettings()[m.file]?.shape;
@@ -52,8 +52,8 @@ async function shape(server: string, m: LocalModel): Promise<Layout> {
 
 /** What to make room for. */
 export interface Want { /** tokens read at once */ batch?: number; /** bytes on the card for something else */ spare?: number }
-/** Each batch brings nearly all experts to the card once, so a larger one reads quicker, and takes more of the card. */
-const LARGEST = 4096;
+/** Each batch brings nearly all experts to the card once, so a larger one reads quicker, and takes more of the card. Up to `BATCH` without timing it. */
+const LARGEST = 8192, BATCH = 4096;
 /** Kept free on the card, for what other programs take later. `Free` leaves out 1 GiB, and the rest of that is used here. */
 const KEPT = 0.25 * GiB;
 /** Windows lets a card use half of the memory. One layer over that and llama.cpp looks up every expert the slow way. */
@@ -61,8 +61,15 @@ const lockable = (free: Free) => Math.min(free.memory, (free.ram ?? os.totalmem(
 const MiB = 1024 ** 2;
 /** Bytes on the card besides experts. Until they were seen there, half a GiB covers CUDA and what the file does not tell. */
 const besides = (l: Layout, context: number, batch: number) => (l.card ?? l.resident - l.experts - (l.words ?? 0) + GiB / 2) + l.window + l.perToken * context + working(l, context, batch);
-/** Working memory on the card. Seen with Qwen4: 460 MiB for 32k and batches of 2048, 909 for 96k, 1920 for 240k. While it writes, llama.cpp keeps experts there. */
-const working = (l: Layout, context: number, batch: number) => batch * (l.scores ? 0.115 * MiB + 3.51 * context : 0.25 * MiB);
+/**
+ * Working memory on the card. Seen with Qwen4 at 128k: 453 MiB for batches of 512, 979 for 2048, 1382 for 4096 and 2764 for 8192, and
+ * 499 at 32k and 1569 at 240k for 2048. An NVIDIA card reads lists of cells there; a device without those takes up to 2268 MiB instead
+ * of 1382. While it writes, llama.cpp keeps experts in it.
+ */
+const working = (l: Layout, context: number, batch: number) =>
+  !l.scores ? batch * 0.25 * MiB : batch * Math.max(0.23 * MiB, 0.15 * MiB + 1.5 * context) + (batch < 4096 ? 32 * MiB + 2048 * context : 0);
+/** The same in normal memory: 386 MiB for 2048 at 128k, 771 for 4096. */
+const buffers = (l: Layout, context: number, batch: number) => batch * (l.scores ? 0.125 * MiB + context / 2 : 0.1 * MiB);
 /**
  * What an NVIDIA card does for a model whose experts do not fit on it: every layer runs there, as many experts as can be
  * locked stay in memory, and all that is left of the card is one cache for the busy ones. Replaying which experts Qwen4
@@ -82,10 +89,11 @@ export function usual(l: Layout, whole: boolean, free: Free, cuda: boolean, cont
     const lent = working(l, context, batch) / MiB; // it holds experts too, but for a few layers only, so it should not be most of it
     return cache < lent * 0.75 || cache + lent < least ? null : { batch, away, cache, held };
   };
-  const batches = [LARGEST, 2048, 1024, 512].filter((b) => b <= (want.batch ?? 2048));
+  const batches = [LARGEST, 4096, 2048, 1024, 512].filter((b) => b <= (want.batch ?? BATCH));
   const locked = batches.map((b) => plan(b, lockable(free), 1280)).find(Boolean), p = locked ?? batches.map((b) => plan(b, Infinity, 640)).find(Boolean);
   if (!p) return []; // too tight for this: llama.cpp works it out
-  const over = free.memory - (locked ? p.held : 0), tier = locked ? 0 : Math.floor((Math.min(over, l.experts) / MiB - 512) / 512) * 512;
+  const over = free.memory - (locked ? p.held : 0), more = buffers(l, context, p.batch) - buffers(l, context, 2048);
+  const tier = locked ? 0 : Math.floor((Math.min(over - Math.max(0, more), l.experts) / MiB - 512) / 512) * 512;
   return [...ON_CARD, "-ncmoe", String(p.away), "--moe-cache-mib", String(p.cache), "--moe-cache-cpu-share", "0", ...(p.batch === 512 ? [] : ["-ub", String(p.batch)]), ...(p.batch > 2048 ? ["-b", String(p.batch)] : []), ...(locked ? ["-lm", "none"] : []),
     ...(tier >= 1024 ? ["--moe-cache-host-mib", String(tier)] : []), ...(!locked || over < 2.5 * GiB ? ["--cache-ram", "512"] : []), ...(l.lazy ? ["-ot", "per_layer_token_embd=CPU"] : [])];
 }
@@ -301,7 +309,7 @@ export interface Tuned { args: string[]; before: Speed; after: Speed; at: number
 /** Raise this when `rounds` gains trials worth repeating the work for. */
 const TRIALS = 8;
 /** The same for what is timed by itself at the first load. */
-const TRIED = 2;
+const TRIED = 3;
 export const upToDate = (m: LocalModel, server: string) => !!settled(m, server) && modelSettings()[m.file]!.speed!.trials === TRIALS;
 /** `needs` and `unless` name a setting that must or must not be in use already. */
 export interface Trial { name: string; args: string[]; server?: string; needs?: string; unless?: string; /** use `args` in place of the settings so far */ instead?: boolean; /** is about long texts */ long?: boolean; /** works out the settings from those so far */ build?: (from: string[]) => string[] | null }
@@ -325,13 +333,14 @@ const sharing = (from: string[]): string[] | null => { const i = after(from, "--
 /** Text that stands in the conversation already is written in long steps, such as code that was drafted while thinking. The helper guesses the rest. */
 const reusing = (from: string[]): string[] | null => { const i = after(from, "--spec-type"); return !i ? [...from, "--spec-type", "ngram-mod"] : from[i]!.includes("ngram") ? null : changed(from, i, `${from[i]},ngram-mod`); };
 
-/** Long texts are read at least a tenth quicker, and a usual step is no slower. */
-const readsFaster = (a: Speed, b: Speed) => (a.long ?? 0) > (b.long ?? Infinity) * 1.1 && seconds(a) < seconds(b) * 1.01;
-/** The same settings with the largest batches. null: there is no room, or they are used already. */
+/** Long texts are read at least a tenth quicker, and 4,000 tokens of them save more than a usual step loses. */
+const readsFaster = (a: Speed, b: Speed) => (a.long ?? 0) > (b.long ?? Infinity) * 1.1 && seconds(a) - seconds(b) < 4000 / b.long! - 4000 / a.long!;
+/** The same settings with batches twice as large. null: there is no room, or they are the largest already. */
 const larger = (r: Ready) => (from: string[]): string[] | null => {
-  if (!r.layout || batchOf(from) === LARGEST || !from.includes("-ncmoe") || !from.includes("--moe-cache-mib")) return null;
-  const args = refit([...from.filter((x, i) => x !== "-ub" && from[i - 1] !== "-ub"), "-ub", String(LARGEST)], r, r.layout);
-  return batchOf(args) === LARGEST ? args : null;
+  const batch = batchOf(from) * 2;
+  if (!r.layout || batch > LARGEST || !from.includes("-ncmoe") || !from.includes("--moe-cache-mib")) return null;
+  const args = refit([...from.filter((x, i) => x !== "-ub" && from[i - 1] !== "-ub"), "-ub", String(batch)], r, r.layout);
+  return batchOf(args) === batch ? args : null;
 };
 
 const quicker = (a: Speed, b: Speed): Speed => ({ ...(a.long || b.long ? { long: Math.max(a.long ?? 0, b.long ?? 0) } : {}), read: Math.max(a.read, b.read), fresh: Math.max(a.fresh, b.fresh), edit: Math.max(a.edit, b.edit) });
@@ -439,9 +448,11 @@ export async function tryHelper(server: string, m: LocalModel, file: string | nu
     if (speed && won(speed, best.speed)) best = { args: args!, speed };
   };
   if (file) await go(adding(helper.flags(file), ready)(best.args), (a, b) => seconds(a) < seconds(b) * 0.97);
-  await go(sharing(best.args), (a, b) => seconds(a) < seconds(b) * 0.97);
-  await go(reusing(best.args), (a, b) => seconds(a) < seconds(b) * 0.99 && a.fresh > b.fresh * 0.97);
-  if (!known?.batches) await go(larger(ready)(best.args), readsFaster);
+  if ((known?.tried ?? 0) < 2) { // these were settled before the batches were
+    await go(sharing(best.args), (a, b) => seconds(a) < seconds(b) * 0.97);
+    await go(reusing(best.args), (a, b) => seconds(a) < seconds(b) * 0.99 && a.fresh > b.fresh * 0.97);
+  }
+  for (let last; last !== best; ) await go(larger(ready)((last = best).args), readsFaster); // twice as large for as long as that helps
   const result: Tuned = { ...known, args: best.args, before, after: best.speed, at: Date.now(), server, servers: known?.servers ?? [server], batches: true, tried: TRIED, ...(file || known?.helper ? { helper: true } : {}) };
   saveSettings(m.file, { speed: result });
   return result;

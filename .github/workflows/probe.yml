@@ -4,22 +4,35 @@ on:
     branches: [screen]
 permissions:
   contents: read
-env:
-  GH_TOKEN: ${{ github.token }}
 jobs:
-  folder:
-    runs-on: windows-latest
-    timeout-minutes: 10
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - shell: powershell
-        run: |
-          gh release download --pattern tokencode-setup.exe --dir old
-          Start-Process old\tokencode-setup.exe /S -Wait
-          installer\probe.ps1
+      - run: for i in 1 2 3; do sudo timeout 150 sh -c 'apt-get update && apt-get install -y g++-mingw-w64-x86-64-posix' && exit 0; sleep 5; done; exit 1
+      - run: bash window/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window-exe
+          path: dist/tokencode-window.exe
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: window-exe
+          path: native
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun installer/test-window.ts native\tokencode-window.exe
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: shots
-          path: probe*.png
+          path: window*.png
           if-no-files-found: ignore

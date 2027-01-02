@@ -200,6 +200,13 @@ static class Program {
     foreach (IntPtr h in Windows()) if (!Native.IsIconic(h)) return target = h;
     return target = Native.GetShellWindow();
   }
+  /** The window of the same program behind an untitled popup. Firefox puts an empty one in front now and then. */
+  static IntPtr Behind(IntPtr h) {
+    uint pid, own; if (h == IntPtr.Zero || Title(h) != "") return IntPtr.Zero;
+    Native.GetWindowThreadProcessId(h, out pid);
+    foreach (IntPtr w in Windows()) if (w != h && Title(w) != "" && !IsOwn(w) && !Native.IsIconic(w)) { Native.GetWindowThreadProcessId(w, out own); if (own == pid) return w; }
+    return IntPtr.Zero;
+  }
   static IntPtr Match(string words) {
     string w = words.Trim().ToLowerInvariant();
     if (w == "") return IntPtr.Zero;
@@ -318,7 +325,8 @@ static class Program {
     bool whole = Str(q, "whole") == "True";
     IntPtr h = Target(); Activate(h);
     if (Has(q, "settle")) Settle(Bounds(h), (int)Num(q, "settle", 600), (int)Num(q, "quiet", 90));
-    h = Target();
+    h = Target(); IntPtr b = Behind(h);
+    if (b != IntPtr.Zero) { List<AutomationElement> c = Controls(h, true); if (c == null || c.Count == 0) { Activate(b); h = b; } }
     view = Bounds(whole ? IntPtr.Zero : h);
     r["title"] = Title(h); r["app"] = App(h);
     List<string> others = new List<string>();
@@ -425,9 +433,17 @@ static class Program {
   /** The control with this name in the front window: 0 if there is none yet. What is further down a page is brought into view. */
   /** `field`: to type into, so a field comes before a button of the same name. Otherwise the button does. */
   static int Find(string name, bool field, Dictionary<string, object> r) {
+    IntPtr h = Target(), b = Behind(h); int n = FindIn(h, name, field, r);
+    if (n != 0 || b == IntPtr.Zero) { missed = null; return n; }
+    if (missed == null || missedIn != h) { missed = Stopwatch.StartNew(); missedIn = h; }
+    if (missed.ElapsedMilliseconds < 900) return 0; // a menu that is just opening closes when the window behind it is activated
+    missed = null; return FindIn(b, name, field, r);
+  }
+  static Stopwatch missed; static IntPtr missedIn;
+  static int FindIn(IntPtr h, string name, bool field, Dictionary<string, object> r) {
     string want = System.Text.RegularExpressions.Regex.Replace(name, "\\s+", " ").Trim().ToLowerInvariant();
     if (want == "") throw new Problem("needs the name of a control");
-    string[] words = want.Split(' '); IntPtr h = Target(); Activate(h); Rectangle limit = Bounds(h);
+    string[] words = want.Split(' '); Activate(h); Rectangle limit = Bounds(h);
     foreach (bool visible in new[] { true, false }) {
       List<AutomationElement> all = Controls(h, visible), best = new List<AutomationElement>(); int rank = 99;
       if (all == null) continue;

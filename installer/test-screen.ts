@@ -69,6 +69,7 @@ for (const app of ["edge", "firefox"]) {
   r = await act(`${app}: tokencode's own page`, [{ do: "open", url: url.replace("/?", "/own?"), app }, { do: "click", name: "Allow it", ms: 1500 }]);
   check(`${app}: its own page is not touched`, !pressed.includes("allowed"), r.output.slice(0, 600));
   r = await go(`${app}: look`, "screen_look", {});
+  if (app === "firefox") console.log(r.output.slice(0, 300));
   if (r.meta?.screen) fs.writeFileSync(`screen-${app}.jpg`, Buffer.from(r.meta.screen.split(",")[1]!, "base64"));
   spawnSync("taskkill", ["/f", "/im", app === "edge" ? "msedge.exe" : "firefox.exe"]);
 }

@@ -41,7 +41,8 @@ ${shot("window-select")}
 [Windows.Forms.Clipboard]::Clear(); [Windows.Forms.SendKeys]::SendWait('^c'); Start-Sleep -m 500; [Windows.Forms.Clipboard]::GetText()`);
   check(copied === SAID, `text can be selected and copied: "${copied}"`);
   await ps(`[void][U]::SetForegroundWindow($h); [Windows.Forms.SendKeys]::SendWait('hello there'); Start-Sleep -m 300; [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 1`);
-  check(got.includes('/send {"text":"hello there","images":[]}'), "typing and Enter send a message");
+  const sent = got.filter((g) => g.startsWith("/send ")).map((g) => JSON.parse(g.slice(6)));
+  check(sent.length === 1 && sent[0].text === "hello there" && !sent[0].images.length && sent[0].persistent === false, `typing and Enter send a message: ${JSON.stringify(sent)}`);
 
   // What a reply costs: 600 pieces of text at 60 a second, as from a quick model
   const use = async () => (await ps('"$($p.TotalProcessorTime.TotalMilliseconds) $([int]($p.PrivateMemorySize64 / 1MB))"')).split(" ").map(Number) as [number, number];

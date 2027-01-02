@@ -262,7 +262,7 @@ export class Gates {
     // 2. Checks that ran before the last change are run again, without asking the model.
     const due = this.t.part ? [] : [...proofs.all.values()].reverse().filter((p) => p.at !== proofs.rev);
     let left = WAIT;
-    for (const p of bad.length || !code.length ? [] : due.filter((p) => p.again).slice(0, 3)) {
+    for (const p of bad.length || !code.length ? [] : due.filter((p) => p.again && (p.now || p.green)).slice(0, 3)) {
       if ((left -= p.ms) < 0) break;
       const r = await this.t.run(p.args);
       if (typeof r.meta?.exitCode === "number") { this.ranAt = this.edits; this.note(p.args, r.meta.timedOut ? null : r.meta.exitCode, Number(r.meta.ms ?? p.ms), r.output, proofs.rev, !!r.meta.timedOut); }
@@ -287,7 +287,7 @@ export class Gates {
 
     // 4. Changed since anything was run. The engine cannot know how, so the model has to.
     if (!this.t.part && code.length && this.ranAt < this.edits) {
-      const stale = [...proofs.all.values()].reverse().find((p) => p.at !== proofs.rev), known = stale?.name ?? (level ? this.t.known?.() : "");
+      const stale = [...proofs.all.values()].reverse().find((p) => p.at !== proofs.rev && (p.now || p.green)), known = stale?.name ?? (level ? this.t.known?.() : "");
       if (known && this.once("unchecked", 1)) return { told: `You changed files and have not checked them since. Run \`${known}\` now, read the real output and fix what is wrong. If that is not possible here, say why in your reply.`, said: `Not done yet: \`${known}\` has not run since the last change.` };
     }
     return null;

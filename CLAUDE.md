@@ -143,8 +143,16 @@ See README.md for features.
   tuned llama.cpp wrote 76 and Strata 95 (pepitedata.com). RTX 4060 laptops with 32 and 64 GB: 1,900 to 2,400 reading, but 17 to 25 GiB of memory with larger
   files. Nobody reported 16 GB with an 8 GB card. MIT license. It would be one more engine and a download of about 24 GB, so the user decides.
 - "47% better at coding" (a video about Modulator, PathGuided): Qwen4 at full precision finished 38% of 28 jobs, 56% with checks and a review by the same
-  model in a fresh session, 50 minutes each. 48 of 51 bugs had passed the project's tests, hence the words of `CHECK`. Taken from it as well: an edit
-  that misses its place shows the lines that stand there (`aimed()`). A review in a new session is not built: with one slot the chat is read again after it.
+  model in a fresh session, 50 minutes each. 48 of 51 bugs had passed the project's tests. Taken from it as well: an edit
+  that misses its place shows the lines that stand there (`aimed()`).
+- The owner asked for our own version of it (0.19, `NOTICE`). `src/gates.ts` decides whether "done" is true, `open()` in `runTurn` asks it, `src/review.ts` is
+  the look in a fresh chat (extra high once, ultra twice). Rules that hold: a gate speaks only when something is wrong, each only a few times, and a task never
+  ends in an endless hold (`Gates.open` tells the user what is left). tokencode repeats a command by itself only if the model ran exactly it before and
+  `checkIn()` knows it as a check. What was wrong before the task is not held against it (`looseEnds()` is compared with the state before).
+  A swarm's agent answers only for its own files.
+- The look: `aside()` in `recall.ts` saves the chat's state, lets the second chat run and loads it again, as there is one slot. If a long chat cannot be saved there is
+  no look. Findings that name a file or line which does not exist are dropped, and the first chat is told to check each. Whoever looks gets read tools and the shell, and files that its commands changed are put back.
+- Seen with the 1.5B coding model: its whole reply was an `edit_file` call in a fence, so nothing ran and the task ended. `SHOWN` now asks for the call.
 - Files with Windows line endings: until 0.18.1 every edit over several lines failed in them, as models write `\n` alone. `edit_file` now works without
   the `\r` and puts them back, and `read_file` leaves them out.
 - Reading less: `read_file` shows a file of more than 24,000 letters by its beginning and its declarations, unless a range is asked for, and a

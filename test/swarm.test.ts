@@ -421,3 +421,29 @@ test("a plan that cannot be read is asked for again, once", async () => {
     expect([plans, of("team").length]).toEqual([2, 1]);
   });
 });
+
+test("over the real server: at extra high a second chat looks at the work, and the first one fixes what it found", async () => {
+  const car = "export const car = 1;\nexport const wheels = () => car * 4;\nexport const doors = () => car * 5;\n", kinds: string[] = [], write = (id: string, content: string) => [{ tool: { index: 0, id, name: "edit_file", args: JSON.stringify({ path: "src/car.ts", content }) } }, { finish: "tool_calls" }], say = (content: string) => [{ content }, { finish: "stop" }];
+  let main = 0, other = 0, fixed = false;
+  await withEngine((body: any) => {
+    const fresh = JSON.stringify(body.messages).includes("with fresh eyes. Somebody else did it");
+    kinds.push(fresh ? (body.response_format ? "list" : "look") : "work");
+    if (body.response_format) return say(JSON.stringify({ findings: [{ file: "src/car.ts", line: "export const doors = () => car * 5;", problem: "A car has four doors, and this gives five.", kind: "wrong", seen: false }] }));
+    if (fresh) return ++other === 1 ? write("x", "export const broken = 1;\n") : say("The doors are wrong.");
+    if (body.messages.at(-1).content.includes("has not seen this chat")) { fixed = true; return write("b", car.replace("5", "4")); }
+    return ++main === 1 ? write("a", car) : say(fixed ? "A car with four doors." : "Done.");
+  }, { verify: "" }, async (h) => {
+    fs.rmSync(path.join(h.root, "package.json"), { force: true }); // no check of its own to ask for
+    const s = serve(h);
+    Object.assign(h.cfg, { thinks: { off: true, efforts: ["low", "medium", "high", "xhigh"] }, thinking: "extra high", seats: { can: 1, on: 1 } });
+    expect((await s.post("/send", { text: "add a car with four doors" })).status).toBe(200);
+    await s.until(() => s.events.some((e) => JSON.stringify(e).includes("A car with four doors.")));
+    expect(kinds.join(" ")).toMatch(/^(work ){2,3}look look list work work$/);
+    expect(fs.readFileSync(path.join(h.root, "src/car.ts"), "utf8")).toBe(car.replace("5", "4"));
+    const told = JSON.stringify(s.events);
+    expect(told).toContain("with fresh eyes");
+    expect(told).toContain("this gives five");
+    expect(told).not.toContain("The doors are wrong."); // what the second chat says stays there
+    expect(JSON.stringify(h.ctxMgr.messages())).not.toContain("Somebody else did it");
+  });
+});

@@ -118,6 +118,10 @@ describe("the end of a task", () => {
     expect((await t.g.finish())!.told).toContain("failed before your work already");
     t.edit("a.js", "export const a = 3;\n");
     expect(await t.g.finish()).toBe(null);
+    // and the next task not at all
+    t.next(); t.ran.length = 0; t.edit("a.js", "export const a = 4;\n");
+    expect(await t.g.finish()).toBe(null);
+    expect(t.ran).toEqual([]);
   });
   test("a command that does more than check is left to the model", async () => {
     const t = project();

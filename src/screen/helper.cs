@@ -67,6 +67,12 @@ static class Program {
   class Problem : Exception { public Problem(string m) : base(m) { } }
 
   [STAThread]
+  static volatile bool Closing;
+  static readonly System.Collections.Concurrent.BlockingCollection<string> Lines = new System.Collections.Concurrent.BlockingCollection<string>();
+  /** Waits, unless the user stops it or takes the mouse. */
+  static void Rest(int ms) {
+    for (Stopwatch t = Stopwatch.StartNew(); t.ElapsedMilliseconds < ms && !Closing; Thread.Sleep((int)Math.Max(1, Math.Min(20, ms - t.ElapsedMilliseconds)))) if (ms > 100) CheckUser();
+  }
   static void Main() {
     // Without this, Windows reports scaled coordinates and clicks miss on high-DPI screens.
     try { if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetProcessDPIAware(); }
@@ -76,8 +82,11 @@ static class Program {
     StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true, NewLine = "\n" };
     Native.GetCursorPos(out mark);
     try { Native.timeBeginPeriod(1); } catch (Exception) { } // or a pause of 1 ms takes up to 16
-    string line;
-    while ((line = input.ReadLine()) != null) {
+    // Read on a thread of its own, so that a key that is being held is let go as soon as the user presses Stop.
+    Thread reader = new Thread(delegate() { string l; while ((l = input.ReadLine()) != null) Lines.Add(l); Closing = true; Lines.CompleteAdding(); });
+    reader.IsBackground = true; reader.Start();
+    foreach (string line in Lines.GetConsumingEnumerable()) {
+      if (Closing) break;
       if (line.Trim() == "") continue;
       Dictionary<string, object> reply = new Dictionary<string, object>();
       try {
@@ -105,7 +114,7 @@ static class Program {
       case "resolve": CheckUser(); Resolve(q, r); return;
       case "open": CheckUser(); if (Str(q, "url") != "") Visit(Str(q, "url"), Str(q, "app"), r); else Open(Str(q, "app"), r); Mark(); return;
       case "prime": foreach (IntPtr w in Windows()) if (IsBrowser(w)) Prime(w); return;
-      case "find": CheckUser(); r["found"] = Find(Str(q, "name"), r); return;
+      case "find": CheckUser(); r["found"] = Find(Str(q, "name"), Str(q, "field") == "True", r); return;
       case "focus": {
         CheckUser();
         IntPtr h = Match(Str(q, "window"));
@@ -119,13 +128,13 @@ static class Program {
       case "click": {
         Point p = At(q, "x", "y"); Own(p);
         List<ushort> mods = Mods(Str(q, "mods"));
-        Native.SetCursorPos(p.X, p.Y); Thread.Sleep(15);
+        Native.SetCursorPos(p.X, p.Y); Thread.Sleep(15); Mark();
         foreach (ushort m in mods) Key(m, false);
         try {
           uint down = 0x2, up = 0x4;
           if (Str(q, "button") == "right") { down = 0x8; up = 0x10; }
           if (Str(q, "button") == "middle") { down = 0x20; up = 0x40; }
-          for (int i = 0; i < Math.Max(1, Math.Min(3, (int)Num(q, "count", 1))); i++) { Mouse(down, 0); Mouse(up, 0); Thread.Sleep(20); }
+          for (int i = 0; i < Math.Max(1, Math.Min(200, (int)Num(q, "count", 1))) && !Closing; i++) { CheckUser(); Mouse(down, 0); Mouse(up, 0); Thread.Sleep(20); }
         } finally { mods.Reverse(); foreach (ushort m in mods) Key(m, true); }
         break;
       }
@@ -145,7 +154,7 @@ static class Program {
         Mouse(Str(q, "axis") == "x" ? 0x1000u : 0x800u, (int)(Num(q, "amount", -3) * 120)); break;
       }
       case "type": Write(Str(q, "text")); break;
-      case "key": for (int i = 0; i < Math.Max(1, Math.Min(200, (int)Num(q, "times", 1))); i++) { Chord(Str(q, "keys")); Thread.Sleep(12); } break;
+      case "key": for (int i = 0; i < Math.Max(1, Math.Min(200, (int)Num(q, "times", 1))) && !Closing; i++) { Chord(Str(q, "keys"), (int)Math.Max(10, Math.Min(10000, Num(q, "hold", 10)))); Thread.Sleep(12); } break;
       default: throw new Problem("unknown action " + op);
     }
     Mark();
@@ -414,20 +423,22 @@ static class Program {
     return list;
   }
   /** The control with this name in the front window: 0 if there is none yet. What is further down a page is brought into view. */
-  static int Find(string name, Dictionary<string, object> r) {
+  /** `field`: to type into, so a field comes before a button of the same name. Otherwise the button does. */
+  static int Find(string name, bool field, Dictionary<string, object> r) {
     string want = System.Text.RegularExpressions.Regex.Replace(name, "\\s+", " ").Trim().ToLowerInvariant();
     if (want == "") throw new Problem("needs the name of a control");
-    IntPtr h = Target(); Activate(h); Rectangle limit = Bounds(h);
+    string[] words = want.Split(' '); IntPtr h = Target(); Activate(h); Rectangle limit = Bounds(h);
     foreach (bool visible in new[] { true, false }) {
       List<AutomationElement> all = Controls(h, visible), best = new List<AutomationElement>(); int rank = 99;
       if (all == null) continue;
       foreach (AutomationElement e in all) {
         AutomationElement.AutomationElementInformation i = e.Cached; string kind = Kind(i), n = Text(i).ToLowerInvariant();
-        bool useful = Array.IndexOf(Useful, kind) >= 0 && kind != "Document";
+        bool edit = kind == "Edit" || kind == "ComboBox" || kind == "Document", useful = Array.IndexOf(Useful, kind) >= 0 && (field || kind != "Document");
         if (n == "" || !i.IsEnabled || (!useful && kind != "Text") || (visible && !limit.IntersectsWith(Place(i)))) continue;
-        int k = n == want ? 0 : n.StartsWith(want, StringComparison.Ordinal) ? 2 : n.Contains(want) ? 4 : 99;
+        int k = n == want ? 0 : n.StartsWith(want, StringComparison.Ordinal) ? 2 : n.Contains(want) ? 4 : words.Length > 1 && Array.TrueForAll(words, delegate(string w) { return n.Contains(w); }) ? 6 : 99;
         if (k == 99) continue;
-        if (!useful) k++;
+        if (!useful || (edit && !field)) k++;
+        if (field && !edit) k += 20;
         if (k < rank) { rank = k; best.Clear(); }
         if (k == rank) best.Add(e);
       }
@@ -512,7 +523,7 @@ static class Program {
     }
     return keys;
   }
-  static void Chord(string s) {
+  static void Chord(string s, int ms) {
     List<ushort> keys = new List<ushort>();
     foreach (string part in s.Trim().ToLowerInvariant().Split('+')) {
       string p = part.Trim(); ushort vk; int f;
@@ -525,7 +536,7 @@ static class Program {
       } else throw new Problem("unknown key \"" + p + "\" in \"" + s + "\"");
     }
     int down = 0;
-    try { foreach (ushort k in keys) { Key(k, false); down++; } Thread.Sleep(10); }
+    try { foreach (ushort k in keys) { Key(k, false); down++; } Rest(ms); }
     finally { while (down-- > 0) Key(keys[down], true); } // never leave a key held
   }
 }

@@ -66,7 +66,7 @@ function toolTarget(def: ToolDef | null, parsed: any): string {
     case "run_shell":
       return String(parsed?.command ?? "").slice(0, 60);
     case "screen_do":
-      return Array.isArray(parsed?.steps) ? parsed.steps.map((s: any) => [s?.do, s?.app ?? s?.window ?? s?.keys ?? (s?.text ? JSON.stringify(String(s.text).slice(0, 20)) : "")].filter(Boolean).join(" ")).join(", ").slice(0, 120) : "";
+      return Array.isArray(parsed?.steps) ? parsed.steps.map((s: any) => (typeof s === "string" ? s : [s?.do, s?.app ?? s?.name ?? s?.keys ?? ""].filter(Boolean).join(" "))).join(", ").slice(0, 160) : "";
     case "search_web":
       return String(parsed?.query ?? "").slice(0, 80);
     case "read_page":

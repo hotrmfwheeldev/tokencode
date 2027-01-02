@@ -4,6 +4,7 @@ import path from "node:path";
 import { startGui, WebUI } from "../src/gui";
 import { isLocal, judge, ScreenControl } from "../src/screen";
 import type { ScreenDriver } from "../src/screen/driver";
+import { readSteps } from "../src/screen/steps";
 import { fileUrl, roughCutTool, speech } from "../src/tools/cut";
 import { makeEngine, rmTree, type EngineHandle } from "./helpers";
 
@@ -207,3 +208,16 @@ test.skipIf(!Bun.which("ffmpeg") || !Bun.which("ffprobe"))("rough_cut removes si
     expect(fs.readdirSync(h.root).some((f) => f.includes("filter"))).toBe(false);
   });
 }, 30_000);
+
+test("steps are read as plain sentences, and nothing is done when one is not clear", async () => {
+  const of = (...steps: string[]) => (readSteps(steps) as any).steps;
+  expect(of("open https://shop.com in Firefox", 'type "green tea" into search box and press enter', 'click "Save and open" and press ctrl-s')).toEqual([{ do: "open", url: "https://shop.com", app: "Firefox" }, { do: "type", text: "green tea\n", name: "search" }, { do: "click", name: "Save and open" }, { do: "key", keys: "ctrl+s" }]);
+  expect(of('type "say \\"hi\\", then into the box"', "1. click [12]", "right-click at 300, 450", 'press "Save"', "press down arrow x5")).toEqual([{ do: "type", text: 'say "hi", then into the box' }, { do: "click", id: 12 }, { do: "click", x: 300, y: 450, button: "right" }, { do: "click", name: "Save" }, { do: "key", keys: "down", times: 5 }]);
+  expect(of("open Paint.NET", 'fill "Email" with "a@b.c"', "hold w for 2 seconds", 'click "+1" 20 times', "scroll down 3", "look at the screen")).toEqual([{ do: "open", app: "Paint.NET" }, { do: "type", text: "a@b.c", clear: true, name: "Email" }, { do: "key", keys: "w", hold: 2000 }, { do: "click", name: "+1", count: 20 }, { do: "scroll", amount: -3 }]);
+  await setup([[{ steps: ["open notepad", "click the first result"] }]], async (h, d, s) => {
+    await s.enable();
+    await h.agent.runTurn("go", h.ctxMgr);
+    expect(lastTool(h)).toContain('Nothing was done: the step "click the first result" is not clear');
+    expect(d.ops).not.toContain("open");
+  });
+});

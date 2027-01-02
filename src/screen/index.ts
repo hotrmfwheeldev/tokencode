@@ -10,11 +10,12 @@ import type { Config, ToolContext, ToolDef, ToolResult } from "../types";
 import type { ToolRegistry } from "../tools";
 import { riskOf } from "../tools/risk";
 import { roughCutTool } from "../tools/cut";
+import { readSteps } from "./steps";
 import { buildHelper, HelperDriver, type ScreenDriver } from "./driver";
 
 export interface Step {
   do: string; id?: number; x?: number; y?: number; to_x?: number; to_y?: number; button?: string; count?: number; mods?: string;
-  text?: string; keys?: string; times?: number; amount?: number; axis?: string; app?: string; window?: string; ms?: number;
+  text?: string; keys?: string; times?: number; /** ms to keep the keys down */ hold?: number; amount?: number; axis?: string; app?: string; window?: string; ms?: number;
   /** a control by what it says */ name?: string; url?: string; /** empty the field before typing */ clear?: boolean;
 }
 interface Info { title?: string; app?: string; name?: string; kind?: string; own?: boolean; password?: boolean }
@@ -138,35 +139,18 @@ export class ScreenControl {
     return {
       name: "screen_do",
       description:
-        "Use any Windows app or web page. Plan the whole task and give ALL its steps in ONE call, also for pages that open on the way: a name is waited for. Example for \"buy green tea in Firefox\":\n" +
-        '{"steps":[{"do":"open","url":"https://shop.com","app":"firefox"},{"do":"type","name":"Search","text":"green tea\\n"},{"do":"click","name":"Green tea 100 g"},{"do":"click","name":"Add to basket"}]}\n' +
-        'Steps: open {app} or {url, app: the browser}; click {name}, or {id}, or {x,y}, with button, count:2 or mods:"ctrl" if needed; type {text, name: the field, clear:true to empty it first}, \\n presses Enter; key {keys:"ctrl+s", times}; scroll {amount:-3}; drag {x,y,to_x,to_y}; focus {window}; wait_for {text}. ' +
-        "name is the text on the button, link or field: take it from the last screen, or write what it most likely says. Use x,y only for what has no name, from the last picture. You get the new screen back, so never wait or look just to see what happened. If a name was not found, the answer lists what is there: go on from it. Files and commands are quicker with the other tools.",
+        "Use any Windows app or web page with mouse and keyboard. Write the WHOLE task as a list of steps in one call. They run one after the other and what you name is waited for, so also write the steps for pages and dialogs that you have not seen yet.\n" +
+        'Example for "buy green tea in Firefox": {"steps":["open https://shop.com in firefox","type \\"green tea\\" into \\"Search\\"","press enter","click \\"Green tea 100 g\\"","click \\"Add to basket\\""]}\n' +
+        'Steps: open APP; open URL in BROWSER; click "TEXT ON IT" (or click [id], click at x,y; also double-click, right-click, click "+1" 20 times); type "TEXT" into "FIELD"; clear "FIELD"; press ctrl+s; hold w for 2 seconds; scroll down 5; drag x,y to x,y; switch to "WINDOW"; wait for "TEXT".\n' +
+        "TEXT ON IT is what the button, link or field says: take it from the last screen, or write what it most likely says. Use x,y only for what has no name, from the last picture. You get the new screen at the end, so never wait or look just to see what happened. If a step fails you are told what is on the screen: go on from there. Files and commands are quicker with the other tools.",
       kind: "write",
-      parameters: {
-        type: "object",
-        properties: {
-          steps: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                do: { type: "string", enum: ["open", "focus", "click", "move", "drag", "type", "key", "scroll", "wait_for", "wait"] },
-                app: { type: "string" }, url: { type: "string" }, window: { type: "string" }, name: { type: "string" }, clear: { type: "boolean" }, id: { type: "integer" }, x: { type: "number" }, y: { type: "number" }, to_x: { type: "number" }, to_y: { type: "number" },
-                button: { type: "string", enum: ["left", "right", "middle"] }, count: { type: "integer" }, mods: { type: "string" },
-                text: { type: "string" }, keys: { type: "string" }, times: { type: "integer" }, amount: { type: "number" }, axis: { type: "string", enum: ["x", "y"] }, ms: { type: "integer" },
-              },
-              required: ["do"],
-            },
-          },
-        },
-        required: ["steps"],
-      },
+      parameters: { type: "object", properties: { steps: { type: "array", items: { type: "string" }, description: "All steps of the task, in order" } }, required: ["steps"] },
       run: async (args: any, ctx): Promise<ToolResult> => {
         if (!this.driver) return { ok: false, output: "screen control is off" };
         this.checkLocal();
-        const steps: Step[] = Array.isArray(args.steps) ? args.steps.slice(0, 60) : [];
-        if (!steps.length) return { ok: false, output: "screen_do requires `steps`, a list of actions" };
+        const read = readSteps(args.steps);
+        if ("error" in read) return { ok: false, output: read.error || "screen_do requires `steps`, a list of sentences" };
+        const { steps } = read;
         const log: string[] = [];
         let failed = "";
         try {
@@ -198,10 +182,10 @@ export class ScreenControl {
   }
 
   /** The id of the control with this name, as soon as there is one. */
-  private async find(name: string, ms: number, ctx: ToolContext): Promise<number> {
+  private async find(name: string, ms: number, ctx: ToolContext, field = false): Promise<number> {
     const end = Date.now() + Math.min(60_000, ms);
     for (;;) {
-      const r = await this.driver!.call("find", { name }, ctx.signal);
+      const r = await this.driver!.call("find", { name, field }, ctx.signal);
       if (r.found) return r.found;
       if (Date.now() > end) throw new Error(`there is no control called "${name}"`);
       await new Promise((done) => setTimeout(done, 120));
@@ -222,7 +206,7 @@ export class ScreenControl {
         await new Promise((r) => setTimeout(r, 200));
       }
     }
-    if (s.name && s.id === undefined && (s.do === "click" || s.do === "type")) s = { ...s, id: await this.find(s.name, s.ms ?? 6000, ctx) };
+    if (s.name && s.id === undefined && ["click", "type", "move"].includes(s.do)) s = { ...s, id: await this.find(s.name, s.ms ?? 6000, ctx, s.do === "type") };
     if (s.do === "type" && (s.id !== undefined || s.x !== undefined)) {
       await this.step({ do: "click", id: s.id, x: s.x, y: s.y }, ctx);
       if (s.clear) for (const keys of s.text ? ["ctrl+a"] : ["ctrl+a", "delete"]) await this.step({ do: "key", keys }, ctx);

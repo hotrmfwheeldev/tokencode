@@ -18,7 +18,7 @@ async function go(what: string, tool: string, args: object) {
   console.log(`${String(Math.round(performance.now() - t)).padStart(6)} ms  ${what}: ${r.output.length} letters${r.meta?.screen ? `, picture ${Math.round((r.meta.screen.length * 0.75) / 1024)} KB` : ""}${r.ok ? "" : ", FAILED"}`);
   return r as { ok: boolean; output: string; meta?: { screen?: string } };
 }
-const act = (what: string, steps: Step[]) => go(what, "screen_do", { steps });
+const act = (what: string, steps: (Step | string)[]) => go(what, "screen_do", { steps });
 
 // no welcome pages on this machine
 for (const [k, n, t, v] of [["Microsoft\\Edge", "HideFirstRunExperience", "REG_DWORD", "1"], ["Mozilla\\Firefox", "OverrideFirstRunPage", "REG_SZ", ""], ["Mozilla\\Firefox", "SkipTermsOfUse", "REG_DWORD", "1"], ["Mozilla\\Firefox", "DontCheckDefaultBrowser", "REG_DWORD", "1"], ["Mozilla\\Firefox", "DisableTelemetry", "REG_DWORD", "1"]] as const) reg(`HKLM\\SOFTWARE\\Policies\\${k}`, n, t, v);
@@ -29,6 +29,7 @@ const site = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
   const u = new URL(req.url);
   if (u.pathname === "/did") return void (pressed += `${decodeURIComponent(u.search.slice(1))};`), new Response("ok");
   if (u.pathname === "/own") return new Response(`<!doctype html><title>tokencode control: test</title><button onclick="fetch('/did?allowed')">Allow it</button>`, { headers: { "content-type": "text/html" } });
+  if (u.pathname === "/game") return new Response(`<!doctype html><title>Game test</title><button onclick="n++">Score</button><button onclick="fetch('/did?held '+Math.round(held)+' clicks '+n)">Report</button><script>let n=0,held=0,since=0;addEventListener('keydown',e=>{if(!e.repeat)since=performance.now()});addEventListener('keyup',()=>held=performance.now()-since)</script>`, { headers: { "content-type": "text/html" } });
   await Bun.sleep(1200); // a site that takes a moment
   return new Response(shop, { headers: { "content-type": "text/html" } });
 } });
@@ -48,11 +49,21 @@ check("a look lists everything and has a picture", /MenuItem "File"/.test(r.outp
 for (const app of ["edge", "firefox"]) {
   pressed = "";
   const url = `http://127.0.0.1:${site.port}/?${app}`;
-  r = await act(`${app}: open a page, search, choose, in one call`, [{ do: "open", url, app }, { do: "type", name: "Search products", text: "green tea", clear: true }, { do: "click", name: "Search" }, { do: "click", name: "Product 3" }]);
-  check(`${app}: all four steps worked`, r.ok && pressed === "chose 3 green tea;", `${pressed}\n${r.output.slice(0, 2500)}`);
+  r = await act(`${app}: open a page, search, choose, in one call`, [`open ${url} in ${app}`, 'clear "Search products"', 'type "green tea" into the search box', 'click "Search"', "click Product 3"]);
+  check(`${app}: all steps worked`, r.ok && pressed === "chose 3 green tea;", `${pressed}\n${r.output.slice(0, 2500)}`);
   check(`${app}: shows what is in a field and never a password`, r.output.includes('"Search products" = "green tea"') && !r.output.includes("hunter2"), r.output.slice(0, 2500));
-  r = await act(`${app}: a button far down the page`, [{ do: "click", name: "Load more" }]);
+  r = await act(`${app}: a button far down the page`, ['click the "Load more" button']);
   check(`${app}: it was pressed`, pressed.endsWith("bottom;"), `${pressed}\n${r.output.slice(0, 1500)}`);
+  r = await act(`${app}: a game, with keys that are held and many clicks`, [`open ${url.replace("/?", "/game?")} in ${app}`, 'click "Score"', "hold d for 1 second", 'click "Score" 20 times', 'click "Report"']);
+  const [, held, clicks] = pressed.match(/held (\d+) clicks (\d+);/) ?? [];
+  check(`${app}: the key was held for a second and every click counted`, +held! > 900 && +held! < 1300 && clicks === "21", `${pressed}\n${r.output.slice(0, 900)}`);
+  const stop = new AbortController(), begun = performance.now(), signal = ctx.signal;
+  ctx.signal = stop.signal; setTimeout(() => stop.abort(), 1200);
+  r = await act(`${app}: Stop while a key is held`, ["hold d for 9 seconds"]); ctx.signal = signal;
+  await Bun.sleep(700);
+  await act(`${app}: what the game saw`, ['click "Report"']);
+  const last = +(pressed.match(/held (\d+) clicks \d+;$/)?.[1] ?? 0);
+  check(`${app}: the key was let go at once`, !r.ok && last > 300 && last < 2200 && performance.now() - begun < 9000, `${last} ms\n${pressed}`);
   r = await act(`${app}: a name that is there many times`, [{ do: "click", name: "Product", ms: 500 }]);
   check(`${app}: says which ones there are`, !r.ok && /controls match "Product": \[\d+\]/.test(r.output), r.output.slice(0, 600));
   r = await act(`${app}: tokencode's own page`, [{ do: "open", url: url.replace("/?", "/own?"), app }, { do: "click", name: "Allow it", ms: 1500 }]);

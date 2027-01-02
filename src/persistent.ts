@@ -61,7 +61,7 @@ export function roundText(o: { n: number; goal: string; done: string[]; area: st
   ].filter(Boolean).join("\n\n");
 }
 
-/** Ends only when the user stops it, or when the engine cannot be reached any more. Returns the number of rounds. */
+/** Ends only when the user stops it, or when the engine cannot be reached any more. Returns the number of finished rounds. */
 export async function persist(w: Work): Promise<number> {
   const sleep = w.sleep ?? ((ms: number) => new Promise<void>((done) => { const t = setTimeout(done, ms); w.signal.addEventListener("abort", () => { clearTimeout(t); done(); }, { once: true }); }));
   const done: string[] = [];
@@ -73,12 +73,12 @@ export async function persist(w: Work): Promise<number> {
     const r: Round = { n, area: n === 1 ? "the first version" : wishes.length ? "what you wrote" : broken ? "repairing" : unfinished ? "finishing the last round" : now.name, text: "" };
     w.onRound(r);
     const t = await w.turn(roundText({ n, goal: w.goal, done, area: now.text, wishes, broken, unfinished, idle, team: w.team?.() }), n === 1);
-    if (t.cancelled || w.signal.aborted) return n;
+    if (t.cancelled || w.signal.aborted) return n - 1;
     kept = t.error ? wishes : []; // not done yet
     if (t.error) {
-      if (++faults > 6) { w.note("Persistent mode ended: the model did not answer several times in a row."); return n; }
+      if (++faults > 6) { w.note("Persistent mode ended: the model did not answer several times in a row."); return n - 1; }
       await sleep(Math.min(5 * 60_000, 5000 * 2 ** faults));
-      if (w.signal.aborted) return n;
+      if (w.signal.aborted) return n - 1;
       await w.revive().catch(() => {});
       unfinished = n > 1 || t.toolOps > 0;
       if (!unfinished) n = 0; // nothing was begun, so the first round starts again

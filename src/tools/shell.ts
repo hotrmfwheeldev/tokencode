@@ -18,11 +18,11 @@ export const runShellTool: ToolDef = {
   parameters: {
     type: "object",
     properties: {
-      command: { type: "string", description: "Shell command line to execute." },
-      cwd: { type: "string", description: "Working directory relative to workspace root (default: root)." },
-      background: { type: "boolean", description: "Run as a background job and return the job id immediately." },
-      timeout_ms: { type: "integer", description: "Foreground timeout in ms (default 120000, max 600000)." },
-      independent: { type: "boolean", description: "Query-only command that may start before pending file edits land." },
+      command: { type: "string" },
+      cwd: { type: "string", description: "Default: workspace root." },
+      background: { type: "boolean", description: "Return a job id at once." },
+      timeout_ms: { type: "integer", description: "Default 120000, at most 600000." },
+      independent: { type: "boolean", description: "Only looks, so it need not wait for edits." },
     },
     required: ["command"],
   },

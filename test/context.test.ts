@@ -150,6 +150,19 @@ describe("context compaction", () => {
   });
 });
 
+test("a result that says word for word what stands further up is not read twice", () => {
+  const ctx = new ContextManager(cfgFor(100_000), createLogger(null, "t")), file = bigToolOutput(3000, "file"), call = (id: string) => ({ id, name: "read_file" });
+  const add = (id: string, output: string) => { ctx.addAssistant({ role: "assistant", content: "", tool_calls: [{ id, type: "function", function: { name: "read_file", arguments: "{}" } }] }); ctx.addToolResults([{ call: call(id), result: { ok: true, output } }]); return String(ctx.messages().at(-1)!.content); };
+  ctx.addUser("look");
+  expect(add("a", file)).toBe(file);
+  expect(add("b", file)).toMatch(/^Exactly the same as the earlier read_file result further up that begins with "file output start"/);
+  expect(add("c", file + "changed")).toBe(file + "changed");
+  expect(add("d", "ok")).toBe("ok");
+  expect(add("e", "ok")).toBe("ok"); // short ones are not worth it
+  ctx.resetConversation();
+  ctx.addUser("again");
+  expect(add("f", file)).toBe(file); // it is gone from the chat
+});
 test("a large context is shortened far enough that it is not read again all the time", () => {
   const long = "word ".repeat(4000), run = (max: number) => {
     const ctx = new ContextManager(cfgFor(max), createLogger(null, "t")); let again = 0, fresh = 0;

@@ -108,14 +108,14 @@ export const readFileTool: ToolDef = {
   parameters: {
     type: "object",
     properties: {
-      path: { type: "string", description: "File path relative to the workspace root." },
+      path: { type: "string", description: "Relative to the workspace root." },
       paths: {
         type: "array",
         items: { type: "string" },
-        description: "Multiple file paths to read in one call (preferred for bulk inspection).",
+        description: "Several files in one call.",
       },
-      offset: { type: "integer", description: "1-based line to start from (default 1)." },
-      limit: { type: "integer", description: "Maximum lines to return (default 2000)." },
+      offset: { type: "integer", description: "First line, from 1." },
+      limit: { type: "integer", description: "How many lines." },
     },
   },
   paths(args) {

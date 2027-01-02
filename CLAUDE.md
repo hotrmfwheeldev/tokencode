@@ -51,8 +51,9 @@ See README.md for features.
   four (`DORY_LOOPS`). One pass is no gain: by NVIDIA's numbers it writes about half as many tokens again.
 - llama.cpp keeps 1 GB of the card free and moves layers to the processor for it, so `chooseContext` leaves that room (`SPARED`)
   for models that can be on the card whole, and `usual()` then forces them there.
-- `usual()` starts with batches of 2048 when there is room: on 8 GB cards that doubled reading (lowvramlab.com: 725 to 1,500 tokens/s;
-  pepitedata.com: first token after half the time), and costs about 0.5 GB. `--moe-cache-fit` does nothing next to any `-ot` or
+- `usual()` starts with batches of 4096 when there is room. Larger batches bring the experts over less often: on 8 GB cards 2048 instead of
+  512 doubled reading (lowvramlab.com: 725 to 1,500 tokens/s; pepitedata.com: first token after half the time). llama.cpp's own rule
+  (`--moe-cache-fit`) takes the largest whose extra buffers are at most half of what is left for the cache, which comes to about the same. `--moe-cache-fit` does nothing next to any `-ot` or
   `-ncmoe`, so `layouts()` times whole alternatives. `draft-mtp` helped one user with an 8 GB card and slowed two others.
   `refit()` adjusts saved settings to what is free: 64 MB past the card's end cost 11-15% writing and 3.5 times reading.
   All of this is from other people's measurements, not from a card here.
@@ -65,13 +66,19 @@ See README.md for features.
   Nobody has timed any of this on a card yet.
 - `wide()`: a user got 16k context with 3 GB of the card still free, because short memory used to shrink it. Now only the card counts.
   With too little memory to lock the experts there is a second cache (`--moe-cache-host-mib`) and the rest is read from disk.
-- Qwen4 scores its whole context for every token it reads, so its working memory is batch x (0.115 MiB + 3.51 bytes x context):
-  909 MiB at 96k and 1920 at 240k with batches of 2048 (measured, `working()`). While it writes, llama.cpp keeps experts there,
-  but only for a few layers, so `usual()` takes smaller batches before that becomes most of the cache.
+- Qwen4 scores its whole context for every token it reads, so its working memory grows with batch x context. Up to 0.17 `working()` counted
+  2268 MiB for 4096 at 128k, and so never used it there. That was measured with an RPC device, which has no "Flash Attention over K/V
+  rows" and falls back to a mask over the whole context. An NVIDIA card has it. Measured again with an RPC client changed to say yes to
+  GGML_OP_CUSTOM and to count K and V in 16 bits, as ggml-cuda does (MiB on the card, then in normal memory): at 128k 453/98 for 512,
+  634/194 for 1024, 979/386 for 2048, 1382/771 for 4096, 2764/1540 for 8192; 2048 at 32k 499, 64k 659, 240k 1569; 4096 at 32k 934,
+  64k 998, 240k 2054. While it writes, llama.cpp keeps experts there, but only for a few layers, so `usual()` takes smaller batches
+  before that becomes most of the cache.
 - Reading (`time()`): up to 0.11.0 it was timed with 1,900 tokens right after loading, when the memory is locked or read from disk for
   the first time, so those numbers are too low. `Speed.long` is timed with about 9,000 tokens once warm. A batch costs about half a second
   for bringing in the experts plus the tokens themselves (from 725 and 1,500 tokens/s with 512 and 2048, lowvramlab.com), hence
-  the trial with 4096. Nobody timed it on a card here.
+  4096, and the trial with 8192 (`larger()` doubles for as long as `readsFaster`). Nobody timed it on a card here. Looked at and found
+  in order for slow reading: where the server cuts a prompt (one pass of experts per batch, and one of 4 tokens), the second cache in
+  memory (large batches never push experts out of it), and the 10.7 GB table of word groups (16 rows per token, fetched ahead at once).
 - A user saw a whole chat of 17,876 tokens read again at the next message (0.12.0): the repo map near the top was rewritten after every
   turn that changed a file. Never change anything in front of the conversation; `test/agent.test.ts` compares whole requests.
 - At the first load `tryHelper()` also times `--moe-cache-cpu-share 0.75` (43 tokens/s instead of 29 on someone's RTX 4060 laptop with
@@ -111,8 +118,12 @@ See README.md for features.
   context size: 724 tokens, 0.2 s each way, the next answer right. llama.cpp does not check that it is the same model file, so the
   name holds a hash of it. Qwen4 saves 63 MB at each checkpoint, up to 32 by default (2 GB), hence `--ctx-checkpoints 6`.
 - Whole files are sent without line numbers: with Qwen4's tokenizer `N | ` made five source files of this project 36% longer. Ranges keep them.
-- llama.cpp pull request 33946 (a draft, 8 December 2026, "layer-wise prefill") brings the experts in once per large batch, also for
-  Qwen4. Left out: it switches itself off when a helper model is used, and cannot be tested here. Look again when it is merged.
+- llama.cpp pull request 33946 ("layer-wise prefill") brought the experts in once per large batch, also for Qwen4. It was closed in December
+  2026 without a merge. b13915 has a quicker TOP_K (36394): 1 to 3% more reading on a card that holds all of Qwen4, so less here. Not worth 780 MB.
+- Reading less: `read_file` shows a file of more than 24,000 letters by its beginning and its declarations, unless a range is asked for, and a
+  result that stands in the chat word for word already is replaced by a pointer to it (`addToolResults`).
+- "Add project doesn't work" (0.16): the dialog came from a PowerShell that the server started and waited for. On an empty test machine it took
+  1 to 4 seconds to show, without a sign, while nothing else answered. The window opens Windows' own dialog itself now (`addFolder`).
 - A context chosen by hand is `wish` in model-settings.json. `place()` decides, `weigh()` says what a size would mean. Its
   slowdown comes from `fetching()`, a curve through replayed expert choices, not from a card. That answers suffer beyond about
   100k comes from published studies of other models (trychroma.com/research/context-rot); nobody tested it for Qwen4.

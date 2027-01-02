@@ -248,17 +248,17 @@ export async function searchCode(opts: SearchOptions, ctx: ToolContext): Promise
 export const searchCodeTool: ToolDef = {
   name: "search_code",
   description:
-    "Search file contents with a regex (ripgrep). Options: glob filename filter, path to search within, max_results, case_sensitive, fixed_string. Prefer several searches in one response over sequential guesses.",
+    "Search file contents with a regex (ripgrep). Prefer several searches in one response over sequential guesses.",
   kind: "read",
   parameters: {
     type: "object",
     properties: {
-      pattern: { type: "string", description: "Regular expression to search for." },
-      glob: { type: "string", description: "Filename glob filter, e.g. *.ts or src/**/*.{js,ts}." },
-      path: { type: "string", description: "Directory or file to search within (default: workspace root)." },
-      max_results: { type: "integer", description: "Maximum matches to return (default 60)." },
-      case_sensitive: { type: "boolean", description: "Case-sensitive search (default false)." },
-      fixed_string: { type: "boolean", description: "Treat pattern as a literal string, not a regex." },
+      pattern: { type: "string" },
+      glob: { type: "string", description: "e.g. *.ts or src/**/*.{js,ts}" },
+      path: { type: "string", description: "Directory or file to search in." },
+      max_results: { type: "integer", description: "Default 60." },
+      case_sensitive: { type: "boolean" },
+      fixed_string: { type: "boolean", description: "The pattern is plain text, not a regex." },
     },
     required: ["pattern"],
   },

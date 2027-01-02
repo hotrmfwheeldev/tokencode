@@ -81,7 +81,7 @@ concurrency, and background-job notifications.
 
 | tool | notes |
 | --- | --- |
-| `read_file` | whole files as they are, ranges with line numbers, or `paths:[...]` to bulk-read up to 20 files in ONE call |
+| `read_file` | whole files as they are, ranges with line numbers, or `paths:[...]` to bulk-read up to 20 files in ONE call. A file of more than 24,000 letters shows its beginning and what it declares where; the model then reads the lines it needs |
 | `edit_file` | exact replace (`old_string`/`new_string`, `replace_all`), line-range replace, full rewrite; verifies every write by re-reading the file and restores the original on mismatch |
 | `search_code` | ripgrep when available, TS fallback otherwise; regex, globs, capped results |
 | `run_shell` | cwd-validated, output head+tail capture, timeouts, `background:true` jobs |
@@ -208,7 +208,7 @@ did. It goes back one task, cannot be reversed, and is forgotten when tokencode 
 
 The browser sidebar lists your projects and their chats. Click a project or its **+** to start a
 chat there; click a chat to continue it. **Add project** opens a folder picker on Windows (elsewhere,
-type a path). Chats are saved after each reply in `~/.tokencode/chats`, unencrypted. The shortcut reopens
+type a path). While a task runs, the folder is added to the list and can be opened afterwards. Chats are saved after each reply in `~/.tokencode/chats`, unencrypted. The shortcut reopens
 your last project. A project's own `.tokencode.json` applies only to the folder tokencode was started in.
 
 ## Browser interface
@@ -378,8 +378,9 @@ itself after a download. tokencode loads the model several times and times readi
 text already in the conversation, the model's own guesses (if it has them), larger batches, an expert cache on the
 graphics card, experts locked in memory (NVIDIA build), pictures read by the processor, a smaller reserve of graphics
 memory (512 MB instead of 1 GB) and other thread counts. For a mixture of experts on an NVIDIA card it compares whole ways
-to share the card between layers, the expert cache and batches instead, and for Qwen4 35B also the helper model. Batches of
-4,096 tokens are kept if they read a long text at least 10% quicker and a usual step gets no slower. The first load of Qwen4 also times
+to share the card between layers, the expert cache and batches instead, and for Qwen4 35B also the helper model. Qwen4
+starts with batches of 4,096 tokens where there is room. Batches twice as large are kept if they read a long text at least 10% quicker
+and save more time than a usual step loses. The first load of Qwen4 also times
 whether the processor should compute three of four experts that are not on the card (on a similar laptop that wrote 43 instead of 29 tokens/s),
 and reusing text from the conversation together with the helper model. Each stays only if it is quicker on your computer. At every load the winner is fitted to the graphics
 memory that is free then. The window also offers to do this for every other model file that has no settings

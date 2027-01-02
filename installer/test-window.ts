@@ -63,7 +63,7 @@ ${shot("window-select")}
   const chosen = "C:\\tokencode-new";
   const took = Number(await ps(`[void](New-Item -ItemType Directory '${chosen}' -Force); [void][U]::SetForegroundWindow($h); $r = New-Object U+R; [void][U]::GetClientRect($h, [ref]$r); $at = At 120 ($r.b - 25)
 [void][U]::PostMessage($h, 0x200, [IntPtr]0, $at); [void][U]::PostMessage($h, 0x201, [IntPtr]1, $at); [void][U]::PostMessage($h, 0x202, [IntPtr]0, $at)
-$t = [Diagnostics.Stopwatch]::StartNew(); function Dialog { [U]::FindWindow($null, 'Choose the project folder') }
+$t = [Diagnostics.Stopwatch]::StartNew(); function Dialog { [U]::FindWindow('#32770', 'Choose the project folder') }
 while ($t.ElapsedMilliseconds -lt 15000 -and (Dialog) -eq [IntPtr]::Zero) { Start-Sleep -m 20 }
 $ms = $t.ElapsedMilliseconds; Start-Sleep 2; ${shot("window-folder")}
 [void][U]::SetForegroundWindow((Dialog)); [Windows.Forms.SendKeys]::SendWait('${chosen}'); Start-Sleep -m 700

@@ -67,6 +67,29 @@ describe("read_file", () => {
     });
   });
 
+  test("a long file shows its beginning and where the rest is, and every line on request", async () => {
+    await withEngine(async (h) => {
+      const fs = await import("node:fs"), read = h.registry.get("read_file")!, ctx = ctxFor(h);
+      const long = Array.from({ length: 900 }, (_, i) => (i % 90 === 0 ? `function part${i / 90}() {` : `  const value${i} = compute(${i}, "some text");`)).join("\n") + "\n";
+      for (const f of ["long.js", "long2.js"]) fs.writeFileSync(`${h.root}/${f}`, long);
+      const short = (await read.run({ path: "long.js" }, ctx)).output;
+      expect(short.length).toBeLessThan(long.length / 4);
+      expect(short).toContain("function part0() {\n  const value1 = compute(1,");
+      const last = Number(short.match(/only lines 1-(\d+) are shown/)![1]);
+      expect(short).toContain(`  const value${last - 1} = compute(`);
+      expect(short).not.toContain(`  const value${last} = compute(`);
+      expect(short).toContain(`[Lines ${last + 1}-900 are NOT shown. Declared there:`);
+      expect(short).toContain("721| function part8() {");
+      expect((await read.run({ path: "long.js", offset: 721, limit: 3 }, ctx)).output).toContain('722 |   const value721 = compute(721, "some text");');
+      expect((await read.run({ path: "long.js", limit: 2000 }, ctx)).output).toContain(long.trimEnd()); // asked for, so all of it
+      // several files: the small ones come whole
+      for (let i = 0; i < 6; i++) fs.writeFileSync(`${h.root}/m${i}.js`, long.slice(0, 9_500));
+      const many = (await read.run({ paths: ["long.js", "src/index.ts", ...Array.from({ length: 6 }, (_, i) => `m${i}.js`)] }, ctx)).output;
+      expect(many).toContain("export function main(): void {");
+      expect(many.split("only lines 1-")).toHaveLength(2);
+    });
+  });
+
   test("missing file gives a helpful error", async () => {
     await withEngine(async (h) => {
       const res = await h.registry.get("read_file")!.run({ path: "src/nope.ts" }, ctxFor(h));

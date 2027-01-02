@@ -31,6 +31,9 @@ const RULES: [RegExp, string][] = [
 /** Folders that tools fill again by themselves. */
 const MADE = String.raw`["']?(?!\S*\.\.)(?:\.[\\/])?(?:[\w.-]+[\\/])*(?:node_modules|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.next|\.nuxt|\.turbo|\.parcel-cache)(?:[\\/][\w.@-]+)*[\\/]?["']?`;
 const REMADE = rule(String.raw`\b(?:rm|rmdir|rd|Remove-Item)(?:\s+(?:-{1,2}[\w-]+|\/[sq]))*(?:\s+${MADE})+(?:\s+(?:-{1,2}[\w-]+|\/[sq]))*\s*(?=$|[;&|\n)])`, "gi");
+/** Files with a full name, in the project or /tmp. Forcing that deletes no more than a plain rm, which runs without a question. */
+const FILE = String.raw`["']?(?:\.[\\/]|\/tmp\/)?(?:\w[\w-]*[\\/])*\w[\w.-]*\.\w{1,8}["']?`;
+const NAMED = rule(String.raw`(^|[;&|(\n])\s*(?:rm\s+-f(?:\s+${FILE})+|(?:del|erase)(?:\s+\/[fq])+(?:\s+${FILE})+|Remove-Item(?:\s+-(?:Force|(?:Literal)?Path|ErrorAction\s+\w+))*\s+${FILE}(?:\s+-(?:Force|ErrorAction\s+\w+))*)\s*(?=$|[;&|\n)])`, "gi");
 /** These read or print. Whatever text they are given does nothing. */
 const PRINTS = /^\s*(?:echo|printf|grep|rg|findstr|Select-String|ls|dir|cat|type|head|tail|wc|git\s+(?:log|diff|show|status|grep|blame|commit|add))\b/i;
 /** With one of these in the command, printed text can become a command. */
@@ -49,7 +52,8 @@ function bare(command: string, root?: string): string {
       if (form.length > 3) c = c.replace(rule(form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + String.raw`(?![\w.-])(?![^\s"';&|]*\.\.)`, drive ? "gi" : "g"), ".");
     }
   }
-  c = c.replace(REMADE, "ok");
+  c = c.replace(REMADE, "ok").replace(NAMED, "$1 ok ");
+  for (const [, name] of c.matchAll(/\b(\w+)=\$!/g)) c = c.replace(rule(`\\$\\{?${name}\\b\\}?`, "g"), "$$!"); // a program that it started itself
   if (RUNS.test(c)) return c;
   // cat > file <<'END' … END: the text only ends up in a file
   c = c.replace(/^([^\n]*\b(?:cat|tee)\b[^\n]*?)<<-?\s*(['"]?)(\w+)\2([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/gm, (all, before, quote, _end, after, text) => (!quote && CALLS.test(text) ? all : before + after));

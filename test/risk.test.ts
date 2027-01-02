@@ -3,6 +3,8 @@ import { riskOf } from "../src/tools/risk";
 
 const root = "/home/u/game";
 const SAFE = [
+  `sed -n '/<script>/,/<\\/script>/p' game.html | sed '1d;$d' > check.js && node --check check.js && echo "SYNTAX_OK" && rm check.js`, // a user was asked about this one
+  "node --check check.js; rm -f check.js", "rm -f ./_check.js src/test.tmp.js 2>/dev/null", "rm -f /tmp/check.js", "del /q check.js", "Remove-Item -Force .\\check.js -ErrorAction SilentlyContinue", "node server.js & PID=$!; sleep 1; curl -s localhost:80; kill $PID", "node a.js & P=$!; kill -9 \"${P}\"",
   `sed -n '/<script>/,/<\\/script>/p' game.html | sed '1d;$d' > /tmp/g.js && node --check /tmp/g.js && echo OK; which node`, `awk '$3 > /x/' data.txt`, // Qwen4 wrote the first one
   'git commit -m "clean up the push button"', "git commit -am 'Add push notifications'", "git stash push -m wip", "git pull --rebase", "git clean -n",
   "git push --dry-run", 'grep -rn "rm -rf" src', "grep -rn shutdown src", "npm test -- shutdown.test.ts", "rg truncate", 'echo "run git push later"',
@@ -12,6 +14,7 @@ const SAFE = [
   "node -e \"console.log(1)\" > /dev/null", "python -m http.server 8000", "npm run format", "ls /usr/bin", "type game.html > NUL",
 ];
 const RISKY = [
+  "rm -f *.js", "rm -f src", "rm -f .env", "rm -f .git/config", "rm -f ../other.js", "rm -f a.js ../b.js", "rm -f a.js -r src", "rm -f $FILE", "rm -f ~/notes.txt", "rm -f C:/Windows/a.dll", "rm -f /tmp/../etc/a.conf", "ls | xargs rm -f a.js", "del /s /q a.js", "del /q *.js", "Remove-Item -Force -Recurse a.js", "Remove-Item * -Force", "PID=5; kill $PID", "P=$!; kill $PID",
   `sed '1d' a.txt > "/etc/hosts"`, `sed -n '/<a>/p' b.html > ../b.txt`, `node -e "$(cat x > /etc/x)"`,
   "rm -rf src", "rm -rf .", "rm -rf node_modules ../x", "rm -rf node_modules/../src", "rm -rf node_modules src", "rm -fr *", "cd .. && rm -rf game",
   "git push", "git push origin main --force", "git -C /x push", "git reset --hard", "git clean -fdx", "git checkout -- .", "git rebase -i HEAD~3",

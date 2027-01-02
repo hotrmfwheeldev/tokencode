@@ -11,6 +11,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       TOKENCODE_HOME: /tmp/tokencode-home
     outputs:
@@ -26,7 +27,8 @@ jobs:
           v=$(bun -p 'require("./package.json").version')
           echo "version=$v" >> "$GITHUB_OUTPUT"
           if gh release view "v$v" > /dev/null 2>&1; then echo "new=no" >> "$GITHUB_OUTPUT"; else echo "new=yes" >> "$GITHUB_OUTPUT"; fi
-      - run: sudo apt-get update && sudo apt-get install -y nsis ripgrep g++-mingw-w64-x86-64-posix
+      # 0.14.0 hung here for 11 minutes, so three tries with a time limit each
+      - run: for i in 1 2 3; do sudo timeout 180 sh -c 'apt-get update && apt-get install -y nsis ripgrep g++-mingw-w64-x86-64-posix' && exit 0; sleep 10; done; exit 1
       - run: bun install --frozen-lockfile && bun x tsc --noEmit && bun test
       - if: steps.v.outputs.new == 'yes'
         run: bash installer/build.sh

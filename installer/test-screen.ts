@@ -45,6 +45,10 @@ for (const [app, exe] of [["Edge", "C:\\Program Files (x86)\\Microsoft\\Edge\\Ap
   await d.call("begin"); await timed(`${app}: to the front`, () => d.call("focus", { window: "Shop test" }));
   r = await timed(`${app}: first look`, () => look());
   console.log(`        ${r?.title}, ${r?.elements.length} controls, ${r?.note ?? "no note"}: ${names(r)}`);
+  if (r && !r.elements.some((e: any) => e.name === "Search products")) for (const wait of [300, 1000, 2000]) {
+    await sleep(wait); r = await timed(`${app}: look again after ${wait} ms`, () => look()); console.log(`        ${r?.elements.length} controls: ${names(r)}`);
+    if (r?.elements.some((e: any) => e.name === "Search products")) break;
+  }
   const id = (n: string) => r?.elements.find((e: any) => e.name === n && e.kind !== "Text")?.id;
   const field = id("Search products");
   check(`${app}: lists the field of the page`, !!field);

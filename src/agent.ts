@@ -82,6 +82,10 @@ export interface AgentDeps {
   waits?: number[];
 }
 
+/** Besides edit_file, what makes something new. */
+const MAKES = new Set(["make_media", "rough_cut", "screen_do"]);
+const CLOSE = "Do not call any more tools. Tell the user in a few short sentences what is done, what you found out, and what is still open.";
+
 /** The engine failed, not the request, so the same step may work the next time. Nothing of a failed step is in the conversation. */
 const passing = (e: unknown) => !(e instanceof InferError) || e.kind === "network" || e.kind === "timeout" || (e.kind === "http" && ((e.status ?? 0) >= 500 || e.status === 429 || e.status === 408));
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>((done) => { const end = () => { clearTimeout(t); signal.removeEventListener("abort", end); done(); }, t = setTimeout(end, ms); signal.addEventListener("abort", end); });
@@ -249,7 +253,9 @@ export class Agent {
 
       let brief: number | undefined, act = false, circles = 0, asked = false;
       const quiet = own || (!talk && !asks(userText)); // the user wants the work, so what is written on the way is not a reply
-      for (let step = 1; step <= cfg.maxSteps; step++) {
+      const seen = new Set<string>(); // every state a file had in this task: changing it back and forth is no progress
+      let idle = 0, most = cfg.maxSteps * 10, last = false;
+      for (let step = 1; ; step++) {
         if (controller.signal.aborted) {
           cancelled = true;
           break;
@@ -285,8 +291,8 @@ export class Agent {
           res = await client.chat({
             messages: ctxMgr.messages(),
             tools: registry.toOpenAI(),
-            noTools: talk && !facts,
-            must: act ? "*" : step === 1 ? toolCtx.must : undefined,
+            noTools: last || (talk && !facts),
+            must: last ? undefined : act ? "*" : step === 1 ? toolCtx.must : undefined,
             brief,
             signal: AbortSignal.any([controller.signal, around.signal]),
             sampling: loops ? LOOSER[loops - 1] : undefined,
@@ -354,8 +360,9 @@ export class Agent {
         }
 
         if (res.promptTokens) ctxMgr.measured(res.promptTokens, ctxTokens);
+        if (last) res.toolCalls = []; // written as text all the same
         const { aside, reply } = parts(res.content), ends = res.toolCalls.length === 0, full = res.finishReason === "length";
-        const more = !ends || full || step >= cfg.maxSteps ? null
+        const more = !ends || full || last ? null
           : !reply && (aside || res.reasoning) && !asked ? "say"
           : cfg.thinking === "ultra" && touched && !checked ? "check"
           : thorough(cfg) === 2 && touched && !ran && !checked && !own ? "run" : null;
@@ -460,26 +467,32 @@ export class Agent {
         if (sig === this.lastSig) {
           this.lastSigCount += 1;
           if (this.lastSigCount >= 3) {
-            ctxMgr.addNote("the same tool calls were repeated 3 times — stopping to avoid an infinite loop. Summarize progress and ask the user for guidance.");
-            finalText = finalText || "stopped: repeated identical tool calls";
-            break;
+            last = truncated = true;
+            ctxMgr.addNote(`the same tool calls were repeated 3 times. ${CLOSE}`);
+            this.ui.note("The model repeated the same step three times, so it sums up.");
           }
         } else {
           this.lastSig = sig;
           this.lastSigCount = 1;
         }
 
+        // A task may take as many steps as it needs while something comes of them.
+        const fresh = results.filter((r) => r.result.ok && !r.result.meta?.unchanged && (MAKES.has(r.call.name) || r.call.name === "edit_file")).some((r) => {
+          if (MAKES.has(r.call.name)) return true;
+          let state = String((r.result.meta as any)?.path ?? "");
+          try { state += `:${fnv1a(fs.readFileSync(safeResolve(toolCtx.root, state), "utf8"))}`; } catch { /* gone again */ }
+          return !seen.has(state) && !!seen.add(state);
+        });
+        idle = fresh ? 0 : idle + 1;
+        if (results.some((r) => r.call.name === "screen_do")) most = cfg.maxSteps * 3; // a model that clicks around lost should not do so for long
+        if (!last && (idle >= cfg.maxSteps || step >= most)) {
+          last = truncated = true;
+          ctxMgr.addNote(idle >= cfg.maxSteps ? `${idle} steps have changed nothing new. ${CLOSE}` : `this task has taken ${step} steps. ${CLOSE}`);
+          this.ui.note(idle >= cfg.maxSteps ? `Nothing new was changed in ${idle} steps, so the model sums up. Write "continue" to let it go on.` : `This task has taken ${step} steps, so the model sums up. Write "continue" to let it go on.`);
+        }
+
         // Compaction at the safe point (all pairs complete).
         shorten();
-      }
-
-      if (steps >= cfg.maxSteps && controller.signal.aborted === false) {
-        const lastKind = ctxMgr.all()[ctxMgr.all().length - 1]?.kind;
-        if (lastKind === "tool") {
-          truncated = true;
-          ctxMgr.addNote(`reached max steps (${cfg.maxSteps}) for this turn; continue in the next message if needed`);
-          this.ui.warn(`turn stopped at max steps (${cfg.maxSteps})`);
-        }
       }
       shortened = shorten(); // now rather than when the next message waits for it
     } catch (err: any) {

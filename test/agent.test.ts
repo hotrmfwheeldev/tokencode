@@ -159,20 +159,30 @@ describe("agent loop", () => {
     });
   });
 
-  test("max steps stops the turn honestly", async () => {
-    // vary the args each request so the repeat-call loop guard does not fire
-    // first — this isolates the max-steps behavior.
-    const handler = (_body: any, state: { count: number }): MockChunk[] => [
-      { tool: { index: 0, id: `loop_call_${state.count}`, name: "read_file", args: JSON.stringify({ path: "src/index.ts", offset: state.count }) } },
-      { finish: "tool_calls" },
-    ];
-    await withEngine(handler, { maxSteps: 4 }, async (h) => {
-      const result = await h.agent.runTurn("endless task", h.ctxMgr);
-      expect(result.steps).toBe(4);
-      // an explicit note exists for the model/user
-      expect(h.ctxMgr.all().some((m) => m.kind === "note" && m.msg.content.includes("max steps"))).toBe(true);
-      expect(result.error).toBeUndefined();
+  const call = (n: number, name: string, args: object): MockChunk[] => [{ tool: { index: 0, id: `c${n}`, name, args: JSON.stringify(args) } }, { finish: "tool_calls" }];
+  const sumUp = [{ content: "Two files are done, the third is open." }, { finish: "stop" }] as MockChunk[];
+
+  test("a task goes on for as long as it changes something new", async () => {
+    await withEngine((_b: any, s: { count: number }) => (s.count <= 30 ? call(s.count, "edit_file", { path: `src/f${s.count}.ts`, content: `export const n = ${s.count};\n` }) : sumUp), { maxSteps: 4 }, async (h) => {
+      const r = await h.agent.runTurn("make thirty files", h.ctxMgr);
+      expect([r.steps, r.truncated, r.finalText]).toEqual([31, false, "Two files are done, the third is open."]);
     });
+  });
+
+  test("a task without anything new ends with what was done, not in the middle", async () => {
+    const reads = (_b: any, s: { count: number }) => call(s.count, "read_file", { path: "src/index.ts", offset: s.count });
+    const toAndFro = (_b: any, s: { count: number }) => call(s.count, "edit_file", { path: "src/x.ts", content: `// ${s.count % 2}\n` });
+    const same = () => call(1, "read_file", { path: "src/index.ts" });
+    for (const [what, steps] of [[reads, 5], [toAndFro, 7], [same, 4]] as const) {
+      await withEngine((b: any, s: { count: number }) => (b.tool_choice === "none" ? sumUp : what(b, s)), { maxSteps: 4 }, async (h) => {
+        const r = await h.agent.runTurn("endless task", h.ctxMgr);
+        expect([r.steps, r.truncated, r.finalText, r.error]).toEqual([steps, true, "Two files are done, the third is open.", undefined]);
+        expect(h.ctxMgr.all().some((m) => m.kind === "note" && m.msg.content.includes("Do not call any more tools"))).toBe(true);
+        expect(h.mockState.bodies.at(-1).tools).toEqual(h.mockState.bodies[0].tools); // or the engine reads the whole chat again
+      });
+    }
+    // a model that calls tools all the same cannot go on either
+    await withEngine(reads, { maxSteps: 4 }, async (h) => expect((await h.agent.runTurn("endless task", h.ctxMgr)).steps).toBe(5));
   });
 
   test("fallback text tool calls drive the loop when the API returns none", async () => {

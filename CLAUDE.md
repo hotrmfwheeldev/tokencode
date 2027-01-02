@@ -86,6 +86,9 @@ See README.md for features.
   earlier text. Raise `TRIED` when something new should be timed for everybody.
 - Thinking (`src/thinking.ts`): the levels come from `chat_template_caps` in `/props`. Qwen4's template refuses an effort together with
   `enable_thinking: false`. Other engines do not say what they can, so there is no menu with them.
+- `maxSteps` (24) used to end every task, and a user's friend lost a build at step 24. Now it counts steps in a row without a new state of any file
+  (`seen` in `runTurn`), up to ten times as many in all, three times when the model controls the screen. Then one more request with tools switched off
+  sums up, and so it does after three identical calls.
 - Persistent mode (`src/persistent.ts`, `src/versions.ts`), tried with the real Qwen4 IQ1_S: a playable breakout game after round 1, without a card. `persist()` knows nothing of the page and is tested with made-up rounds. The goal
   and what was done stand in every round's message, as shortening drops old rounds. `AREAS` take turns, or a small model polishes one corner.
 - The Swarm button is always there. `cfg.seats.why` says why it is greyed out, and `whyAlone()` tries other contexts with `place()` before it blames

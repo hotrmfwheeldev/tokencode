@@ -481,7 +481,7 @@ See `config.example.json` for every key. The important ones:
 | `model` | `Qwen4-35B-A3B` | model id |
 | `maxContextTokens` | `16384` | engine-side compaction budget (keep ≤ your `--ctx-size`) |
 | `compactTrigger` | `0.75` | shorten the chat when it fills more than this part of the context |
-| `maxSteps` | `24` | inference→tool iterations per turn |
+| `maxSteps` | `24` | steps in a row that change nothing new before the model has to sum up. A task that gets on may take ten times as many |
 | `toolConcurrency` | `8` | parallel tool executions per batch |
 | `shellTimeoutMs` | `120000` | foreground command timeout |
 | `fallbackToolParse` | `true` | parse `<tool_call>` JSON blocks from plain text when the API returns no structured calls |

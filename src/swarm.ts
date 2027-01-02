@@ -83,19 +83,40 @@ You do part ${i + 1}, "${p.title}", and nothing else: ${p.task}
 Write only ${p.files.join(", ")}. The other files are being written right now, so they may be missing or unfinished. Do not wait for them and do not create them: trust what was agreed on. Where your files need the others, put in the lines that load and start them now (script tags, links, imports, calls), as nobody does that for you. Nobody answers questions. Test your part alone if that is possible. End with at most three sentences: what your files offer, and what is still open.`;
 }
 
-/** Who may write which file. One that nobody was given belongs to whoever writes it first. */
-export function owners(plan: Plan): (i: number) => (file: string) => string | null {
+/** A file that an agent writes or checks for another one. */
+type Loans = Map<string, number>;
+/** Who may write which file. One that nobody was given belongs to whoever writes it first, and so does one that is lent. */
+export function owners(plan: Plan, lent: Loans = new Map()): (i: number) => (file: string) => string | null {
   const of = new Map(plan.parts.flatMap((p, i) => p.files.map((f) => [key(f), i] as const)));
   return (i) => (file) => {
-    const who = of.get(key(file)) ?? i;
-    if (who === i) { of.set(key(file), i); return null; }
-    return `not written: ${file} belongs to another agent (part ${who + 1}, "${plan.parts[who]!.title}"), who is writing it now. Keep to your own files: ${plan.parts[i]!.files.join(", ")}`;
+    const k = key(file), who = of.get(k) ?? i, to = lent.get(k);
+    if (who === i || to === i) { of.set(k, i); if (to !== i) lent.delete(k); return null; }
+    const mine = plan.parts[i]!.files;
+    if (mine.some((f) => key(f) === k)) return `not written: another agent was done early and has taken over ${file} from you. Leave it out and go on.`;
+    return `not written: ${file} belongs to another agent (part ${who + 1}, "${plan.parts[who]!.title}"), who is writing it now. Keep to your own files: ${mine.join(", ")}`;
   };
 }
 
-/** What does not fit in a web page: small models forget to load what another agent wrote. Only `mine` are looked at, in a project of `files`. */
+/** Files that cannot even be read by what runs them, with the line. */
+export function broken(files: string[], read: (file: string) => string): string[] {
+  const kinds: Record<string, "jsx" | "ts" | "tsx"> = { js: "jsx", mjs: "jsx", cjs: "jsx", jsx: "jsx", ts: "ts", mts: "ts", cts: "ts", tsx: "tsx" };
+  return files.flatMap((f) => {
+    const end = path.posix.extname(f).slice(1).toLowerCase(), text = read(f);
+    if (!text.trim()) return [];
+    try {
+      if (end === "json") { if (!/(^|[/.])(ts|js)config\b|^\.vscode\//i.test(tidy(f))) JSON.parse(text.replace(/^\uFEFF/, "")); }
+      else if (kinds[end]) new Bun.Transpiler({ loader: kinds[end] }).transformSync(text);
+      return [];
+    } catch (e: any) {
+      const why = String(e?.message ?? e).split("\n")[0]!;
+      return /top-level return/i.test(why) ? [] : [`${f} has a syntax error${e?.position?.line ? ` in line ${e.position.line}` : ""}: ${why}.`]; // node allows that one
+    }
+  });
+}
+
 /** A line of a file that only a module may have. */
 const MODULE = /^\s*(?:export\s+(?:default\b|const\b|let\b|var\b|class\b|async\b|function\b|[{*])|import(?:\s+[\w$]|\s*[{*"']))/m;
+/** What does not fit in a web page: small models forget to load what another agent wrote. Only `mine` are looked at, in a project of `files`. */
 export function looseEnds(mine: string[], files: string[], read: (file: string) => string, exists: (file: string) => boolean): string[] {
   const own = new Set(mine.map(key)), of = (end: RegExp) => files.filter((f) => end.test(f)), ours = (f: string) => own.has(key(f)), pages = of(/\.html?$/i);
   if (!pages.length) return [];
@@ -153,6 +174,18 @@ ${plan.parts.map((p, i) => `${i + 1}. ${p.title} (${p.files.join(", ")}): ${repo
 ${ends.length ? `\nFound already:\n${ends.map((e) => `- ${e}`).join("\n")}\n` : ""}
 Now put it together. Read the files, check that they really fit each other, above all names, arguments and the order in which they load. Add what is missing, test the whole and fix what does not work. Then say in a few sentences what was built.)`;
 
+/** For an agent that is done while others still work. `busy`: the agent of that part is still at it. */
+export function helpText(plan: Plan, k: number, files: string[], busy: boolean): string {
+  const p = plan.parts[k]!, rest = p.files.filter((f) => !files.includes(f)), many = files.length > 1;
+  return `Your part is done, but the whole is not. Help with part ${k + 1}, "${p.title}", ${busy ? "whose agent is still working" : "which was left unfinished"}. Its task: ${p.task}
+Write ${files.join(", ")} for it now, with the edit_file tool.${rest.length ? ` ${rest.join(", ")} ${busy ? `${rest.length > 1 ? "are" : "is"} its own agent's work, so leave ${rest.length > 1 ? "them" : "it"} alone` : `${rest.length > 1 ? "belong" : "belongs"} to it too`}.` : ""} What all keep to still holds. Read files that are there already if ${many ? "these" : "this one"} must fit them. End with one or two sentences: what ${many ? "these files offer" : "this file offers"}.`;
+}
+export function checkText(plan: Plan, k: number, faults: string[]): string {
+  const p = plan.parts[k]!;
+  return `Your part is done, but the whole is not. Help by checking part ${k + 1}, "${p.title}" (${p.files.join(", ")}), whose agent has finished. Its task: ${p.task}
+${faults.length ? `Found already:\n${faults.map((e) => `- ${e}`).join("\n")}\n` : ""}Read its files. Look only for what is really wrong: errors, names or arguments that differ from what all keep to or from your own files, something in its task that is missing. Run what can be tested quickly. Fix what is wrong with small edits (old_string and new_string). Do not rewrite, rename or restyle anything, and change nothing if it is right. End with one or two sentences: what you fixed, or that nothing was wrong.`;
+}
+
 export type State = "working" | "done" | "failed";
 export interface Team {
   cfg: Config;
@@ -163,8 +196,12 @@ export interface Team {
   hire(cfg: Config, ui: AgentUI): { agent: Pick<Agent, "runTurn" | "cancel">; ctx: Parameters<Agent["runTurn"]>[1] };
   approve(command: string, reason: string, signal: AbortSignal): Promise<boolean>;
   exists(file: string): boolean;
-  /** saves a file for an agent that only showed it in its reply */
+  /** saves a file for an agent that only showed it in its reply, or puts an earlier text back */
   save?(file: string, text: string): void;
+  /** "": not there. Without it, nobody checks the work of others. */
+  read?(file: string): string;
+  /** how long a check may go on once everything is written, in ms */
+  grace?: number;
   onState(i: number, state: State, text: string): void;
   /** tokens per second of all agents together, over the last seconds */
   onSpeed?(perSecond: number): void;
@@ -185,12 +222,17 @@ export function shown(reply: string, files: string[]): [string, string][] {
   return out;
 }
 
-/** All parts at once. Returns what each agent reported, and how much was written. */
-export async function work(t: Team): Promise<{ reports: string[]; failed: number; tokens: number; seconds: number }> {
-  const n = t.plan.parts.length, each = Math.floor(t.cfg.maxContextTokens / n), may = owners(t.plan), start = Date.now();
+const names = (files: string[]) => files.length > 3 ? `${files.slice(0, 2).join(", ")} and ${files.length - 2} more` : files.join(", ");
+
+/**
+ * All parts at once. Whoever is done helps: first with files that nobody has begun, half of what the busiest agent has left or all of
+ * what one that ended left behind, then by checking a part that is finished. Returns what each agent reported, and how much was written.
+ */
+export async function work(t: Team): Promise<{ reports: string[]; failed: number; tokens: number; seconds: number; /** files written for others */ lent: number; /** parts checked by another agent */ checked: number }> {
+  const { parts } = t.plan, n = parts.length, each = Math.floor(t.cfg.maxContextTokens / n), lent: Loans = new Map(), may = owners(t.plan, lent), start = Date.now();
   // Together they never need more than the context there is
   const cfg: Config = { ...t.cfg, maxContextTokens: each, maxTokens: Math.min(t.cfg.maxTokens, Math.max(2048, Math.floor(each * 0.3))), verify: "" };
-  let tokens = 0, failed = 0;
+  let tokens = 0, forOthers = 0, checks = 0, writing = n, late: ReturnType<typeof setTimeout> | undefined;
   const times: number[] = []; // when a token was written
   const wrote = () => times.push(performance.now());
   const speed = setInterval(() => {
@@ -198,36 +240,135 @@ export async function work(t: Team): Promise<{ reports: string[]; failed: number
     while (times.length && times[0]! < now - 3000) times.shift();
     if (times.length > 20) t.onSpeed?.((times.length * 1000) / Math.max(1000, now - times[0]!));
   }, 500);
-  const reports = await Promise.all(t.plan.parts.map(async (_, i) => {
-    let trouble = "";
+
+  /** What is known of each part. `end`: how its own agent ended, `aid`: what others did for it. */
+  const at = parts.map(() => ({ over: false, end: null as TurnResult | null, trouble: "", on: "", news: [] as string[], aid: [] as string[], /** somebody checks it or did */ seen: false, helps: false, did: [] as string[] }));
+  const tries = new Map<string, number>(), checking = new Set<() => void>(), gone = (k: number) => parts[k]!.files.filter((f) => !t.exists(f));
+  const lost = (k: number) => !at[k]!.end || !!at[k]!.end!.error || at[k]!.end!.cancelled;
+  /** An agent without work waits for this. */
+  let bell = () => {}, rung = new Promise<void>((r) => (bell = r));
+  const ring = () => { bell(); rung = new Promise((r) => (bell = r)); };
+  const pen = (by: 1 | -1) => {
+    writing += by;
+    clearTimeout(late);
+    if (!writing) late = setTimeout(() => checking.forEach((stop) => stop()), t.grace ?? 30_000);
+    ring();
+  };
+  const next = (i: number): { k: number; files: string[] | null } | null => {
+    let best: { k: number; files: string[] } | null = null;
+    for (let k = 0; k < n; k++) {
+      if (k === i) continue;
+      const left = gone(k).filter((f) => !lent.has(key(f))), open = at[k]!.over ? left : left.slice(Math.ceil(left.length / 2));
+      const files = open.filter((f) => (tries.get(key(f)) ?? 0) < 2 && !at[k]!.on.includes(f));
+      if (files.length && (!best || (at[k]!.over && !at[best.k]!.over) || (at[k]!.over === at[best.k]!.over && files.length > best.files.length))) best = { k, files };
+    }
+    if (best || !writing || !t.read) return best;
+    const done = parts.flatMap((p, k) => (k !== i && at[k]!.over && !at[k]!.seen && gone(k).length < p.files.length ? [k] : []));
+    return done.length ? { k: done.find(lost) ?? done[0]!, files: null } : null;
+  };
+
+  await Promise.all(parts.map(async ({ title, files }, i) => {
+    const me = at[i]!;
+    let helping = "", cut = false;
     const ui: AgentUI = {
       streamDelta() {}, reasoningDelta() {}, queueNote() {}, flushNotes() {}, batchStart() {}, batchEnd() {}, toolStart() {}, toolEnd() {}, note() {}, warn() {}, wrote,
       streamEnd: (s) => { tokens += s.tokensOut; },
-      error: (text) => { trouble = text; },
-      now: (text) => { if (text) t.onState(i, "working", text); },
+      error: (text) => { if (!helping) me.trouble = text; },
+      now: (text) => { if (text) { me.on = text; t.onState(i, "working", helping + text); } },
     } as AgentUI;
-    const { files, task } = t.plan.parts[i]!, missing = () => files.filter((f) => !t.exists(f)), whole = partText(t.goal, t.plan, i);
+    const mine = (of: string[]) => of.filter((f) => [undefined, i].includes(lent.get(key(f)))), missing = (of: string[]) => mine(of).filter((f) => !t.exists(f)), none = () => missing(files).length > 0 && missing(files).length === mine(files).length, whole = partText(t.goal, t.plan, i);
     let { agent, ctx } = t.hire(cfg, ui), r: TurnResult | null = null;
-    const stop = () => agent.cancel();
+    const stop = () => { agent.cancel(); ring(); };
     t.signal.addEventListener("abort", stop, { once: true });
     t.onState(i, "working", "Starting");
+    const turn = async (text: string, of: string[], must?: string) => {
+      if (t.signal.aborted || r?.cancelled) return;
+      r = await agent.runTurn(text, ctx, { approve: (c, why) => t.approve(c, why, t.signal), mayWrite: may(i), must, news: () => me.news.splice(0).join("\n") || null } as Partial<ToolContext>, undefined, true);
+      if (!r.cancelled) for (const [f, code] of shown(r.finalText, missing(of))) if (!may(i)(f)) t.save?.(f, code);
+    };
+    const told = () => { const end = r as TurnResult | null; return gist(end?.finalText ?? "") || ""; };
+
+    /** false: this agent is of no use any more. */
+    const help = async (k: number, load: string[]): Promise<boolean> => {
+      const its = at[k]!, one = load.length === 1;
+      let back = load;
+      r = null;
+      for (const f of load) lent.set(key(f), i);
+      if (its.over) { if (!its.helps) t.onState(k, "failed", `The agent of ${title} writes ${names(load)}`); }
+      else its.news.push(`Another agent was done early and now writes ${load.join(", ")} for you. Leave ${one ? "it" : "them"} out and go on with the rest.`);
+      helping = `Helping with ${parts[k]!.title}: `;
+      pen(1);
+      try {
+        await turn(helpText(t.plan, k, load, !its.over), load);
+        if (missing(load).length) await turn(NOTHING(missing(load), missing(load).length === load.length), load, "edit_file");
+      } catch { r = null; } finally {
+        back = missing(load);
+        const wrote = load.filter((f) => t.exists(f) && lent.get(key(f)) === i);
+        for (const f of load) if (lent.get(key(f)) === i) lent.delete(key(f));
+        for (const f of back) tries.set(key(f), (tries.get(key(f)) ?? 0) + 1);
+        if (back.length && !its.over) its.news.push(`${back.join(", ")} ${back.length > 1 ? "were" : "was"} not written by the other agent after all, so ${back.length > 1 ? "they are" : "it is"} yours again.`);
+        if (wrote.length) { its.aid.push(`The agent of part ${i + 1} wrote ${wrote.join(", ")}: ${told() || "no report"}`); me.did.push(parts[k]!.title); forOthers += wrote.length; }
+        if (its.over && !its.helps) t.onState(k, ...result(k, true));
+        pen(-1);
+      }
+      const end = r as TurnResult | null;
+      return back.length < load.length && !!end && !end.error && !end.cancelled; // one that gets nothing done does not go on
+    };
+    const check = async (k: number): Promise<boolean> => {
+      const its = at[k]!, there = parts[k]!.files.filter((f) => t.exists(f)), before = new Map(there.map((f) => [f, t.read!(f)])), halt = () => { cut = true; agent.cancel(); };
+      its.seen = true; cut = false; r = null;
+      for (const f of there) lent.set(key(f), i);
+      helping = `Checking ${parts[k]!.title}: `;
+      checking.add(halt);
+      try { await turn(checkText(t.plan, k, broken(there, t.read!)), []); } catch { r = null; } finally {
+        checking.delete(halt);
+        for (const f of there) if (lent.get(key(f)) === i) lent.delete(key(f));
+      }
+      const end = r as TurnResult | null, changed = there.filter((f) => t.read!(f) !== before.get(f));
+      // A check must not make things worse: what broke, or lost much of its text, is put back.
+      const worse = changed.filter((f) => { const old = before.get(f)!, now = t.read!(f); return now.length < old.length * 0.6 || broken([f], t.read!).length > broken([f], () => old).length; });
+      for (const f of worse) t.save?.(f, before.get(f)!);
+      const kept = changed.filter((f) => !worse.includes(f)), by = `The agent of part ${i + 1}`;
+      if (end && !end.error && !end.cancelled) { its.aid.push(`${by} checked it${kept.length ? ` and changed ${kept.join(", ")}` : ""}: ${worse.length ? "its changes did more harm than good and were undone." : told() || "nothing was wrong."}`); me.did.push(parts[k]!.title); checks++; }
+      else if (kept.length) its.aid.push(`${by} was still checking it and had changed ${kept.join(", ")}, so look at ${kept.length > 1 ? "those" : "that"} once more.`);
+      return !!end && !end.error && (!end.cancelled || cut);
+    };
+
     try {
-      const turn = async (text: string, must?: string) => {
-        if (t.signal.aborted || r?.cancelled) return;
-        r = await agent.runTurn(text, ctx, { approve: (c, why) => t.approve(c, why, t.signal), mayWrite: may(i), must } as Partial<ToolContext>, undefined, true);
-        if (!r.cancelled) for (const [f, code] of shown(r.finalText, missing())) if (!may(i)(f)) t.save?.(f, code);
-      };
-      await turn(whole);
-      // Small models sometimes only describe what they would write. Then the next reply has to be a file, and after that someone new tries.
-      if (missing().length) await turn(NOTHING(missing(), missing().length === files.length), "edit_file");
-      if (missing().length === files.length && !t.signal.aborted) { ({ agent, ctx } = t.hire(cfg, ui)); await turn(`${whole}\n\nBegin now: write the complete ${files[0]} with the edit_file tool.`, "edit_file"); }
-    } catch (e: any) { trouble = e?.message ?? String(e); r = null; } finally { t.signal.removeEventListener("abort", stop); }
-    const end = r as TurnResult | null, gone = missing(), none = gone.length === files.length, bad = !end || !!end.error || end.cancelled || none;
-    if (bad) failed++;
-    const todo = gone.length ? ` ${gone.join(", ")} ${gone.length > 1 ? "are" : "is"} missing and nobody else writes ${gone.length > 1 ? "them" : "it"}, so do that first. The task was: ${task}` : "";
-    const report = bad ? `did not finish (${end?.cancelled ? "stopped" : end?.error || trouble || "it wrote none of its files"}).${todo || " Its files may be unfinished."}` : `${end!.truncated ? "ran out of steps, so this may be unfinished. " : ""}${end!.finalText.trim().slice(-900) || "no report"}${todo}`;
-    t.onState(i, bad ? "failed" : "done", !bad ? gist(end!.finalText) || files.join(", ") : end?.cancelled || t.signal.aborted ? "Stopped" : gone.length ? `${gone.join(", ")} not written yet. The last step does it.` : `Stopped early: ${end?.error || trouble}`);
-    return report;
-  })).finally(() => clearInterval(speed));
-  return { reports, failed, tokens, seconds: (Date.now() - start) / 1000 };
+      try {
+        await turn(whole, files);
+        // Small models sometimes only describe what they would write. Then the next reply has to be a file, and after that someone new tries.
+        if (missing(files).length) await turn(NOTHING(missing(files), none()), files, "edit_file");
+        if (none() && !t.signal.aborted) { ({ agent, ctx } = t.hire(cfg, ui)); await turn(`${whole}\n\nBegin now: write the complete ${files[0]} with the edit_file tool.`, files, "edit_file"); }
+      } catch (e: any) { me.trouble = e?.message ?? String(e); r = null; }
+      me.end = r as TurnResult | null; me.over = true; me.on = "";
+      let fit = !lost(i) && gone(i).length < files.length;
+      const row = () => t.onState(i, ...result(i, true));
+      row();
+      pen(-1);
+      while (fit && !t.signal.aborted) {
+        const job = next(i);
+        if (job) { me.helps = true; fit = job.files ? await help(job.k, job.files) : await check(job.k); me.helps = false; helping = ""; row(); }
+        else if (writing) await rung;
+        else break;
+      }
+    } finally { t.signal.removeEventListener("abort", stop); }
+  })).finally(() => { clearInterval(speed); clearTimeout(late); });
+  /** The row of an agent: how its part stands. `yet`: others may still help. */
+  function result(k: number, yet = false): [State, string] {
+    const a = at[k]!, left = gone(k), stopped = t.signal.aborted || (a.end?.cancelled && !a.aid.length), bad = left.length === parts[k]!.files.length || (lost(k) && (left.length > 0 || !a.aid.length));
+    if (bad) return ["failed", stopped ? "Stopped" : left.length ? `${left.join(", ")} not written yet. ${yet ? "Another agent" : "The last step"} does it.` : `Stopped early: ${a.end?.error || a.trouble}`];
+    const did = a.did.length ? ` Then helped with ${[...new Set(a.did)].join(", ")}.` : "";
+    return ["done", lost(k) ? "Finished by another agent" : `${gist(a.end!.finalText) || parts[k]!.files.join(", ")}${did}`];
+  }
+  let failed = 0;
+  const reports = parts.map(({ files, task }, k) => {
+    const a = at[k]!, left = gone(k), [state, text] = result(k), many = left.length > 1;
+    if (state === "failed") failed++;
+    t.onState(k, state, text);
+    const todo = left.length ? ` ${left.join(", ")} ${many ? "are" : "is"} missing and nobody else writes ${many ? "them" : "it"}, so do that first. The task was: ${task}` : "";
+    const own = lost(k) || left.length === files.length ? `did not finish (${a.end?.cancelled ? "stopped" : a.end?.error || a.trouble || "it wrote none of its files"}).${todo || (a.aid.length ? "" : " Its files may be unfinished.")}` : `${a.end!.truncated ? "ran out of steps, so this may be unfinished. " : ""}${a.end!.finalText.trim().slice(-900) || "no report"}${todo}`;
+    return [own, ...a.aid].join(" ");
+  });
+  return { reports, failed, tokens, seconds: (Date.now() - start) / 1000, lent: forOthers, checked: checks };
 }

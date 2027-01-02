@@ -9,7 +9,7 @@ import { createLogger } from "../src/log";
 import { launchArgs } from "../src/models";
 import { buildEnvMessage, systemMessage } from "../src/prompt";
 import { Scheduler } from "../src/scheduler";
-import { looseEnds, owners, partText, planFormat, readPlan, seatsFor, shown, work, type Plan } from "../src/swarm";
+import { broken, looseEnds, owners, partText, type Plan, planFormat, readPlan, seatsFor, shown, work } from "../src/swarm";
 import { withEngine } from "./helpers";
 
 const plan: Plan = { agreement: "game.js calls drawCar(ctx, x, y) from car.js.", parts: [{ title: "Car", files: ["src/car.js"], task: "Draw the car." }, { title: "Road", files: ["src/road.js"], task: "Draw the road." }, { title: "Game", files: ["index.html", "src/game.js"], task: "The loop." }] };
@@ -104,6 +104,7 @@ test("over the real server: split up, built at the same time, put together", asy
     const last = body.messages.at(-1), all = JSON.stringify(body.messages), part = Number(all.match(/You do part (\d)/)?.[1] ?? 0);
     if (body.response_format) return [{ content: JSON.stringify(plan) }, { finish: "stop" }];
     if (!part) return [{ content: "The car game is complete." }, { finish: "stop" }];
+    if (part !== 3 && last.role === "user" && / is not\. Help |do(es)? not exist yet/.test(last.content)) return [{ content: last.content.includes("by checking") ? "Nothing was wrong." : "I cannot do that." }, { finish: "stop" }];
     if (last.role === "user") { together++; most = Math.max(most, together); }
     const call = (file: string) => ({ tool: { index: 0, id: `c${st.count}`, name: "edit_file", args: JSON.stringify({ path: file, content: part === 3 ? PAGE : `// part ${part}\n` }) } });
     if (last.role === "user") return [{ delayMs: 60 }, call(part === 1 ? "src/road.js" : plan.parts[part - 1]!.files[0]!), { finish: "tool_calls" }]; // the first one reaches for a file that is not its own
@@ -127,12 +128,13 @@ test("over the real server: split up, built at the same time, put together", asy
     const end = h.mockState.bodies.at(-1)!.messages;
     expect(JSON.stringify(end)).toContain("Part 2 is there.");
     expect(JSON.stringify(end)).toContain("did not finish");
+    expect(h.mockState.bodies.filter((b: any) => String(b.messages.at(-1).content).includes('Help with part 3, \\"Game\\", which was left unfinished'.replaceAll("\\", ""))).length).toBe(2); // those who were done tried
     expect(end.filter((m: any) => m.role === "user" && !m.content.startsWith("[tokencode note]"))).toHaveLength(1); // the agents' talk stays out of the chat
     // the plan begins like the chat does
     const ask = h.mockState.bodies[0]!;
     expect(ask.tool_choice).toBe("none");
     expect(ask.messages.slice(0, -1)).toEqual(end.slice(0, ask.messages.length - 1));
-    expect(of("note").some((e) => /^3 agents wrote .* together\. 1 did not finish\.$/.test(e.text))).toBe(true);
+    expect(of("note").some((e) => /^3 agents wrote .* together\. 1 did not finish\./.test(e.text))).toBe(true);
     expect(of("saved")[0].text).toBe("Saved before the swarm began");
     h.cfg.seats = { can: 0, on: 1, why: "Too large." }; // the button stays, and says why
     expect((await get()).swarm).toEqual({ can: 0, on: false, why: "Too large." });
@@ -156,7 +158,7 @@ test("what an agent left out is written in the last step, and its row says so", 
     await post("/send", { text: "Make a car game" });
     await until(() => of("done").length);
     expect(of("teamend").map((e) => e.states[2])).toEqual([{ state: "failed", text: "index.html, src/game.js not written yet. The last step does it." }, { state: "done", text: "Finished in the last step" }]);
-    expect(h.mockState.bodies.filter((b: any) => b.tool_choice?.function?.name === "edit_file").length).toBe(2); // the reminder and the new agent
+    expect(h.mockState.bodies.filter((b: any) => b.tool_choice?.function?.name === "edit_file").length).toBe(4); // the reminder, the new agent, and the two who were done and tried to help
   });
 });
 
@@ -208,8 +210,9 @@ test("an agent that only talks has to write next, then someone new tries, and th
   const r = await work({
     cfg: { maxContextTokens: 24576, maxTokens: 4000 } as any, goal: "Make a car game", plan, signal: new AbortController().signal, approve: async () => true,
     exists: (f) => there.has(f), save: (f, text) => void there.set(f, text), onState: (i, state, text) => void states[i]!.push(`${state} ${text}`),
-    hire: () => { const agent = ++agents; let i = -1; return { ctx: {} as any, agent: { cancel() {}, runTurn: async (text: string, _: unknown, o: any) => {
+    hire: () => { const agent = ++agents; let i = -1, helping = false; return { ctx: {} as any, agent: { cancel() {}, runTurn: async (text: string, _: unknown, o: any) => {
       if (i < 0) i = +text.match(/You do part (\d)/)![1]! - 1;
+      if ((helping ||= text.startsWith("Your part is done"))) return { finalText: "I cannot do that.", cancelled: false } as any;
       asked.push({ i, text, must: o.must, agent });
       if (i === 1 && o.must) there.set("src/road.js", "x"); // it writes as soon as it has to
       const said = i === 0 ? "I would make a car." : i === 1 ? "I wrote `road.js`. It has curves and hills." : o.must ? "- Both files are there now." : `Here is the sky.\n\n**sky.js**\n\`\`\`js\n${code}\n\`\`\``;
@@ -255,6 +258,121 @@ test("parts that are not connected are named, and looked at once more", async ()
     expect(fs.readFileSync(path.join(h.root, "index.html"), "utf8")).toContain("<script src=clock.js>");
     expect(asked[0]).toContain("Found already:\n- Nothing loads clock.js, so it has no effect.");
     expect(asked[1]).toStartWith("This does not fit together yet:\n- Nothing loads clock.js");
-    expect(of("note").some((e) => e.text.startsWith("Not connected yet: Nothing loads clock.js"))).toBe(true);
+    expect(of("note").some((e) => e.text.startsWith("Not right yet: Nothing loads clock.js"))).toBe(true);
   });
+});
+
+/** Made-up agents: `act` is what agent `i` does with a message. */
+function crew(plan: Plan, act: (i: number, text: string, o: { mayWrite: (f: string) => string | null; news: () => string | null; stopped: Promise<void> }) => Promise<string>, more: object = {}) {
+  const files = new Map<string, string>(), said: string[] = [], rows: string[][] = plan.parts.map(() => []), stop = new AbortController();
+  const put = (o: { mayWrite: (f: string) => string | null }, f: string, text = `${f}();`) => { const no = o.mayWrite(f); if (!no) files.set(f, text); return no; };
+  const run = () => work({
+    cfg: { maxContextTokens: 24576, maxTokens: 4000 } as any, goal: "g", plan, signal: stop.signal, approve: async () => true, exists: (f) => files.has(f), read: (f) => files.get(f) ?? "", save: (f, text) => void files.set(f, text),
+    onState: (i, state, text) => void rows[i]!.push(`${state} ${text}`),
+    hire: (_, ui) => { let i = -1, halt = () => {}; return { ctx: {} as any, agent: { cancel: () => halt(), runTurn: async (text: string, _c: unknown, o: any) => {
+      if (i < 0) i = +text.match(/You do part (\d)/)![1]! - 1;
+      said.push(`${i + 1}: ${text}`);
+      let cancelled = false;
+      const stopped = new Promise<void>((done) => (halt = () => { cancelled = true; done(); }));
+      const finalText = await act(i, text, { ...o, stopped, on: ui.now });
+      return { finalText, cancelled, truncated: false } as any;
+    } } }; }, ...more,
+  });
+  return { files, said, rows, put, run, stop };
+}
+const part = (title: string, ...files: string[]) => ({ title, files, task: `the ${title}` });
+
+test("whoever is done writes files that a slower agent has not begun", async () => {
+  const told: (string | null)[] = [], refused: (string | null)[] = [];
+  const c = crew({ agreement: "a", parts: [part("car", "car.js"), part("game", "a.js", "b.js", "c.js", "d.js")] }, async (i, text, o) => {
+    if (text.includes("by checking")) return "Nothing was wrong."; // the slower one is done before its helper
+    if (text.startsWith("Your part")) { for (const f of ["c.js", "d.js"]) expect(c.put(o, f, "by car")).toBe(null); expect(o.mayWrite("b.js")).toContain("belongs to another agent"); await Bun.sleep(40); return "Both are there."; }
+    if (i === 0) { c.put(o, "car.js"); return "The car drives."; }
+    await Bun.sleep(20);
+    c.put(o, "a.js");
+    told.push(o.news(), o.news());
+    c.put(o, "b.js");
+    refused.push(c.put(o, "d.js"));
+    return "The game runs.";
+  });
+  const r = await c.run();
+  expect(c.said[2]).toStartWith('1: Your part is done, but the whole is not. Help with part 2, "game", whose agent is still working. Its task: the game\nWrite c.js, d.js for it now');
+  expect(c.said[2]).toContain("a.js, b.js are its own agent's work, so leave them alone");
+  expect(told).toEqual(["Another agent was done early and now writes c.js, d.js for you. Leave them out and go on with the rest.", null]);
+  expect(refused[0]).toContain("has taken over d.js from you");
+  expect([c.files.get("b.js"), c.files.get("c.js"), c.files.get("d.js")]).toEqual(["b.js();", "by car", "by car"]);
+  expect(c.said.some((x) => x.includes("not exist yet"))).toBe(false); // nobody asks the slower one for files that it gave away
+  expect([r.failed, r.lent]).toEqual([0, 2]);
+  expect(r.reports[1]).toBe("The game runs. The agent of part 1 wrote c.js, d.js: Both are there.");
+  expect(c.rows.map((x) => x.at(-1))).toEqual(["done The car drives. Then helped with game.", "done The game runs. Then helped with car."]);
+});
+
+test("a file belongs to the first who writes it, and comes back when the helper does not write it", async () => {
+  for (const quick of [true, false]) {
+    let no: string | null = "", news = "";
+    const c = crew({ agreement: "a", parts: [part("car", "car.js"), part("game", "a.js", "b.js")] }, async (i, text, o) => {
+      if (/^Your part|^None of/.test(text)) { await Bun.sleep(quick ? 30 : 5); if (quick && text.includes("Help with part")) no = c.put(o, "b.js", "late"); return "Well."; }
+      if (i === 0) { c.put(o, "car.js"); return "The car drives."; }
+      await Bun.sleep(quick ? 10 : 40); // the helper has b.js by now
+      c.put(o, "a.js"); news = o.news() ?? "";
+      if (quick || news.includes("yours again")) c.put(o, "b.js", "own");
+      return "The game runs.";
+    });
+    const r = await c.run();
+    expect([quick, c.files.get("b.js"), r.failed, r.lent]).toEqual([quick, "own", 0, 0]);
+    if (quick) expect(no).toContain("belongs to another agent"); else expect(news).toContain("b.js was not written by the other agent after all, so it is yours again.");
+  }
+});
+
+test("what an agent leaves behind is written by another one", async () => {
+  const c = crew({ agreement: "a", parts: [part("car", "car.js"), part("road", "road.js", "sky.js")] }, async (i, text, o) => {
+    if (i === 1) { await Bun.sleep(10); throw new Error("the engine is gone"); }
+    for (const f of text.startsWith("Your part") ? text.match(/Write (.*?) for it/)![1]!.split(", ") : ["car.js"]) c.put(o, f);
+    return "There it is.";
+  });
+  const r = await c.run();
+  expect([...c.files.keys()].sort()).toEqual(["car.js", "road.js", "sky.js"]);
+  expect(r.failed).toBe(0);
+  expect(r.reports[1]).toStartWith("did not finish (the engine is gone). The agent of part 1 wrote ");
+  expect(c.rows[1]!.at(-1)).toBe("done Finished by another agent");
+});
+
+test("finished parts are checked while others still write, and a check cannot break them", async () => {
+  const good = "function road() {\n  return 1;\n}\n".repeat(3);
+  for (const change of ["function road( {", "", `${good}road();\n`]) {
+    const c = crew({ agreement: "a", parts: [part("car", "car.js"), part("road", "road.js"), part("game", "game.js")] }, async (i, text, o) => {
+      if (text.includes('checking part 2, "road"')) { expect(o.mayWrite("road.js")).toBe(null); expect(o.mayWrite("game.js")).toContain("belongs"); c.files.set("road.js", change); return "I fixed the road."; }
+      if (text.startsWith("Your part")) return "Nothing was wrong.";
+      if (i === 2) await Bun.sleep(40);
+      c.put(o, `${["car", "road", "game"][i]}.js`, good);
+      return "Done.";
+    });
+    const r = await c.run(), fine = change.length > good.length;
+    expect(c.files.get("road.js")).toBe(fine ? change : good);
+    expect([r.checked, r.failed]).toEqual([2, 0]); // each once, and not the last one
+    expect(r.reports[1]).toBe(fine ? "Done. The agent of part 1 checked it and changed road.js: I fixed the road." : "Done. The agent of part 1 checked it: its changes did more harm than good and were undone.");
+  }
+});
+
+test("a check does not hold up the end, and Stop ends helpers too", async () => {
+  for (const stop of [false, true]) {
+    const c = crew({ agreement: "a", parts: [part("car", "car.js"), part("road", "road.js"), part("game", "game.js")] }, async (i, text, o) => {
+      if (text.startsWith("Your part")) { if (stop) setTimeout(() => c.stop.abort(), 5); await o.stopped; return ""; }
+      if (i === 2) await (stop ? o.stopped : Bun.sleep(20)); else c.put(o, `${["car", "road"][i]}.js`);
+      if (i === 2 && !stop) c.put(o, "game.js");
+      return "Done.";
+    }, { grace: 30 });
+    const t0 = performance.now(), r = await c.run();
+    expect(performance.now() - t0).toBeLessThan(400);
+    expect([r.failed, r.checked]).toEqual([stop ? 1 : 0, 0]);
+    expect(c.rows[2]!.at(-1)).toBe(stop ? "failed Stopped" : "done Done.");
+  }
+});
+
+test("the app itself finds files with syntax errors", () => {
+  const bad = (f: string, text: string) => broken([f], () => text);
+  expect(bad("a.js", "const a = 1;\nlet b = {\n")[0]).toMatch(/^a\.js has a syntax error in line \d: .+\.$/);
+  expect(bad("src/a.ts", "const a: = 1;")).toHaveLength(1);
+  expect(bad("data.json", '{ "a": 1, }')).toHaveLength(1);
+  for (const [f, text] of [["a.js", "const a = <b>x</b>;"], ["a.js", "if (x) return;\nmodule.exports = 1;"], ["a.ts", "const a = <T,>(x: T): T => x;"], ["a.tsx", "const a = <b>x</b> as any;"], ["a.js", ""], ["tsconfig.json", "{ // a comment\n}"], ["a.py", "def ("], ["a.mjs", "await x();\nexport default 1;"], ["a.js", "#!/usr/bin/env node\nwith (a) b();"]] as const) expect([f, text, bad(f, text)]).toEqual([f, text, []]);
 });

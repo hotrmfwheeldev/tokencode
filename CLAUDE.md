@@ -102,6 +102,10 @@ See README.md for features.
   copy the shared start, so every agent reads about 3,300 tokens itself. Never run on a card, so nobody knows yet how many agents pay off.
 - A user's Dory agent "wrote none of its files". Now `shown()` saves code from its reply, `must` makes the next reply a call of `edit_file`
   (`tool_choice` with a name; if an engine refuses it, without), then a new agent tries, and the rest goes to the last step. Tested with made-up agents only.
+- Agents that are done help (`next()`, `help()` and `check()` in `work()`): half of what the busiest agent has not begun, or all that one which ended left
+  behind, then a check of a finished part. A lent file belongs to whoever writes it first (`owners()`), as the other may be writing it at that
+  moment. The slower agent hears of it after its next tool call (`news` in `ToolContext`). `broken()` lets Bun parse scripts; a check
+  after which a file has new errors or lost 40% of its text is put back. Helpers go on in their own conversation, so nothing is read again.
 - Swarm speed with Dory 4B on the RTX 4060 (user, 6 agents): all quick at once, reading 800 to 1,200 tokens/s. One alone writes 50 to 60,
   as Dory goes through its layers twice per token and waits for the card's memory; several share that reading.
 - Shortening (`maybeCompact`): everything that stays is read again. A simulated session of 2 million tokens at 128k read 4.9 million again when it

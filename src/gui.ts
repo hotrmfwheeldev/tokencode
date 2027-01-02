@@ -34,7 +34,7 @@ import type { Web } from "./web";
 import { IMAGE_TYPES, listProject } from "./tools/extra";
 import { safeResolve } from "./util";
 import { persist } from "./persistent";
-import { finishText, looseEnds, tieText, planFormat, planText, readPlan, work, type Team } from "./swarm";
+import { broken, finishText, looseEnds, tieText, planFormat, planText, readPlan, work, type Team } from "./swarm";
 import { RepoScanner } from "./repo";
 import { Versions } from "./versions";
 import { createLogger } from "./log";
@@ -709,7 +709,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     if (!r.cancelled && !r.error) late();
     const ends = !built.length || r.cancelled || r.error ? [] : await loose(built);
     if (!ends.length) return r;
-    ui.note(`Not connected yet: ${ends.join(" ")}`);
+    ui.note(`Not right yet: ${ends.join(" ")}`);
     const again = await d.agent.runTurn(tieText(ends), d.ctx, approve ? { approve } : undefined, undefined, true);
     return { ...again, toolOps: r.toolOps + again.toolOps, finalText: r.finalText, shortened: r.shortened || again.shortened };
   }
@@ -724,6 +724,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       const v = new Versions(d.root).save(await names(), `Before "${said.slice(0, 80)}"`);
       if (v) ui.send("saved", { id: v.id, text: "Saved before the swarm began" });
     }
+    let far = 0;
     const id = ++teams, states = plan.parts.map(() => ({ state: "working", text: "" }));
     ui.send("team", { id, parts: plan.parts.map((p) => ({ title: p.title, files: p.files })) });
     ui.now(`${plan.parts.length} agents are working`);
@@ -731,6 +732,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       cfg: d.cfg, goal: text, plan, signal, hire: d.hire!,
       exists: (f) => fs.existsSync(path.join(d.root, f)),
       save: (f, code) => { try { const at = safeResolve(d.root, f); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, code); } catch { /* then the agent is asked again */ } },
+      read: content,
       approve: (c, why, s) => (approve ? approve(c, why) : ui.approve(c, why, s)),
       onSpeed: (tokensPerSec) => ui.tell("stats", { tokensPerSec, agents: plan.parts.length }, "speed"),
       onState: (i, state, t) => {
@@ -738,13 +740,15 @@ export function startGui(ui: WebUI, d: Deps): string {
         states[i] = { state, text: t };
         ui.tell("teamnow", { id, i, state, text: t }, `team${i}`);
         const busy = states.filter((s) => s.state === "working").length;
-        ui.now(busy ? `${busy} of ${plan.parts.length} agents are working` : "Putting the parts together", 1 - busy / plan.parts.length);
+        far = Math.max(far, 1 - busy / plan.parts.length); // whoever is done may begin again, to help
+        ui.now(busy ? `${busy} of ${plan.parts.length} agents are working` : "Putting the parts together", far);
       },
     });
     ui.send("teamend", { id, states });
     d.agent.changed();
     if (signal.aborted) { d.ctx.addNote(`The user asked: """${text}""" ${plan.parts.length} agents began to build it and were stopped, so these files may be missing or unfinished: ${plan.parts.flatMap((p) => p.files).join(", ")}.`); return null; }
-    ui.note(`${plan.parts.length} agents wrote ${r.tokens.toLocaleString("en-US")} tokens in ${Math.round(r.seconds)} s, ${Math.round(r.tokens / Math.max(1, r.seconds))} tokens/s together.${r.failed ? ` ${r.failed} did not finish.` : ""}`);
+    const count = (n: number, what: string) => `${n} ${what}${n > 1 ? "s" : ""}`, aid = [...(r.lent ? [`wrote ${count(r.lent, "file")}`] : []), ...(r.checked ? [`checked ${count(r.checked, "part")}`] : [])];
+    ui.note(`${plan.parts.length} agents wrote ${r.tokens.toLocaleString("en-US")} tokens in ${Math.round(r.seconds)} s, ${Math.round(r.tokens / Math.max(1, r.seconds))} tokens/s together.${r.failed ? ` ${r.failed} did not finish.` : ""}${aid.length ? ` Those who were done early ${aid.join(" and ")} for others.` : ""}`);
     const files = plan.parts.flatMap((p) => p.files);
     /** Rows of agents that did not finish, once the last step is over. */
     const late = () => {
@@ -754,10 +758,10 @@ export function startGui(ui: WebUI, d: Deps): string {
     };
     return { text: finishText(text, plan, r.reports, await loose(files)), files, late };
   }
-  /** Files of a page that were written but are loaded nowhere, and the other way round. */
+  function content(f: string) { try { return fs.readFileSync(path.join(d.root, f), "utf8"); } catch { return ""; } }
+  /** Files with syntax errors, files of a page that were written but are loaded nowhere, and the other way round. */
   async function loose(files: string[]) {
-    const at = (f: string) => path.join(d.root, f);
-    return looseEnds(files, await names(), (f) => { try { return fs.readFileSync(at(f), "utf8"); } catch { return ""; } }, (f) => fs.existsSync(at(f)));
+    return [...broken(files, content), ...looseEnds(files, await names(), content, (f) => fs.existsSync(path.join(d.root, f)))];
   }
   /** Every text file of the project, as it is now. */
   async function names() { return (await new RepoScanner(d.root, createLogger(null, "versions")).scan()).files.map((f) => f.path); }

@@ -405,6 +405,8 @@ export class Agent {
         const results = await scheduler.execute(res.toolCalls, toolCtx);
         toolOps += results.length;
         ctxMgr.addToolResults(results.map((r) => ({ call: r.call, result: r.result })));
+        const news = toolCtx.news?.();
+        if (news) ctxMgr.addNote(news);
 
         for (const c of cut) {
           log.event("agent.cut_off", { name: c.name, kept: c.kept, finish: res.finishReason });

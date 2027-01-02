@@ -189,7 +189,10 @@ on its own files, and at the end the main one reads everything, fits it together
   A card writes several texts at once much quicker than one after the other, but each single agent is slower than one alone.
 - An agent that only describes its files has to write them in its next reply, and code it shows in the chat is saved as the file it belongs to.
   After that a new agent tries once. What is still missing is written in the last step, so "done" means that there is something.
-- For web pages, the app itself checks whether every script and stylesheet is loaded and whether everything a page loads exists. What is
+- An agent that is done helps the others. It first writes files that a slower agent has not begun, or that one left behind. If there are none, it checks
+  a finished part of someone else and fixes what is wrong there. A check that breaks a file is undone, and checks end half a minute after
+  the last file is written at the latest.
+- The app itself looks for syntax errors in scripts and JSON files. For web pages, it also checks whether every script and stylesheet is loaded and whether everything a page loads exists. What is
   missing is given to the main agent to fix.
 - Requests for a single file, pictures and questions are still handled by one agent. So is everything while screen control is on.
 - The project is saved before the swarm begins, and "Go back to this" returns to that state.

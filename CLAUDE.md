@@ -104,6 +104,9 @@ See README.md for features.
 - llama.cpp b13895 (2 January 2027) was compared with b13806 and left out. Its quicker sorting of experts (pull request 36189) is not on the
   path that RTX 20 to 40 cards take for 2-bit experts (`ggml_cuda_should_use_mmq`). Graphs kept per batch size (31156) changed nothing either, as the helper
   nearly always guesses three tokens: 91 graphs reused with both, the same text, 7.0 and 7.1 tokens/s on a processor.
+- Replies (`src/reply.ts`): a user's Dory with thinking off thought aloud in its reply, ended it with `</think>`, and went on with tools. In a task, text
+  is sent as thinking while it is written, and `takeBack()` moves it into the reply when no tool call follows. The conversation keeps the
+  text as it was written, or the engine would read it again. `circling()` counts words like "actually" and "let me": 12 in the last 2,000 letters.
 - `src/recall.ts` saves and loads the engine's state of a chat (`--slot-save-path`). Checked with the real Qwen4, its helper and another
   context size: 724 tokens, 0.2 s each way, the next answer right. llama.cpp does not check that it is the same model file, so the
   name holds a hash of it. Qwen4 saves 63 MB at each checkpoint, up to 32 by default (2 GB), hence `--ctx-checkpoints 6`.

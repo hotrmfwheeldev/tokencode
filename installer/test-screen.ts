@@ -15,7 +15,7 @@ const check = (what: string, ok: boolean, more = "") => { console.log(`${ok ? "o
 const reg = (key: string, name: string, type: string, value: string) => spawnSync("reg", ["add", key, "/v", name, "/t", type, "/d", value, "/f"]);
 async function go(what: string, tool: string, args: object) {
   const t = performance.now(), r = await tools[tool].run(args, ctx);
-  console.log(`${String(Math.round(performance.now() - t)).padStart(6)} ms  ${what}: ${r.output.length} letters${r.meta?.screen ? `, picture ${Math.round((r.meta.screen.length * 0.75) / 1024)} KB` : ""}${r.ok ? "" : ", FAILED"}`);
+  console.log(`${String(Math.round(performance.now() - t)).padStart(6)} ms  ${what}: ${r.output.length} letters${r.meta?.screen ? `, picture ${Math.round((r.meta.screen.length * 0.75) / 1024)} KB` : ""}${r.ok ? "" : ", refused or not done"}`);
   return r as { ok: boolean; output: string; meta?: { screen?: string } };
 }
 const act = (what: string, steps: (Step | string)[]) => go(what, "screen_do", { steps });

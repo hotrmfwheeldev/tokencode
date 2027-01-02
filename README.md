@@ -326,6 +326,10 @@ back, which took 0.2 seconds with Qwen4, instead of reading everything again. Th
 with its own settings. The files are large (about 1 GB for 50,000 tokens of Qwen4): all of them together stay under 6 GB, 15 GB of
 the disk stay free, the oldest go first, and deleting a chat deletes its file.
 
+**One reply, when the work is done.** Small models think aloud between their steps, even with thinking turned off. That goes into the folded
+"Thinking" line, where you can read it, and the reply comes once at the end. Answers to questions, essays and stories still appear while they are written.
+A model that goes in circles ("Actually, maybe… Wait, let me check…") is cut off and has to use a tool next, at most twice per message.
+
 ### How long the model thinks
 
 **Thinking** beside the model menu (`/think <level>` in the terminal) sets how long the model thinks before it writes. The choice is kept

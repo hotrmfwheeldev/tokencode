@@ -150,6 +150,13 @@ static void event(const J &e) {
     arrived++;
     if (!cur || cur->k != Item::Think) { cur = &add(Item::Think); stream = (int)items.size() - 1; }
     cur->src += e["text"].s; if (cur->open) cur->fresh = true;
+  } else if (t == "takeback") {
+    const string &s = e["text"].s;
+    if (cur && (cur->k == Item::Reply || cur->k == Item::Think) && cur->src.size() >= s.size()) {
+      cur->src.resize(cur->src.size() - s.size()); cur->fresh = true; cur->settled = cur->keep = 0; cur->blocks.clear();
+      sel.t = nullptr; picks.clear(); hits.clear(); // they point into it
+      if (trim(cur->src).empty() && stream == (int)items.size() - 1) { items.pop_back(); stream = -1; }
+    }
   } else if (t == "reset") { items.clear(); hits.clear(); stream = tools = -1; follow = true; logS = {}; }
   else if (t == "chat" || t == "hello") {
     if (t == "chat") { openDirs.clear(); used = 0; speed.clear(); noPreview(); tab = 0; running = false; }

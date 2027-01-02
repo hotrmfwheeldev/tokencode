@@ -123,6 +123,14 @@ export class WebUI implements AgentUI {
 
   streamDelta(text: string) { this.send("text", { text }); }
   reasoningDelta(text: string) { this.send("thinking", { text }); }
+  /** Text that turned out to be thinking, or the reply, is taken from where it stands. The agent then sends it again in its place. */
+  takeBack(text: string) {
+    const i = this.history.findLastIndex((l) => l.startsWith('{"type":"text"') || l.startsWith('{"type":"thinking"')), e = i < 0 ? null : JSON.parse(this.history[i]!);
+    if (!text || !e?.text.endsWith(text)) return;
+    e.text = e.text.slice(0, -text.length);
+    if (e.text.trim()) this.history[i] = JSON.stringify(e); else this.history.splice(i, 1);
+    this.tell("takeback", { text });
+  }
   streamEnd(info: { tokensPerSec: number; ttftMs: number | null; contextTokens: number | null }) { this.send("stats", info); }
   filled(tokens: number) { this.send("filled", { tokens }); }
   image(path: string) { this.send("image", { path }); }

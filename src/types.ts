@@ -152,7 +152,7 @@ export interface ToolContext {
   approve?: (command: string, reason: string) => Promise<boolean>;
   /** In a swarm: null, or why this agent may not write the file. */
   mayWrite?: (file: string) => string | null;
-  /** the first reply has to call this tool */
+  /** the first reply has to call this tool ("*": any) */
   must?: string;
   /** the only tools for this message, if not all */
   only?: string[];

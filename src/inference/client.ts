@@ -23,7 +23,7 @@ export interface ChatParams {
   tools?: OpenAIToolSpec[];
   /** the tools are shown but may not be used */
   noTools?: boolean;
-  /** the reply has to call this tool */
+  /** the reply has to call this tool ("*": any) */
   must?: string;
   /** most tokens of thinking for this request, whatever level was chosen */
   brief?: number;
@@ -145,7 +145,7 @@ export class InferenceClient {
       };
       if (params.tools && params.tools.length > 0) {
         body.tools = params.tools;
-        body.tool_choice = params.noTools ? "none" : params.must ? { type: "function", function: { name: params.must } } : "auto"; // still sent, so that what the server has read already stays valid
+        body.tool_choice = params.noTools ? "none" : params.must === "*" ? "required" : params.must ? { type: "function", function: { name: params.must } } : "auto"; // still sent, so that what the server has read already stays valid
       }
       if (!this.plain.has(this.cfg.endpoint)) {
         if (this.cfg.sendCachePrompt) body.cache_prompt = true;

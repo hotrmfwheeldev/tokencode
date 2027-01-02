@@ -9,6 +9,7 @@
  * repeated-call loop guards and compaction happen at safe points.
  */
 import { justTalk, smallTalk, TALK } from "./talk";
+import { ACT, asks, circling, parts, SAY } from "./reply";
 import { CHECK, LOOK_UP, RUN_IT, thorough, useTools } from "./thinking";
 import { plainUrl, WEB_TOOLS } from "./web";
 import { typoNote, typos } from "./typos";
@@ -35,6 +36,8 @@ import { EditLog, describeUndo } from "./undo";
 export interface AgentUI extends SchedulerUI {
   streamDelta(text: string): void;
   reasoningDelta(text: string): void;
+  /** Takes `text` back from the end of what was shown last, as it belongs elsewhere. */
+  takeBack?(text: string): void;
   /** One more token was written, whatever it is for. */
   wrote?(): void;
   streamEnd(info: { ttftMs: number | null; tokensOut: number; tokensPerSec: number; finishReason: string; contextTokens: number | null; steps: number }): void;
@@ -237,7 +240,8 @@ export class Agent {
         ctxMgr.setSystem(system);
       }
 
-      let brief: number | undefined;
+      let brief: number | undefined, act = false, circles = 0, asked = false;
+      const quiet = own || (!talk && !asks(userText)); // the user wants the work, so what is written on the way is not a reply
       for (let step = 1; step <= cfg.maxSteps; step++) {
         if (controller.signal.aborted) {
           cancelled = true;
@@ -249,23 +253,53 @@ export class Agent {
         const ctxTokens = ctxMgr.tokens();
         metrics.recordContext(ctxTokens);
 
-        let res;
+        let res, thought = false, text = "", live = ""; // all that was written in this step, and what of it stands there as the reply
+        const around = new AbortController();
+        const onContent = (d: string) => {
+          this.ui.wrote?.();
+          text += d;
+          if (quiet) {
+            this.ui.now?.("Planning the next step");
+            if (text === d && thought) this.ui.reasoningDelta("\n\n");
+            this.ui.reasoningDelta(d);
+            if (circles < 2 && text.length % 200 < d.length && circling(text)) around.abort();
+            return;
+          }
+          this.ui.now?.("Writing the reply");
+          const at = text.indexOf("</think>", Math.max(0, text.length - d.length - 8));
+          if (at < 0) { live += d; return this.ui.streamDelta(d); }
+          this.ui.takeBack?.(live); // it was thinking after all
+          this.ui.reasoningDelta(text.slice(0, at));
+          live = text.slice(at + 8).trimStart();
+          if (live) this.ui.streamDelta(live);
+        };
         this.ui.now?.("Reading the conversation");
         try {
           res = await client.chat({
             messages: ctxMgr.messages(),
             tools: registry.toOpenAI(),
             noTools: talk && !facts,
-            must: step === 1 ? toolCtx.must : undefined,
+            must: act ? "*" : step === 1 ? toolCtx.must : undefined,
             brief,
-            signal: controller.signal,
+            signal: AbortSignal.any([controller.signal, around.signal]),
             sampling: loops ? LOOSER[loops - 1] : undefined,
-            onContent: (d) => { this.ui.wrote?.(); this.ui.now?.("Writing the reply"); this.ui.streamDelta(d); },
-            onReasoning: (d) => { this.ui.wrote?.(); this.ui.now?.("Thinking"); this.ui.reasoningDelta(d); },
+            onContent,
+            onReasoning: (d) => { thought = true; this.ui.wrote?.(); this.ui.now?.("Thinking"); this.ui.reasoningDelta(d); },
             onRead: (done, total, rate) => this.ui.now?.(`Reading the conversation, ${amount(done, total, rate)}`, done / total),
             onCall: (name, args) => { this.ui.wrote?.(); this.ui.now?.(writingCall(name, args)); },
           });
+          act = false;
         } catch (err: any) {
+          if (around.signal.aborted && !controller.signal.aborted) {
+            log.event("agent.circling", { step, circles });
+            circles += 1;
+            act = true;
+            this.ui.note("The model went in circles, so it was told to look or act instead.");
+            this.ui.streamEnd({ ttftMs: null, tokensOut: 0, tokensPerSec: 0, finishReason: "loop", contextTokens: ctxTokens, steps: step });
+            ctxMgr.addNote(ACT);
+            step -= 1; // nothing of it enters the conversation
+            continue;
+          }
           if (err instanceof InferError && err.kind === "loop") {
             log.event("agent.loop", { step, loops });
             if (loops >= LOOSER.length) throw new Error("the model kept repeating itself, also with other settings. Start a new chat, describe the task in smaller parts, or use a larger variant of the model.");
@@ -299,7 +333,20 @@ export class Agent {
         }
 
         if (res.promptTokens) ctxMgr.measured(res.promptTokens, ctxTokens);
-        finalText = res.content || finalText;
+        const { aside, reply } = parts(res.content), ends = res.toolCalls.length === 0, full = res.finishReason === "length";
+        const more = !ends || full || step >= cfg.maxSteps ? null
+          : !reply && (aside || res.reasoning) && !asked ? "say"
+          : cfg.thinking === "ultra" && touched && !checked ? "check"
+          : thorough(cfg) === 2 && touched && !ran && !checked && !own ? "run" : null;
+        if (reply) finalText = reply;
+        if (quiet && ends && !more) {
+          this.ui.takeBack?.(text);
+          if (aside) this.ui.reasoningDelta(aside);
+          if (reply) this.ui.streamDelta(reply);
+        } else if (!quiet && live && (!ends || more)) {
+          this.ui.takeBack?.(live);
+          this.ui.reasoningDelta(live);
+        }
         const tps = res.genMs > 0 ? res.tokensOut / (res.genMs / 1000) : 0;
         this.ui.streamEnd({
           ttftMs: res.ttftMs,
@@ -333,16 +380,20 @@ export class Agent {
         };
         ctxMgr.addAssistant(assistantMsg);
 
-        if (res.toolCalls.length === 0) {
-          if (res.finishReason === "length") {
+        if (ends) {
+          if (full) {
             truncated = true;
             ctxMgr.addNote("the previous response hit the token limit and was cut off; continue where you left off");
-          } else if (cfg.thinking === "ultra" && touched && !checked && step < cfg.maxSteps) {
+          } else if (more === "say") {
+            asked = true;
+            ctxMgr.addNote(SAY);
+            continue;
+          } else if (more === "check") {
             checked = true;
             ctxMgr.addNote(CHECK);
             this.ui.note("Ultra: checking the work again.");
             continue;
-          } else if (thorough(cfg) === 2 && touched && !ran && !checked && !own && step < cfg.maxSteps) {
+          } else if (more === "run") {
             checked = true;
             ctxMgr.addNote(RUN_IT);
             continue;

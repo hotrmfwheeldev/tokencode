@@ -38,7 +38,7 @@ test("reading, thinking, writing and tools are reported, and the server reads ah
   expect(bodies[1].messages.slice(0, shared)).toEqual(bodies[0].messages.slice(0, shared)); // or the head start is lost
   expect(bodies[1].tools).toEqual(bodies[0].tools);
   await Bun.sleep(200);
-  for (const t of ["Reading the conversation", "Thinking", "Writing a command: echo hi", "Running echo hi", "Writing the reply"]) expect(seen).toContain(t);
+  for (const t of ["Reading the conversation", "Thinking", "Writing a command: echo hi", "Running echo hi", "Planning the next step"]) expect(seen).toContain(t);
 
   h.cfg.endpoint = "https://example.com/v1/chat/completions"; // another computer, perhaps paid by the token
   const asked = bodies.length;

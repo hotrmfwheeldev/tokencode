@@ -770,6 +770,12 @@ const on = {
     }
     stream.lastChild.append(e.text);
   },
+  takeback: e => {
+    if (!stream) return;
+    const reply = stream.className === "reply", left = (reply ? stream.source : stream.lastChild.textContent).slice(0, -e.text.length);
+    if (!left.trim()) { if (painting === stream) painting = null; stream.remove(); stream = null; }
+    else if (reply) { stream.source = left; paint(stream); } else stream.lastChild.textContent = left;
+  },
   batch: () => { stream = null; tools = add(el("div", "tools")); },
   tool: e => { if (!tools) tools = add(el("div", "tools")); tools.append(toolRow(e, "run")); },
   toolend: e => {

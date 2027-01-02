@@ -68,6 +68,18 @@ function findWhitespaceNearMatch(content: string, needle: string): string | null
   return null;
 }
 
+/** The lines an edit that found nothing was probably meant for, so that the model need not read the file again. */
+export function aimed(text: string, old: string): string {
+  const lines = text.split("\n"), wanted = old.split("\n").map((l) => l.trim()), at = new Map<string, number[]>(), votes = new Map<number, number>();
+  lines.forEach((l, i) => { const t = l.trim(); if (t.length > 3) (at.get(t) ?? at.set(t, []).get(t)!).push(i); });
+  wanted.forEach((w, i) => { const all = at.get(w) ?? []; for (const n of all) votes.set(n - i, (votes.get(n - i) ?? 0) + 1 / all.length); });
+  const [best, next] = [...votes].sort((a, b) => b[1] - a[1]), small = text.length <= 1500;
+  if (!small && (!best || best[1] === next?.[1])) return ""; // nowhere, or several places that fit as well
+  const from = small ? 0 : Math.max(0, best![0] - 3), to = small ? lines.length : Math.min(lines.length, best![0] + wanted.length + 4);
+  const now = lines.slice(from, to).join("\n");
+  return now.trim() && now.length <= 4000 ? `. Nothing was changed. Lines ${from + 1}-${to} are now:\n${now}\nCopy old_string from these lines exactly.` : "";
+}
+
 /** Small models fill in every field, and write a new file by replacing "" with its text. What is left empty does not count as a second way to edit. */
 function meant(args: any, abs: string): any {
   const a = { ...args }, text = (v: unknown) => typeof v === "string" && v !== "", range = Number(a.start_line) > 0;
@@ -156,13 +168,21 @@ export const editFileTool: ToolDef = {
     if (stat.size > 4 * 1024 * 1024) return { ok: false, output: `${rel} is too large to edit (>4MB)` };
 
     const originalBuf = await fsp.readFile(abs); // raw bytes: the file may not be valid UTF-8
-    const original = originalBuf.toString("utf8");
+    const raw = originalBuf.toString("utf8");
+    // Windows line endings: a model writes \n alone, so the whole edit happens without the \r, which come back when the file is written.
+    const windows = raw.includes("\r\n") && !/(?:^|[^\r])\n/.test(raw), plain = (t: string) => t.replaceAll("\r\n", "\n");
+    const original = windows ? plain(raw) : raw;
+    if (windows) for (const k of ["old_string", "new_string", "replacement", "content"]) if (typeof args[k] === "string") args[k] = plain(args[k]);
     let expected: string;
     let summary: string;
 
     if (hasOldNew) {
-      const oldStr: string = args.old_string;
-      const newStr: string = typeof args.new_string === "string" ? args.new_string : "";
+      let oldStr: string = args.old_string;
+      let newStr: string = typeof args.new_string === "string" ? args.new_string : "";
+      if (!original.includes(oldStr)) { // a file with both kinds of line endings
+        const other = plain(oldStr).replaceAll("\n", "\r\n");
+        if (original.includes(other)) { oldStr = other; newStr = plain(newStr).replaceAll("\n", "\r\n"); }
+      }
       if (oldStr === "") return { ok: false, output: "old_string must be non-empty (use content mode to create files)" };
       const occurrences = countOccurrences(original, oldStr);
       const replaceAll: boolean = args.replace_all === true;
@@ -170,7 +190,7 @@ export const editFileTool: ToolDef = {
         const hint = findWhitespaceNearMatch(original, oldStr);
         return {
           ok: false,
-          output: `old_string not found in ${rel}${hint ? `; but ${hint}` : "; check exact indentation and whitespace"}`,
+          output: `old_string not found in ${rel}${hint ? `; but ${hint}` : "; check exact indentation and whitespace"}${aimed(original, oldStr)}`,
         };
       }
       if (occurrences > 1 && !replaceAll) {
@@ -218,11 +238,12 @@ export const editFileTool: ToolDef = {
     }
 
     // Write, verify by re-reading, restore on mismatch.
+    const written = windows ? plain(expected).replaceAll("\n", "\r\n") : expected;
     ctx.recordEdit?.(abs, originalBuf, stat.mode);
     try {
-      await fsp.writeFile(abs, expected, "utf8");
+      await fsp.writeFile(abs, written, "utf8");
       const reread = await fsp.readFile(abs, "utf8");
-      if (reread !== expected) {
+      if (reread !== written) {
         await fsp.writeFile(abs, originalBuf);
         return {
           ok: false,

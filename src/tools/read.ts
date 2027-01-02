@@ -66,7 +66,7 @@ async function readSingleFile(absPath: string, root: string, offset: number, lim
   if (isBinarySample(buf)) {
     return { ok: false, output: `${relTo(root, absPath)} looks binary — read_file only handles text files` };
   }
-  const allLines = buf.toString("utf8").split("\n");
+  const allLines = buf.toString("utf8").replaceAll("\r\n", "\n").split("\n");
   // A trailing newline produces a final empty element; drop it for display.
   if (allLines.length > 0 && allLines[allLines.length - 1] === "") allLines.pop();
   const total = allLines.length;

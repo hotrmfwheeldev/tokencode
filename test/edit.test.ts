@@ -5,6 +5,7 @@ import { describe, test, expect } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { makeEngine, rmTree, type EngineHandle } from "./helpers";
+import { aimed } from "../src/tools/edit";
 import type { ToolContext } from "../src/types";
 
 async function withEngine(fn: (h: EngineHandle) => Promise<void>) {
@@ -74,6 +75,39 @@ describe("edit_file", () => {
       expect(res.ok).toBe(true);
       expect(res.output).toContain("replaced 2 occurrence");
       expect(fs.readFileSync(path.join(h.root, "dup.txt"), "utf8")).toBe("gamma\nbeta\ngamma\n");
+    });
+  });
+
+  test("an edit that misses its place shows the lines that stand there", () => {
+    const text = Array.from({ length: 200 }, (_, i) => `const value${i} = ${i};`).join("\n");
+    const told = aimed(text, "const value99 = 99;\nconst value100 = 1;\nconst value101 = 101;");
+    expect(told).toContain("Lines 97-106 are now:\nconst value96 = 96;");
+    expect(told).toContain("const value100 = 100;");
+    expect(told.length).toBeLessThan(400);
+    expect(aimed(text, "function nowhere() {")).toBe("");
+    expect(aimed(`${text}\nsame();\n\n\nsame();`, "same();\nother();")).toBe(""); // two places fit as well
+    expect(aimed("a();\nb();\n", "c();")).toContain("a();\nb();"); // a small file is shown whole
+    expect(aimed("", "c();")).toBe("");
+  });
+
+  test("files with Windows line endings can be edited over several lines and keep them", async () => {
+    await withEngine(async (h) => {
+      const ctx = ctxFor(h), f = path.join(h.root, "w.js"), now = () => fs.readFileSync(f, "utf8"), edit = async (a: object) => (await h.registry.get("edit_file")!.run({ path: "w.js", ...a }, ctx)).ok;
+      fs.writeFileSync(f, "a();\r\nb();\r\nc();\r\n");
+      expect(await edit({ old_string: "a();\nb();", new_string: "a();\nx();\ny();" })).toBe(true);
+      expect(now()).toBe("a();\r\nx();\r\ny();\r\nc();\r\n");
+      expect(await edit({ start_line: 2, end_line: 3, replacement: "z();\nz();" })).toBe(true);
+      expect(await edit({ old_string: "c();\r\n", new_string: "d();\r\n" })).toBe(true);
+      expect(now()).toBe("a();\r\nz();\r\nz();\r\nd();\r\n");
+      expect(await edit({ content: "one();\ntwo();\n" })).toBe(true);
+      expect(now()).toBe("one();\r\ntwo();\r\n");
+      fs.writeFileSync(f, "a();\r\nb();\r\nc();\nd();\n"); // both kinds: only what is replaced changes
+      expect(await edit({ old_string: "a();\nb();", new_string: "x();\ny();" })).toBe(true);
+      expect(await edit({ old_string: "c();\nd();", new_string: "z();" })).toBe(true);
+      expect(now()).toBe("x();\r\ny();\r\nz();\n");
+      fs.writeFileSync(f, "a();\nb();\n");
+      expect(await edit({ old_string: "a();\nb();", new_string: "x();\ny();" })).toBe(true);
+      expect(now()).toBe("x();\ny();\n");
     });
   });
 

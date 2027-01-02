@@ -17,7 +17,7 @@ export const ABOUT: Record<Level, string> = {
 const MOST: Partial<Record<Level, number>> = { "very low": 160, low: 1000 };
 export const ENOUGH = "\n\nThat is enough thinking. I act now.\n";
 /** Where "ultra" makes the model look at its work again. */
-export const CHECK = "Before you finish, check your own work like a strict reviewer who wants to find mistakes. Read the changed files again. Look for what the request asked for and is missing, for bugs, and for cases that were forgotten. Run the project's tests or build if it has them. Fix what you find. If everything is right, say in one or two sentences what was done.";
+export const CHECK = "Before you finish, check your own work like a strict reviewer who wants to find mistakes. Go through the request and list every single thing it asks for. For each one, find the lines that do it, or write what is missing. Passing tests are not proof: try the cases nobody tested, such as empty or wrong input, doing it twice, and stopping halfway. Run the project's tests or build if it has them. Fix what you find. If everything is right, say in one or two sentences what was done.";
 
 /** At "extra high": files were changed and nothing was run since. */
 export const RUN_IT = "You have not run anything since your last change. Run it or its tests now and read the real output. If nothing in this project can be run, read the changed files once more instead. Fix what is wrong, then finish.";

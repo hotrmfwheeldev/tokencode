@@ -138,6 +138,15 @@ See README.md for features.
 - Whole files are sent without line numbers: with Qwen4's tokenizer `N | ` made five source files of this project 36% longer. Ranges keep them.
 - llama.cpp pull request 33946 ("layer-wise prefill") brought the experts in once per large batch, also for Qwen4. It was closed in December
   2026 without a merge. b13915 has a quicker TOP_K (36394): 1 to 3% more reading on a card that holds all of Qwen4, so less here. Not worth 780 MB.
+- Strata looked at again (2 January 2027). New since December: its offshoot PolyStrata names 16 GB of memory as the floor for UD-IQ2_XS (an estimate)
+  and reports 64 tokens/s writing, 1,110 reading and 8.8 GiB of memory on an RTX 5060 laptop with 32 GB. On an RTX 5070 laptop with the same file,
+  tuned llama.cpp wrote 76 and Strata 95 (pepitedata.com). RTX 4060 laptops with 32 and 64 GB: 1,900 to 2,400 reading, but 17 to 25 GiB of memory with larger
+  files. Nobody reported 16 GB with an 8 GB card. MIT license. It would be one more engine and a download of about 24 GB, so the user decides.
+- "47% better at coding" (a video about Modulator, PathGuided): Qwen4 at full precision finished 38% of 28 jobs, 56% with checks and a review by the same
+  model in a fresh session, 50 minutes each. 48 of 51 bugs had passed the project's tests, hence the words of `CHECK`. Taken from it as well: an edit
+  that misses its place shows the lines that stand there (`aimed()`). A review in a new session is not built: with one slot the chat is read again after it.
+- Files with Windows line endings: until 0.18.1 every edit over several lines failed in them, as models write `\n` alone. `edit_file` now works without
+  the `\r` and puts them back, and `read_file` leaves them out.
 - Reading less: `read_file` shows a file of more than 24,000 letters by its beginning and its declarations, unless a range is asked for, and a
   result that stands in the chat word for word already is replaced by a pointer to it (`addToolResults`). The prompt says to find the place first
   and read the lines around it. Tool descriptions leave out what the names say already (770 letters less at the start of every chat). The real Qwen4 (IQ1_S, level low), asked to fix

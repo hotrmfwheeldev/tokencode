@@ -26,7 +26,7 @@ import { ToolRegistry } from "./tools";
 import type { ContextManager } from "./context";
 import { RepoScanner, type RepoScan } from "./repo";
 import { IMAGE_TYPES } from "./tools/extra";
-import { condense } from "./tools/condense";
+import { condense, shorten } from "./tools/condense";
 import { attachment, suggestVerify } from "./speed";
 import { buildEnvMessage, systemMessage } from "./prompt";
 import { safeResolve, fnv1a } from "./util";
@@ -161,7 +161,8 @@ export class Agent {
       const { job, finished } = await ctx.jobs.wait(view.id, ctx.cfg.shellTimeoutMs, ctx.signal);
       if (!finished) ctx.jobs.kill(view.id, "SIGKILL");
       ok = finished && job.status === "done";
-      output = condense(command, ctx.jobs.tail(view.id, "both", 20_000)).slice(ok ? -400 : -5000);
+      const text = condense(command, ctx.jobs.tail(view.id, "both", 20_000));
+      output = ok ? text.slice(-400) : shorten(text, 5000);
     } catch (err: any) {
       output = String(err?.message ?? err);
     }

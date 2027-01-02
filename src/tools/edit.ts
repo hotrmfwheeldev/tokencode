@@ -17,6 +17,7 @@ import path from "node:path";
 import type { ToolContext, ToolDef, ToolResult } from "../types";
 import { relTo, safeResolve } from "../util";
 import { lineDiff } from "./diff";
+import { holding, places, projectFiles, resembling, whereIs } from "./near";
 
 function countOccurrences(haystack: string, needle: string): number {
   if (needle === "") return 0;
@@ -74,8 +75,10 @@ export function aimed(text: string, old: string): string {
   lines.forEach((l, i) => { const t = l.trim(); if (t.length > 3) (at.get(t) ?? at.set(t, []).get(t)!).push(i); });
   wanted.forEach((w, i) => { const all = at.get(w) ?? []; for (const n of all) votes.set(n - i, (votes.get(n - i) ?? 0) + 1 / all.length); });
   const [best, next] = [...votes].sort((a, b) => b[1] - a[1]), small = text.length <= 1500;
-  if (!small && (!best || best[1] === next?.[1])) return ""; // nowhere, or several places that fit as well
-  const from = small ? 0 : Math.max(0, best![0] - 3), to = small ? lines.length : Math.min(lines.length, best![0] + wanted.length + 4);
+  // No line is as in it, or several places fit as well: then by the words.
+  const like = small ? null : best && best[1] !== next?.[1] ? [best[0], best[0] + wanted.length] : resembling(text, old);
+  if (!small && !like) return "";
+  const from = small ? 0 : Math.max(0, like![0]! - 3), to = small ? lines.length : Math.min(lines.length, like![1]! + 4);
   const now = lines.slice(from, to).join("\n");
   return now.trim() && now.length <= 4000 ? `. Nothing was changed. Lines ${from + 1}-${to} are now:\n${now}\nCopy old_string from these lines exactly.` : "";
 }
@@ -155,7 +158,7 @@ export const editFileTool: ToolDef = {
           meta: { path: relTo(ctx.root, abs), created: true, diff: lineDiff("", args.content) },
         };
       }
-      return { ok: false, output: `file not found: ${rel} — read it first (read_file) or use the content mode to create it` };
+      return { ok: false, output: `file not found: ${rel}${whereIs(rel, await projectFiles(ctx.root)) || " — read it first (read_file)."} A new file is made with content.` };
     }
 
     let stat;
@@ -187,17 +190,17 @@ export const editFileTool: ToolDef = {
       const occurrences = countOccurrences(original, oldStr);
       const replaceAll: boolean = args.replace_all === true;
       if (occurrences === 0) {
-        const hint = findWhitespaceNearMatch(original, oldStr);
+        const hint = findWhitespaceNearMatch(original, oldStr), lines = aimed(original, oldStr), at = hint || lines ? [] : await holding(ctx.root, oldStr, await projectFiles(ctx.root), rel.replaceAll("\\", "/"));
         return {
           ok: false,
-          output: `old_string not found in ${rel}${hint ? `; but ${hint}` : "; check exact indentation and whitespace"}${aimed(original, oldStr)}`,
+          output: `old_string not found in ${rel}${hint ? `; but ${hint}` : at.length ? `. Those lines are in ${at.join(", ")}` : "; check exact indentation and whitespace"}${lines}`,
         };
       }
       if (occurrences > 1 && !replaceAll) {
         const firstLine = original.slice(0, original.indexOf(oldStr)).split("\n").length;
         return {
           ok: false,
-          output: `old_string appears ${occurrences} times in ${rel} (first at line ${firstLine}). Provide more surrounding context to make it unique, or set replace_all: true.`,
+          output: `old_string appears ${occurrences} times in ${rel} (first at line ${firstLine}). Provide more surrounding context to make it unique, or set replace_all: true.${places(original, oldStr)}`,
         };
       }
       expected = replaceAll ? original.split(oldStr).join(newStr) : original.replace(oldStr, () => newStr);

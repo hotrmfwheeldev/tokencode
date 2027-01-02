@@ -8,6 +8,7 @@
  */
 import path from "node:path";
 import { broken, looseEnds } from "./swarm";
+import { lineDiff } from "./tools/diff";
 import type { ToolResult } from "./types";
 
 /** A file as it was before the task (null: it is new) and as it is now (null: it is gone). */
@@ -119,7 +120,7 @@ export const faults = (file: string, text: string): string[] => { const b = brok
 
 // ---------------------------------------------------------------- the gate
 
-interface Proof { name: string; ok: boolean; /** passed at some time */ green: boolean; /** the edits it has seen */ at: number; args: Record<string, unknown>; ms: number; again: boolean; /** the last lines of what it printed */ said: string; /** ran in this task */ now: boolean }
+interface Proof { name: string; ok: boolean; /** passed at some time */ green: boolean; /** the edits it has seen */ at: number; args: Record<string, unknown>; ms: number; again: boolean; /** the last lines of what it printed */ said: string; /** ran in this task */ now: boolean; /** the changed files as they were when it last passed */ had?: Map<string, string | null> }
 export interface Hold { /** for the model */ told: string; /** for the user */ said: string }
 /** What a project's checks said. It outlives a task: a check that passed an hour ago still has to. */
 export class Proofs {
@@ -219,15 +220,26 @@ export class Gates {
     if (!c || ok === null) return "";
     const old = this.t.proofs.all.get(c.name), worse = !ok && !!old?.ok && this.edits > 0;
     this.t.proofs.all.delete(c.name); // the last one stands last
-    this.t.proofs.all.set(c.name, { name: c.name, ok, green: ok || !!old?.green, at: rev, args, ms, again: c.again && !args.background, said: end(output), now: true });
-    return worse ? "\n\n[This passed before your last changes, so they broke it.]" : "";
+    this.t.proofs.all.set(c.name, { name: c.name, ok, green: ok || !!old?.green, at: rev, args, ms, again: c.again && !args.background, said: end(output), now: true, had: ok ? this.files() : old?.had });
+    return worse ? `\n\n[This passed before your last changes, so they broke it.${this.since(old?.had)}]` : "";
+  }
+  private files = () => new Map(this.t.changes().map((c) => [c.path, c.now]));
+  /** What was changed since a check passed. A model finds its mistake there quicker than in the whole output (26 of 30 tasks instead of 17 in Modulator's trial). */
+  private since(had?: Map<string, string | null>): string {
+    if (!had) return "";
+    const flat = (t: string | null) => (t ?? "").replaceAll("\r\n", "\n"), parts = this.t.changes().flatMap((c) => {
+      const was = had.has(c.path) ? had.get(c.path)! : c.before;
+      return was === c.now ? [] : [c.now === null ? `${c.path} (deleted)` : `${c.path}:\n${lineDiff(flat(was), flat(c.now), 1)}`];
+    });
+    const all = parts.join("\n");
+    return !parts.length ? "" : all.length > 2500 ? ` Changed since then: ${this.t.changes().filter((c) => (had.has(c.path) ? had.get(c.path) : c.before) !== c.now).map((c) => c.path).slice(0, 12).join(", ")}.` : ` Changed since then (- is gone, + is new):\n${all}`;
   }
 
   /** Something the user set is run after every edit. */
   checked(command: string, ok: boolean, output: string): void {
     const old = this.t.proofs.all.get(command);
     this.t.proofs.all.delete(command);
-    this.t.proofs.all.set(command, { name: command, ok, green: ok || !!old?.green, at: this.t.proofs.rev, args: { command }, ms: 0, again: true, said: end(output), now: true });
+    this.t.proofs.all.set(command, { name: command, ok, green: ok || !!old?.green, at: this.t.proofs.rev, args: { command }, ms: 0, again: true, said: end(output), now: true, had: ok ? this.files() : old?.had });
     this.ranAt = this.edits;
   }
 
@@ -270,9 +282,9 @@ export class Gates {
     const fails = this.t.part ? [] : [...proofs.all.values()].filter((p) => !p.ok && p.at === proofs.rev && (p.now || p.green));
     const fell = fails.filter((p) => p.green);
     if (fails.length) {
-      const p = (fell.length ? fell : fails).at(-1)!, text = `\`${p.name}\` ${p.green ? "passed before and fails now" : "fails"}`;
+      const p = (fell.length ? fell : fails).at(-1)!, what = p.green ? this.since(p.had).trim() : "", text = `\`${p.name}\` ${p.green ? "passed before and fails now" : "fails"}`;
       if (this.once("checks", p.green ? 2 + level : 1 + level)) return {
-        told: `You are not done: ${text}. Its output ends with:\n${p.said}\nFind the cause, fix it in the code and run it again. Never change a test just to make it pass.${p.green ? "" : " If it failed before your work already and has nothing to do with the request, leave it and say so in your reply."} If you cannot fix it, say so plainly in your reply.`,
+        told: `You are not done: ${text}. Its output ends with:\n${p.said}\n${what ? `${what}\n` : ""}Find the cause, fix it in the code and run it again. Never change a test just to make it pass.${p.green ? "" : " If it failed before your work already and has nothing to do with the request, leave it and say so in your reply."} If you cannot fix it, say so plainly in your reply.`,
         said: `Not done yet: ${text}.`,
       };
       this.open.push(...fails.map((f) => `\`${f.name}\` fails.`));

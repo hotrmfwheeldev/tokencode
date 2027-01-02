@@ -358,6 +358,11 @@ changes and what was tested, but not how the work came about. It may read files 
 that point at a line which is really there are passed on, and the first chat checks each before it changes anything. Ultra looks once more after
 the fixes. The reply waits for all of this. With a model file that tokencode started, the first chat is saved meanwhile and is not read again.
 
+**Help instead of "not found".** A failed step costs a small model several more. So when an edit does not find its lines, tokencode shows the lines that are
+there now; when it fits several places, it names the function around each; when a file or a name does not exist, it says what is called
+something like it, or where else the search finds it. When a test that passed fails, the model sees what it changed since. Long test output shows each
+cause of failure twice at most and names the other tests, so a run with 26 failures of 120 takes 2,900 letters to read instead of 11,200.
+
 The idea and most of these rules come from [Modulator](https://github.com/PathGuided/modulator) by PathGuided (Apache 2.0). In
 [their study](https://pathguided.com/reports/workhorses) Qwen4 finished 56% of 28 programming jobs, each tried three times, with such checks and 38% without.
 tokencode's version is written anew and has not been measured like that.

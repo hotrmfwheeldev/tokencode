@@ -7,8 +7,8 @@
  */
 import type { ToolContext, ToolDef, ToolResult } from "../types";
 import { riskOf } from "./risk";
-import { condense } from "./condense";
-import { clamp, fmtMs, headTail, relTo, safeResolve } from "../util";
+import { condense, shorten } from "./condense";
+import { clamp, fmtMs, relTo, safeResolve } from "../util";
 
 export const runShellTool: ToolDef = {
   name: "run_shell",
@@ -89,15 +89,15 @@ export const runShellTool: ToolDef = {
     const late = !finished || (job.status === "killed" && duration >= timeoutMs); // it can be gone before the wait for it ends
     const outCap = Math.max(500, Math.floor(ctx.cfg.shellOutputCapChars * 0.7));
     const errCap = Math.floor(ctx.cfg.shellOutputCapChars * 0.3);
-    const stdout = headTail(condense(cmd, ctx.jobs.tail(view.id, "out", outCap * 4)), outCap);
-    const stderr = headTail(condense(cmd, ctx.jobs.tail(view.id, "err", errCap * 4)), errCap);
+    const stdout = shorten(condense(cmd, ctx.jobs.tail(view.id, "out", outCap * 4)), outCap);
+    const stderr = shorten(condense(cmd, ctx.jobs.tail(view.id, "err", errCap * 4)), errCap);
 
     const parts: string[] = [`$ ${cmd}`, `cwd: ${relTo(ctx.root, cwd)}`];
     if (late) parts.push(`TIMEOUT after ${fmtMs(timeoutMs)} — process was killed; partial output follows`);
     else parts.push(`exit ${job.exitCode ?? "?"} · ${fmtMs(duration)}${job.status === "killed" ? " · killed" : ""}`);
-    if (stdout.text.trim()) parts.push(`--- stdout ---\n${stdout.text}`);
-    if (stderr.text.trim()) parts.push(`--- stderr ---\n${stderr.text}`);
-    if (!stdout.text.trim() && !stderr.text.trim()) parts.push("(no output)");
+    if (stdout.trim()) parts.push(`--- stdout ---\n${stdout}`);
+    if (stderr.trim()) parts.push(`--- stderr ---\n${stderr}`);
+    if (!stdout.trim() && !stderr.trim()) parts.push("(no output)");
 
     ctx.markRepoDirty(); // any command may change repository state
     return {

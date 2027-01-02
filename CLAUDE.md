@@ -152,6 +152,12 @@ See README.md for features.
   A swarm's agent answers only for its own files.
 - The look: `aside()` in `recall.ts` saves the chat's state, lets the second chat run and loads it again, as there is one slot. If a long chat cannot be saved there is
   no look. Findings that name a file or line which does not exist are dropped, and the first chat is told to check each. Whoever looks gets read tools and the shell, and files that its commands changed are put back.
+- `research/interventions` in Modulator's repository holds 479 small trials, most with 30 tasks per variant and three cheap models (low effort). Built in, as they need no
+  model and won clearly: the lines an edit missed (12 to 29 tasks), the functions around several matches (12 to 25), names like the one searched for (22 to 28),
+  where a missing file is, each cause of failure shown (17 to 26), what changed since a check passed. Left out: refusing weakened tests (nothing found in 1,007 patches),
+  requirement lists before or after the work (29 without, 27 with), a call to step back when stuck (helps one model, hurts two), less thinking until the
+  first edit (Qwen4 would read its chat again at each change of level).
+- `search_code` with ripgrep used to print whole paths on every line, and refused `path: "."`. Look at real tool results now and then, not only at tests.
 - Seen with the 1.5B coding model: its whole reply was an `edit_file` call in a fence, so nothing ran and the task ended. `SHOWN` now asks for the call.
 - Files with Windows line endings: until 0.18.1 every edit over several lines failed in them, as models write `\n` alone. `edit_file` now works without
   the `\r` and puts them back, and `read_file` leaves them out.

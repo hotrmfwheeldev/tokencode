@@ -143,7 +143,7 @@ describe("search_code", () => {
       expect((await find({ path: "src/util.ts" })).output).toContain("src/util.ts:");
       expect((await find({ glob: "*.{js,ts}" })).output).toContain("src/util.ts");
       expect((await find({ glob: "src/**/*.{js,ts}" })).output).toContain("src/util.ts");
-      expect((await find({ glob: "*.{js,t}" })).output).toBe("no matches");
+      expect((await find({ glob: "*.{js,t}" })).output).toStartWith("no matches with");
     });
   });
 

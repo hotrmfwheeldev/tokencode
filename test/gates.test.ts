@@ -101,7 +101,7 @@ describe("the end of a task", () => {
     const t = project();
     t.run("npm test", true);
     t.edit("a.js", "export const a = 2;\n");
-    expect(t.run("npm test", false)).toContain("This passed before your last changes");
+    expect(t.run("npm test", false)).toContain("This passed before your last changes, so they broke it. Changed since then (- is gone, + is new):\na.js:\n-export const a = 1;\n+export const a = 2;");
     t.p.check = false;
     expect((await t.g.finish())!.told).toContain("1 failed: a is 2");
     expect(await t.g.finish()).toBe(null); // it changed nothing since

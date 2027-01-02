@@ -3,7 +3,7 @@ import fs from "node:fs";
 import type { ToolContext, ToolDef, ToolResult } from "../types";
 import { relTo, safeResolve } from "../util";
 
-const DECL = /^\s*(?:export\s+(?:default\s+)?)?(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|def|fn|func|struct|trait|impl|module)\b|^\s*export\s+(?:const|let)\b|^#{1,3}\s/;
+export const DECL = /^\s*(?:export\s+(?:default\s+)?)?(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|def|fn|func|struct|trait|impl|module)\b|^\s*export\s+(?:const|let)\b|^#{1,3}\s/;
 
 /** Lines that declare something, with their numbers, from line `from` on. */
 export const declarations = (lines: string[], from = 1) => lines.flatMap((l, i) => (i + 1 >= from && DECL.test(l) ? [`${i + 1}| ${l.trim().slice(0, 120)}`] : []));

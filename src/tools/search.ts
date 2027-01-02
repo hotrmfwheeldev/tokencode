@@ -5,11 +5,13 @@
  * TypeScript walker+regex scan otherwise. Results are compact:
  * `path:line: text`, capped in both lines and bytes.
  */
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import type { ToolContext, ToolDef, ToolResult } from "../types";
 import { clamp, headTail, relTo, safeResolve } from "../util";
+import { akin, projectFiles } from "./near";
 
 let rgChecked: boolean | null = null;
 
@@ -34,6 +36,8 @@ export interface SearchOptions {
   maxResults?: number;
   caseSensitive?: boolean;
   fixedString?: boolean;
+  /** Say nothing more when nothing is found. */
+  quiet?: boolean;
   /** Test hook: force the TS fallback engine. */
   forceFallback?: boolean;
 }
@@ -46,7 +50,7 @@ function trimLine(line: string): string {
 }
 
 async function searchWithRipgrep(opts: SearchOptions, root: string, max: number): Promise<{ output: string; matches: number; truncated: boolean }> {
-  const searchPath = opts.path ? safeResolve(root, opts.path, { mustExist: true }) : root;
+  const searchPath = opts.path ? safeResolve(root, opts.path, { mustExist: true, allowRoot: true }) : root;
   const args = [
     "rg",
     "--no-heading",
@@ -65,7 +69,8 @@ async function searchWithRipgrep(opts: SearchOptions, root: string, max: number)
   if (opts.fixedString) args.push("-F");
   // `--` must come AFTER all flags, right before the pattern, so -i/-F/-g are
   // not mistaken for paths.
-  args.push("--", opts.pattern, searchPath);
+  // A path from the project's folder on: the whole one in front of every match would only cost reading time.
+  args.push("--path-separator", "/", "--", opts.pattern, `./${opts.path ? relTo(fs.realpathSync(root), searchPath).replaceAll("\\", "/") : ""}`);
 
   return new Promise((resolve) => {
     const proc = spawn(args[0], args.slice(1), { cwd: root });
@@ -78,14 +83,14 @@ async function searchWithRipgrep(opts: SearchOptions, root: string, max: number)
       clearTimeout(timer);
       resolve({ output: `ripgrep failed to start: ${e.message}`, matches: 0, truncated: false });
     });
-    proc.on("exit", (code) => {
+    proc.on("close", (code) => { // not "exit", after which output can still come
       clearTimeout(timer);
       if (code === 2 && err) {
         // rg exit 2 = error (bad regex etc.)
         resolve({ output: `ripgrep error: ${err.trim().slice(0, 300)}`, matches: 0, truncated: false });
         return;
       }
-      const lines = out.split("\n").filter((l) => l.length > 0);
+      const lines = out.split("\n").filter((l) => l.length > 0).map((l) => l.replace(/^(?:\.\/)+/, ""));
       const matches = lines.length;
       const shown = lines.slice(0, Math.min(max, RESULT_LINE_CAP)).map(trimLine);
       const truncated = matches > shown.length;
@@ -102,11 +107,11 @@ async function searchWithRipgrep(opts: SearchOptions, root: string, max: number)
   });
 }
 
-const SKIP_DIRS = new Set([
+export const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", "out", "target", "vendor", "__pycache__",
   ".venv", "venv", ".next", "coverage", ".tokencode", ".cache", "deps", ".idea", ".gradle",
 ]);
-const SKIP_EXT = new Set([
+export const SKIP_EXT = new Set([
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".pdf", ".zip", ".gz", ".tgz",
   ".tar", ".br", ".7z", ".mp4", ".mp3", ".wav", ".mov", ".woff", ".woff2", ".ttf", ".otf",
   ".eot", ".sqlite", ".db", ".wasm", ".exe", ".dll", ".so", ".dylib", ".bin", ".lockb", ".node",
@@ -119,7 +124,7 @@ async function searchFallback(opts: SearchOptions, root: string, max: number): P
   } catch (err: any) {
     return { output: `invalid regex: ${err?.message ?? err}`, matches: 0, truncated: false };
   }
-  const basePath = opts.path ? safeResolve(root, opts.path, { mustExist: true }) : root;
+  const basePath = opts.path ? safeResolve(root, opts.path, { mustExist: true, allowRoot: true }) : root;
   const only = (await fsp.stat(basePath)).isFile() ? path.basename(basePath) : null;
   const results: string[] = [];
   let truncated = false;
@@ -226,6 +231,13 @@ export async function searchCode(opts: SearchOptions, ctx: ToolContext): Promise
     return { ok: false, output: "search_code requires `pattern` (non-empty string)" };
   }
   const max = clamp(Math.floor(opts.maxResults ?? ctx.cfg.searchMaxResults), 1, 500);
+  if (opts.path) {
+    const at = safeResolve(ctx.root, opts.path, { mustExist: false, allowRoot: true }); // outside of the project it throws
+    if (!fs.existsSync(at)) {
+      const r = await searchCode({ ...opts, path: undefined }, ctx);
+      return { ...r, output: `There is no ${opts.path}, so the whole project was searched:\n${r.output}` };
+    }
+  }
   let engine = "rg";
   let result: { output: string; matches: number; truncated: boolean };
   if (!opts.forceFallback && hasRipgrep()) {
@@ -237,6 +249,16 @@ export async function searchCode(opts: SearchOptions, ctx: ToolContext): Promise
   } else {
     engine = "fallback";
     result = await searchFallback(opts, ctx.root, max);
+  }
+  // Not a regex: models search for `foo(` and mean the text.
+  if (!opts.fixedString && /^(?:invalid regex|ripgrep error)/.test(result.output)) {
+    const plain = await (engine === "rg" ? searchWithRipgrep : searchFallback)({ ...opts, fixedString: true }, ctx.root, max);
+    if (plain.matches) result = { ...plain, output: `${plain.output}\n[searched as plain text, as it is no regex]` };
+  }
+  if (!result.matches && result.output === "no matches" && !opts.quiet) {
+    const all = opts.path || opts.glob ? await searchCode({ ...opts, path: undefined, glob: undefined, maxResults: 8, quiet: true }, ctx) : null;
+    if (all?.meta?.matches) result.output = `no matches ${opts.path ? `in ${opts.path}` : `with ${opts.glob}`}, but elsewhere:\n${all.output}`;
+    else result.output += await akin(ctx.root, opts.pattern, await projectFiles(ctx.root));
   }
   return {
     ok: !result.output.startsWith("invalid regex") && !result.output.startsWith("ripgrep error"),

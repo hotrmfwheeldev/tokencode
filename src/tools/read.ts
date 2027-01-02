@@ -10,6 +10,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import type { ToolContext, ToolDef, ToolResult } from "../types";
 import { declarations } from "./extra";
+import { projectFiles, whereIs } from "./near";
 import { fmtBytes, headTail, isBinarySample, numberLines, relTo, safeResolve } from "../util";
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -39,17 +40,8 @@ async function readSingleFile(absPath: string, root: string, offset: number, lim
     stat = await fsp.stat(absPath);
   } catch (err: any) {
     if (err?.code === "ENOENT") {
-      const dir = path.dirname(absPath);
-      const base = path.basename(absPath);
-      let hint = "";
-      try {
-        const siblings = await fsp.readdir(dir);
-        const near = siblings.filter((s) => s.toLowerCase().includes(base.slice(0, 4).toLowerCase())).slice(0, 3);
-        if (near.length) hint = ` similar: ${near.join(", ")}`;
-      } catch {
-        /* ignore */
-      }
-      return { ok: false, output: `file not found: ${relTo(root, absPath)}${hint}` };
+      const rel = relTo(root, absPath);
+      return { ok: false, output: `file not found: ${rel}${whereIs(rel, await projectFiles(root))}` };
     }
     return { ok: false, output: `cannot stat ${relTo(root, absPath)}: ${err?.message ?? err}` };
   }

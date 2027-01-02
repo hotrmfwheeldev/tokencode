@@ -31,6 +31,16 @@ export const levelsOf = (t: Thinks | null): Level[] =>
 /** What the model does when nothing was chosen. */
 export const usualLevel = (t: Thinks): Level => (t.efforts.includes("medium") ? "medium" : "high");
 
+/**
+ * Between two steps on the screen: there is little to think about, and it would be most of the time. Only the limit changes
+ * and never the effort, as some templates write that at the top of the chat, which would then be read again.
+ */
+export function briefly(t: Thinks | null | undefined, level: Level | null | undefined, most: number): Record<string, unknown> {
+  const as = thinkingFields(t, level);
+  if (!t || level === "off" || ((as.thinking_budget_tokens as number) ?? Infinity) <= most) return as;
+  return { ...as, thinking_budget_tokens: most, reasoning_budget_message: ENOUGH };
+}
+
 /** The fields of a request for a level. */
 export function thinkingFields(t: Thinks | null | undefined, level: Level | null | undefined): Record<string, unknown> {
   if (!t || !level || !levelsOf(t).includes(level)) return {};

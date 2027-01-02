@@ -1,8 +1,9 @@
 /**
  * Screen control: the model sees the desktop and works any app with mouse and keyboard.
  *
- * Speed comes from doing many actions per model reply: one screen_do call takes a list of steps and
- * returns the new state of the screen, so the model does not have to ask to look again.
+ * Nearly all the time goes into the model's replies, so the point is to need few of them. One screen_do call takes a
+ * list of steps, also for screens that are not there yet, as a control can be named and is waited for. It returns what
+ * changed, so the model does not have to look again, and a picture only when an app lists too few controls.
  * It is off until the user turns it on, for this run only. No config file can turn it on.
  */
 import type { Config, ToolContext, ToolDef, ToolResult } from "../types";
@@ -14,6 +15,7 @@ import { buildHelper, HelperDriver, type ScreenDriver } from "./driver";
 export interface Step {
   do: string; id?: number; x?: number; y?: number; to_x?: number; to_y?: number; button?: string; count?: number; mods?: string;
   text?: string; keys?: string; times?: number; amount?: number; axis?: string; app?: string; window?: string; ms?: number;
+  /** a control by what it says */ name?: string; url?: string; /** empty the field before typing */ clear?: boolean;
 }
 interface Info { title?: string; app?: string; name?: string; kind?: string; own?: boolean; password?: boolean }
 
@@ -60,6 +62,8 @@ const describe = (s: Step, at: Info) => {
 
 export class ScreenControl {
   private driver: ScreenDriver | null = null;
+  /** What the model was told last, to tell it only what is different. */
+  private told: { app: string; lines: Map<number, string> } | null = null;
   private tools: ToolDef[];
 
   constructor(private registry: ToolRegistry, private cfg: Config, private make: (() => Promise<ScreenDriver>) | null =
@@ -82,6 +86,8 @@ export class ScreenControl {
       throw e;
     }
     this.driver = driver;
+    this.told = null;
+    driver.call("prime").catch(() => {}); // browsers need a while before they list a page
     for (const t of this.tools) this.registry.add(t);
   }
 
@@ -95,16 +101,22 @@ export class ScreenControl {
     if (!isLocal(this.cfg.endpoint)) throw new Error("Screen control only works with a model on this computer, so pictures of your screen never leave it.");
   }
 
-  private async look(ctx: ToolContext, args: { whole?: boolean; settle?: number }): Promise<{ text: string; image?: string }> {
+  /** `all`: the model asked to see it, so it gets every control and a picture. */
+  private async look(ctx: ToolContext, args: { whole?: boolean; settle?: number; quiet?: number; all?: boolean }): Promise<{ text: string; image?: string }> {
     this.checkLocal();
-    const r = await this.driver!.call("look", { whole: args.whole === true, image: ctx.cfg.vision, settle: args.settle ?? 300, max: 90 }, ctx.signal);
-    const list = (r.elements as any[]).map((e) => `[${e.id}] ${e.kind} ${JSON.stringify(e.name)}${e.password ? " (password)" : ""}${e.disabled ? " (disabled)" : ""}`);
+    const r = await this.driver!.call("look", { whole: args.whole === true, image: !ctx.cfg.vision ? false : args.all ? true : "few", settle: args.settle ?? 300, quiet: args.quiet ?? 90, max: 90 }, ctx.signal);
+    const now = new Map((r.elements as any[]).map((e) => [e.id as number, `[${e.id}] ${e.kind} ${JSON.stringify(e.name)}${e.value ? ` = ${JSON.stringify(e.value)}` : ""}${["password", "disabled", "focused", "on"].filter((k) => e[k]).map((k) => ` (${k})`).join("")}`]));
+    const before = this.told?.app === r.app ? this.told!.lines : new Map<number, string>(), fresh = [...now].filter(([id, line]) => before.get(id) !== line).map(([, line]) => line);
+    const same = now.size - fresh.length, gone = [...before.keys()].filter((id) => !now.has(id)), short = !args.all && same >= 12 && same >= now.size * 0.6;
+    this.told = { app: r.app, lines: now };
+    const list = short ? fresh : [...now.values()];
     const lines = [`Front window: ${r.title || "(untitled)"} (${r.app})`];
     if (r.windows?.length) lines.push(`Other windows: ${r.windows.join(" | ")}`);
     if (r.note) lines.push(`Note: ${r.note}`);
-    lines.push(list.length ? `Controls, for use as id:\n${list.join("\n")}` : "This app lists no controls.");
+    if (short) lines.push(`${same} controls are as before.${gone.length ? ` Gone: ${gone.join(", ")}.` : ""}${fresh.length ? ` New or changed:\n${fresh.join("\n")}` : " Nothing else changed."}`);
+    else lines.push(list.length ? `Controls, by id:\n${list.join("\n")}${r.more ? "\n(there are more; scroll or use a name)" : ""}` : "This app lists no controls.");
     if (r.image) lines.push(`A picture of the ${args.whole ? "whole desktop" : "front window"} follows. x and y go from 0 (left, top) to 1000 (right, bottom) across it.`);
-    else if (!list.length) lines.push("You cannot see pictures with this model, so work with keyboard shortcuts, or tell the user this app needs a model with image input.");
+    else if (!now.size && !ctx.cfg.vision) lines.push("You cannot see pictures with this model, so work with keyboard shortcuts, or tell the user this app needs a model with image input.");
     return { text: lines.join("\n"), image: r.image ? `data:image/jpeg;base64,${r.image}` : undefined };
   }
 
@@ -116,7 +128,7 @@ export class ScreenControl {
       parameters: { type: "object", properties: { whole: { type: "boolean" } } },
       run: async (args: any, ctx) => {
         if (!this.driver) return { ok: false, output: "screen control is off" };
-        const s = await this.look(ctx, { whole: args.whole === true });
+        const s = await this.look(ctx, { whole: args.whole === true, all: true });
         return { ok: true, output: s.text, meta: { screen: s.image } };
       },
     };
@@ -126,9 +138,9 @@ export class ScreenControl {
     return {
       name: "screen_do",
       description:
-        "Control any Windows app. Give ALL the steps you are sure of in one call; they run in order at full speed and you get the new screen back, so do not look again afterwards. Steps: " +
-        '{do:"open",app} starts or switches to an app; {do:"focus",window}; {do:"click",id} or {do:"click",x,y} with optional button, count:2, mods:"ctrl"; {do:"drag",x,y,to_x,to_y}; {do:"type",text}; {do:"key",keys:"ctrl+s",times?}; {do:"scroll",amount:-3,x?,y?}; {do:"wait_for",text,ms?} waits until a window title or control contains the text; {do:"wait",ms}. ' +
-        "Prefer keyboard shortcuts, then ids, then x,y. Ids and x,y are only valid for the last screen you got, so stop the list where the screen changes in a way you cannot predict. If a file, command or script can do the job, use the other tools: that is faster than clicking.",
+        "Control any Windows app. Give ALL the steps in one call, also for screens that only come later: a name is waited for up to 6 s. You get the new screen back, so do not look again afterwards. Steps: " +
+        '{do:"open",app} starts or switches to an app; {do:"open",url,app?} shows a web page, app being the browser; {do:"click",name} clicks what says that, or use id, or x,y, with optional button, count:2, mods:"ctrl"; {do:"type",text,name?,clear?} types into the field with that name, where \\n presses Enter; {do:"key",keys:"ctrl+s",times?}; {do:"scroll",amount:-3,x?,y?}; {do:"drag",x,y,to_x,to_y}; {do:"focus",window}; {do:"wait_for",text,ms?} waits until a window title or control contains the text; {do:"wait",ms}. ' +
+        "Prefer names you have seen or are sure of, then shortcuts. An id stays valid while the control exists. Use x,y only for what has no name, from the last picture. If a file, command or script can do the job, use the other tools: that is faster than clicking.",
       kind: "write",
       parameters: {
         type: "object",
@@ -139,7 +151,7 @@ export class ScreenControl {
               type: "object",
               properties: {
                 do: { type: "string", enum: ["open", "focus", "click", "move", "drag", "type", "key", "scroll", "wait_for", "wait"] },
-                app: { type: "string" }, window: { type: "string" }, id: { type: "integer" }, x: { type: "number" }, y: { type: "number" }, to_x: { type: "number" }, to_y: { type: "number" },
+                app: { type: "string" }, url: { type: "string" }, window: { type: "string" }, name: { type: "string" }, clear: { type: "boolean" }, id: { type: "integer" }, x: { type: "number" }, y: { type: "number" }, to_x: { type: "number" }, to_y: { type: "number" },
                 button: { type: "string", enum: ["left", "right", "middle"] }, count: { type: "integer" }, mods: { type: "string" },
                 text: { type: "string" }, keys: { type: "string" }, times: { type: "integer" }, amount: { type: "number" }, axis: { type: "string", enum: ["x", "y"] }, ms: { type: "integer" },
               },
@@ -172,7 +184,9 @@ export class ScreenControl {
               break;
             }
           }
-          const s = await this.look(ctx, { settle: 900 });
+          // After a click something may come half a second later. Seeing too little costs another reply, which takes far longer.
+          const moved = steps.some((s) => s.do !== "type" && s.do !== "wait");
+          const s = await this.look(ctx, moved ? { settle: 2000, quiet: 350 } : { settle: 600 });
           const skipped = failed ? steps.length - log.length - 1 : 0;
           return { ok: !failed, output: [log.length ? `${log.length} of ${steps.length} steps done` : "", failed, skipped ? `${skipped} later steps were not run` : "", s.text].filter(Boolean).join("\n"), meta: { screen: s.image } };
         } catch (e: any) {
@@ -180,6 +194,17 @@ export class ScreenControl {
         }
       },
     };
+  }
+
+  /** The id of the control with this name, as soon as there is one. */
+  private async find(name: string, ms: number, ctx: ToolContext): Promise<number> {
+    const end = Date.now() + Math.min(60_000, ms);
+    for (;;) {
+      const r = await this.driver!.call("find", { name }, ctx.signal);
+      if (r.found) return r.found;
+      if (Date.now() > end) throw new Error(`there is no control called "${name}"`);
+      await new Promise((done) => setTimeout(done, 120));
+    }
   }
 
   private async step(s: Step, ctx: ToolContext): Promise<void> {
@@ -195,6 +220,13 @@ export class ScreenControl {
         if (Date.now() > end) throw new Error(`"${s.text}" did not appear`);
         await new Promise((r) => setTimeout(r, 200));
       }
+    }
+    if (s.name && s.id === undefined && (s.do === "click" || s.do === "type")) s = { ...s, id: await this.find(s.name, s.ms ?? 6000, ctx) };
+    if (s.do === "type" && (s.id !== undefined || s.x !== undefined)) {
+      await this.step({ do: "click", id: s.id, x: s.x, y: s.y }, ctx);
+      if (s.clear) for (const keys of s.text ? ["ctrl+a"] : ["ctrl+a", "delete"]) await this.step({ do: "key", keys }, ctx);
+      if (!s.text) return;
+      s = { do: "type", text: s.text };
     }
     if (["click", "drag", "type", "key"].includes(s.do) && !(s.do === "key" && !s.keys)) {
       const pointer = s.do === "click" || s.do === "drag";

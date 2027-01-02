@@ -15,7 +15,7 @@ import { LoopWatch } from "./loops";
 import { consumeSSE } from "./sse";
 import { bareCalls, parseTextCalls } from "./strictcalls";
 import { assembleToolCalls, extractTextToolCalls, type RawToolDelta } from "./toolparse";
-import { thinkingFields } from "../thinking";
+import { briefly, thinkingFields } from "../thinking";
 import { estimateTokens } from "../util";
 
 export interface ChatParams {
@@ -23,6 +23,8 @@ export interface ChatParams {
   tools?: OpenAIToolSpec[];
   /** the tools are shown but may not be used */
   noTools?: boolean;
+  /** most tokens of thinking for this request, whatever level was chosen */
+  brief?: number;
   signal?: AbortSignal;
   onContent?: (delta: string) => void;
   onReasoning?: (delta: string) => void;
@@ -147,7 +149,7 @@ export class InferenceClient {
         if (this.cfg.sendCachePrompt) body.cache_prompt = true;
         body.return_progress = true;
         body.chat_template_kwargs = { preserve_thinking: true };
-        Object.assign(body, thinkingFields(this.cfg.thinks, this.cfg.thinking));
+        Object.assign(body, params.brief ? briefly(this.cfg.thinks, this.cfg.thinking, params.brief) : thinkingFields(this.cfg.thinks, this.cfg.thinking));
         if (this.cfg.streamOptionsUsage) body.stream_options = { include_usage: true };
       }
       if (params.sampling) {

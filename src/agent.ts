@@ -228,6 +228,7 @@ export class Agent {
         ctxMgr.setSystem(system);
       }
 
+      let brief: number | undefined;
       for (let step = 1; step <= cfg.maxSteps; step++) {
         if (controller.signal.aborted) {
           cancelled = true;
@@ -246,6 +247,7 @@ export class Agent {
             messages: ctxMgr.messages(),
             tools: registry.toOpenAI(),
             noTools: talk,
+            brief,
             signal: controller.signal,
             sampling: loops ? LOOSER[loops - 1] : undefined,
             onContent: (d) => { this.ui.now?.("Writing the reply"); this.ui.streamDelta(d); },
@@ -344,6 +346,7 @@ export class Agent {
           this.ui.note(c.kept ? "The file was too long for one reply. What was written is saved, and the model goes on from there." : "The model's edit was cut off, so nothing was changed. It tries again in smaller parts.");
           ctxMgr.addNote(c.told);
         }
+        brief = !results.every((r) => r.call.name.startsWith("screen_")) ? undefined : results.every((r) => r.result.ok) ? 200 : 600; // more when a step failed
         const screen = results.map((r) => r.result.meta?.screen).filter((s): s is string => typeof s === "string").at(-1);
         if (screen && cfg.vision) ctxMgr.addScreen(screen);
         for (const r of results) {

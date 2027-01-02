@@ -12,12 +12,18 @@ class FakeDesktop implements ScreenDriver {
   closed = false;
   at: any = { title: "Untitled - Notepad", app: "notepad", name: "", kind: "Edit" };
   fail: Record<string, string> = {};
+  args: any[] = [];
+  elements: any[] = [{ id: 1, kind: "Button", name: "Save" }];
+  /** when a control appears, in calls of find */
+  after = 0;
   async call(op: string, args: any = {}, signal?: AbortSignal) {
     if (signal?.aborted) throw new Error("cancelled");
     this.ops.push(op);
+    this.args.push(args);
     if (this.fail[op]) throw new Error(this.fail[op]);
     if (op === "resolve") return { ...this.at };
-    if (op === "look") return { title: "Untitled - Notepad", app: "notepad", windows: ["Paint"], elements: [{ id: 1, kind: "Button", name: "Save" }], ...(args.image ? { image: "AAAA" } : {}) };
+    if (op === "look") return { title: "Untitled - Notepad", app: "notepad", windows: ["Paint"], elements: this.elements, ...(args.image === true || (args.image === "few" && this.elements.length < 4) ? { image: "AAAA" } : {}) };
+    if (op === "find") return { found: this.after-- > 0 ? 0 : 7 };
     return {};
   }
   close() { this.closed = true; }
@@ -84,6 +90,49 @@ test("a failed step stops the rest, and the user moving the mouse ends it", asyn
     d.fail.resolve = "USER_TOOK_OVER";
     await h.agent.runTurn("go", h.ctxMgr);
     expect(lastTool(h)).toContain("the user moved the mouse");
+  });
+});
+
+test("a control is named, waited for, and typed into", async () => {
+  await setup([[{ steps: [{ do: "open", url: "example.com", app: "firefox" }, { do: "type", name: "Search", text: "tea\n", clear: true }, { do: "click", name: "Green tea" }] }]], async (h, d, s) => {
+    await s.enable();
+    d.ops = []; d.args = []; d.after = 2;
+    await h.agent.runTurn("find tea", h.ctxMgr);
+    expect(d.ops).toEqual(["begin", "open", "find", "find", "find", "resolve", "click", "resolve", "key", "resolve", "type", "find", "resolve", "click", "look"]);
+    expect(d.args[6]).toMatchObject({ id: 7 });
+    expect(d.args[10]).toEqual({ text: "tea\n" });
+    expect(lastTool(h)).toContain("3 of 3 steps done");
+  });
+  await setup([[{ steps: [{ do: "click", name: "Nowhere", ms: 200 }] }]], async (h, d, s) => {
+    await s.enable();
+    d.after = 99;
+    await h.agent.runTurn("go", h.ctxMgr);
+    expect(lastTool(h)).toContain('there is no control called "Nowhere"');
+    expect(d.ops).not.toContain("click");
+  });
+});
+
+test("only what changed is listed, a picture comes when there is little to list, and thinking between steps is short", async () => {
+  const many = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, kind: "Button", name: `B${i}` })), steps = [{ do: "key", keys: "tab" }];
+  await setup([[{}], [{ steps }], [{ steps }], [{}]], async (h, d, s) => {
+    h.cfg.vision = true;
+    h.cfg.thinks = { efforts: [], off: true };
+    await s.enable();
+    d.elements = many;
+    const call = d.call.bind(d);
+    d.call = async (op, args, signal) => {
+      if (op === "key") d.elements = d.elements === many ? [...many.slice(1), { id: 40, kind: "Edit", name: "Name", value: "Ann", focused: true }] : [{ id: 1, kind: "Button", name: "Save" }];
+      return call(op, args, signal);
+    };
+    await h.agent.runTurn("go", h.ctxMgr);
+    const said = h.ctxMgr.all().filter((m) => m.kind === "tool").map((m) => m.msg.content);
+    expect(said[0]).toContain('[30] Button "B29"');
+    expect(said[1]).toContain('29 controls are as before. Gone: 1. New or changed:\n[40] Edit "Name" = "Ann" (focused)');
+    expect(said[1]).not.toContain("B5");
+    expect(said[2]).toContain('Controls, by id:\n[1] Button "Save"'); // another screen: all of it
+    const pictures = h.mockState.bodies.map((b: any) => JSON.stringify(b.messages.at(-1)).includes("data:image/jpeg"));
+    expect(pictures).toEqual([false, true, false, true, true]); // asked for, not needed, little to list, asked for
+    expect(h.mockState.bodies.map((b: any) => b.thinking_budget_tokens)).toEqual([undefined, 200, 200, 200, 200]);
   });
 });
 

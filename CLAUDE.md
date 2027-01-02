@@ -160,6 +160,9 @@ See README.md for features.
   first edit (Qwen4 would read its chat again at each change of level).
 - Trial with the real Qwen4 (IQ1_S, level low, no card), 0.18.2 against an early state of 0.19 with the gates only: two jobs of 9 and 14 hidden checks, the same number
   passed (9 and 13), 10 to 20% more time. No gate had to speak. The owner stopped it there, so the hints after edits, the look at extra high and harder jobs are untested with a real model.
+- Where the time goes (two recorded jobs, level low): at the owner's speeds writing takes six times as long as reading, and only a quarter of what Qwen4 wrote ended up in files.
+  So `routine()` limits thinking to 600 tokens after a step that went well, and to 300 after a passed check. Only the limit, never the effort: in Modulator's repeat run a lower effort
+  led to more steps, and with Qwen4 it would change the top of the chat.
 - `src/callers.ts` goes by text. Checked against the TypeScript compiler by giving each of 244 exported functions of this project one more argument: 1,021 of its 1,024 places
   in other files found, 11 wrong ones. Over the last 25 commits it never spoke, rightly. When unsure it stays silent.
 - `src/unseen.ts` knows what the model has seen from the chat itself, by pairs of lines, as `this.size = 0;` alone stands in every constructor. `src/tests.ts` follows imports

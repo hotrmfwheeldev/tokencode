@@ -82,3 +82,18 @@ test("whoever looks has a chat of its own, changes nothing, and names real lines
     expect(sent[1].messages.at(-1).content).toContain("You only look at this work");
   });
 });
+
+test("routine steps of a task think briefly, the plan and everything that went wrong do not", async () => {
+  const use = (name: string, args: object) => () => [{ tool: { index: 0, id: `c${Math.random()}`, name, args: JSON.stringify(args) } }, { finish: "tool_calls" }] as any;
+  const steps = [use("search_code", { pattern: "add" }), use("edit_file", { path: "new.js", content: "export const a = 1;\n" }), use("run_shell", { command: "echo hi" }), use("run_shell", { command: "exit 3" }), use("edit_file", { path: "new.js", content: "// ... rest of the code\n" }), () => say("Done."), use("edit_file", { path: "new.js", content: "export const a = 2;\n" }), use("run_shell", { command: "node --test # npm test" }), () => say("Done now.")];
+  for (const [level, budgets] of [["high", [undefined, undefined, 600, 600, undefined, 600, undefined, 600]], ["extra high", Array(8).fill(undefined)], ["off", Array(8).fill(undefined)]] as const) {
+    const sent: any[] = [];
+    await withEngine((body: any, st: any) => { sent.push(body); return (steps[st.count - 1] ?? (() => say("Done now.")))(); }, undefined, async (h) => {
+      Object.assign(h.cfg, { thinks: qwen4, thinking: level });
+      fs.writeFileSync(path.join(h.root, "src/util.ts"), "export function add(a, b) {\n  return a + b;\n}\nfunction sub(a, b) { return a - b; }\n");
+      await h.agent.runTurn("write new.js", h.ctxMgr);
+    });
+    expect([level, sent.slice(0, 8).map((b) => b.thinking_budget_tokens)]).toEqual([level, [...budgets]]);
+    expect(new Set(sent.map((b) => b.reasoning_effort)).size).toBe(1); // another effort would have the whole chat read again
+  }
+});

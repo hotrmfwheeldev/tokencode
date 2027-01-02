@@ -54,6 +54,14 @@ export function briefly(t: Thinks | null | undefined, level: Level | null | unde
   return { ...as, thinking_budget_tokens: most, reasoning_budget_message: ENOUGH };
 }
 
+/**
+ * Most tokens of thinking in the next step of a coding task, or undefined for as many as the level allows. What to do is thought out before the first
+ * change and after an error. In between, a model mostly goes through its plan once more: in Modulator's trial a quarter of all thinking, with the same tasks solved.
+ */
+export function routine(level: number, s: { /** files were changed */ begun: boolean; /** nothing failed, and there was nothing to point out */ calm: boolean; /** the last check passed, and nothing was changed since */ proven: boolean }): number | undefined {
+  return level > 1 || !s.begun || !s.calm ? undefined : s.proven ? 300 : 600;
+}
+
 /** The fields of a request for a level. */
 export function thinkingFields(t: Thinks | null | undefined, level: Level | null | undefined): Record<string, unknown> {
   if (!t || !level || !levelsOf(t).includes(level)) return {};

@@ -273,6 +273,11 @@ export class Gates {
     this.ranAt = this.edits;
   }
 
+  /** This task changed something. */
+  get begun(): boolean { return this.edits > 0; }
+  /** Checks passed after the last change, and none failed. */
+  get proven(): boolean { const ps = [...this.t.proofs.all.values()].filter((p) => p.at === this.t.proofs.rev && p.now); return ps.length > 0 && ps.every((p) => p.ok); }
+
   /** What has been checked, in words, for whoever looks at the work afterwards. */
   state(): string {
     const ps = [...this.t.proofs.all.values()].filter((p) => p.at === this.t.proofs.rev);

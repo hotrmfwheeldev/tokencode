@@ -10,7 +10,7 @@
  */
 import { justTalk, smallTalk, TALK } from "./talk";
 import { ACT, asks, circling, parts, SAY, SHOWN } from "./reply";
-import { LOOK_UP, RUN_IT, thorough, useTools } from "./thinking";
+import { LOOK_UP, routine, RUN_IT, thorough, useTools } from "./thinking";
 import { plainUrl, WEB_TOOLS } from "./web";
 import { typoNote, typos } from "./typos";
 import { finishCall } from "./inference/cutoff";
@@ -416,6 +416,7 @@ export class Agent {
         const shown = ends && !full && !last && !talk && shows < 2 && bareCalls(res.content, registry.toOpenAI().map((t) => t.function.name), true).length > 0;
         if (shown) { shows++; act = true; this.ui.note("The model only wrote down what it wants to do, so it was told to do it."); }
         const more: string | null = shown ? SHOWN : unsaid ?? (ends && !full && !last && !talk ? await open() : null);
+        if (more) brief = undefined; // something is not right, so there is something to think about
         if (reply) finalText = reply;
         if (quiet && ends && !more) {
           this.ui.takeBack?.(text);
@@ -490,7 +491,9 @@ export class Agent {
           this.ui.note(c.kept ? "The file was too long for one reply. What was written is saved, and the model goes on from there." : "The model's edit was cut off, so nothing was changed. It tries again in smaller parts.");
           ctxMgr.addNote(c.told);
         }
-        brief = !results.every((r) => r.call.name.startsWith("screen_")) ? undefined : results.every((r) => r.result.ok) ? 200 : 600; // more when a step failed
+        const calm = results.every((r) => r.result.ok);
+        brief = results.every((r) => r.call.name.startsWith("screen_")) ? (calm ? 200 : 600) // more when a step failed
+          : routine(thorough(cfg), { begun: gates.begun, calm: calm && !news && !cut.length && told.every((t) => !t), proven: gates.proven });
         const screen = results.map((r) => r.result.meta?.screen).filter((s): s is string => typeof s === "string").at(-1);
         if (screen && cfg.vision) ctxMgr.addScreen(screen);
         for (const r of results) {

@@ -121,7 +121,8 @@ See README.md for features.
 - llama.cpp pull request 33946 ("layer-wise prefill") brought the experts in once per large batch, also for Qwen4. It was closed in December
   2026 without a merge. b13915 has a quicker TOP_K (36394): 1 to 3% more reading on a card that holds all of Qwen4, so less here. Not worth 780 MB.
 - Reading less: `read_file` shows a file of more than 24,000 letters by its beginning and its declarations, unless a range is asked for, and a
-  result that stands in the chat word for word already is replaced by a pointer to it (`addToolResults`).
+  result that stands in the chat word for word already is replaced by a pointer to it (`addToolResults`). The prompt says to find the place first
+  and read the lines around it. Tool descriptions leave out what the names say already (770 letters less at the start of every chat).
 - "Add project doesn't work" (0.16): the dialog came from a PowerShell that the server started and waited for. On an empty test machine it took
   1 to 4 seconds to show, without a sign, while nothing else answered. The window opens Windows' own dialog itself now (`addFolder`).
 - A context chosen by hand is `wish` in model-settings.json. `place()` decides, `weigh()` says what a size would mean. Its

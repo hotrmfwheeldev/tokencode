@@ -13,7 +13,7 @@ import { InferError } from "../types";
 import { soundArgs } from "./cutoff";
 import { LoopWatch } from "./loops";
 import { consumeSSE } from "./sse";
-import { parseTextCalls } from "./strictcalls";
+import { bareCalls, parseTextCalls } from "./strictcalls";
 import { assembleToolCalls, extractTextToolCalls, type RawToolDelta } from "./toolparse";
 import { thinkingFields } from "../thinking";
 import { estimateTokens } from "../util";
@@ -353,7 +353,8 @@ export class InferenceClient {
       let finalContent = content;
       if (toolCalls.length === 0 && this.cfg.fallbackToolParse && content.trim() !== "") {
         const strict = parseTextCalls(content);
-        const extracted = this.cfg.looseToolParse ? extractTextToolCalls(content) : { calls: strict.calls.map((c) => ({ ...c, source: "fallback" as const })), content: strict.rest };
+        const bare = strict.calls.length || params.noTools ? [] : bareCalls(content, (params.tools ?? []).map((t) => t.function.name));
+        const extracted = bare.length ? { calls: bare, content: "" } : this.cfg.looseToolParse ? extractTextToolCalls(content) : { calls: strict.calls.map((c) => ({ ...c, source: "fallback" as const })), content: strict.rest };
         if (extracted.calls.length > 0) {
           toolCalls = extracted.calls;
           finalContent = extracted.content;

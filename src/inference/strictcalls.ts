@@ -41,3 +41,29 @@ export function parseTextCalls(text: string): { calls: ToolCall[]; rest: string;
   }
   return { calls, rest: (rest + text.slice(pos)).trim(), broken };
 }
+
+/**
+ * A reply that is nothing but calls of offered tools, as plain JSON without tags. Dory 4B ended a task that way: it wrote
+ * three read_file calls as text and nothing ran. Anything else in the reply, a fence or a word, makes it an answer.
+ */
+export function bareCalls(text: string, offered: string[]): ToolCall[] {
+  const calls: ToolCall[] = [], t = text.trim().replace(/^\[(?=\s*\{)([\s\S]*)\]$/, "$1");
+  for (let i = 0; i < t.length; ) {
+    if (/[\s,;]/.test(t[i]!)) { i++; continue; }
+    if (t[i] !== "{") return [];
+    let depth = 0, quoted = false, end = i;
+    for (; end < t.length; end++) {
+      const c = t[end];
+      if (quoted) { if (c === "\\") end++; else if (c === '"') quoted = false; }
+      else if (c === '"') quoted = true;
+      else if (c === "{") depth++;
+      else if (c === "}" && !--depth) break;
+    }
+    let j: any;
+    try { j = JSON.parse(t.slice(i, end + 1)); if (typeof j.arguments === "string") j.arguments = JSON.parse(j.arguments); } catch { return []; } // also one that was cut off
+    if (!offered.includes(j.name) || !j.arguments || typeof j.arguments !== "object" || Array.isArray(j.arguments) || Object.keys(j).some((k) => !["name", "arguments", "id", "type"].includes(k))) return [];
+    calls.push({ id: `text_${Date.now().toString(36)}_${calls.length}`, name: j.name, args: JSON.stringify(j.arguments), source: "fallback" });
+    i = end + 1;
+  }
+  return calls;
+}

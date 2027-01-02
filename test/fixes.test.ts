@@ -6,7 +6,7 @@ import { accessOf, conflicts } from "../src/access";
 import { loadConfig } from "../src/config";
 import { startGui, WebUI } from "../src/gui";
 import { toWire } from "../src/inference/client";
-import { parseTextCalls } from "../src/inference/strictcalls";
+import { bareCalls, parseTextCalls } from "../src/inference/strictcalls";
 import { editFileTool } from "../src/tools/edit";
 import { safeResolve } from "../src/util";
 
@@ -63,4 +63,14 @@ test("vision: a viewed image is sent to the model as image content", async () =>
   const sent = await buildEngine();
   const parts = sent[1].messages.at(-1).content;
   expect(parts[1].image_url.url.startsWith("data:image/png;base64,")).toBe(true);
+});
+
+test("a reply that is only tool calls in plain JSON runs, anything else stays an answer", () => {
+  const tools = ["read_file", "edit_file"], of = (t: string) => bareCalls(t, tools).map((c) => [c.name, JSON.parse(c.args)]);
+  const dory = '{\n  "name": "read_file",\n  "arguments": {"path": "index.html"}\n}\n{\n  "name": "read_file",\n  "arguments": {"path": "clock.js"}\n}';
+  expect(of(dory)).toEqual([["read_file", { path: "index.html" }], ["read_file", { path: "clock.js" }]]);
+  expect(of(`[${dory.replace("}\n{", "},\n{")}]`)).toHaveLength(2);
+  expect(of('{"name":"edit_file","arguments":"{\\"path\\":\\"a.js\\",\\"content\\":\\"if (x) { y(\\\\\\"}\\\\\\") }\\"}"}')).toEqual([["edit_file", { path: "a.js", content: 'if (x) { y("}") }' }]]);
+  for (const t of [`Like this: ${dory}`, `${dory} and so on`, "```json\n" + dory + "\n```", dory.slice(0, -4), '{"name":"run_shell","arguments":{"command":"x"}}', '{"name":"read_file"}', '{"name":"read_file","arguments":{},"version":"1.0"}', '{"name":"my-app","version":"1.0"}', "", "[]", "{}"])
+    expect([t, of(t)]).toEqual([t, []]);
 });

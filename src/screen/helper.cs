@@ -446,6 +446,11 @@ static class Program {
       // A link and the text in it, or a button listed twice, are one thing.
       List<AutomationElement> apart = new List<AutomationElement>();
       foreach (AutomationElement e in best) { bool same = false; foreach (AutomationElement o in apart) if (Place(o.Cached).IntersectsWith(Place(e.Cached))) same = true; if (!same) apart.Add(e); }
+      if (apart.Count > 1) { // what is on the page comes before the address bar and the buttons of the browser
+        Rectangle page = Rectangle.Empty; foreach (AutomationElement e in all) if (Kind(e.Cached) == "Document") { Rectangle a = Place(e.Cached); if ((long)a.Width * a.Height > (long)page.Width * page.Height) page = a; }
+        List<AutomationElement> inside = apart.FindAll(delegate(AutomationElement e) { Rectangle a = Place(e.Cached); return page.Contains(a.X + a.Width / 2, a.Y + a.Height / 2); });
+        if (inside.Count > 0) apart = inside;
+      }
       if (apart.Count > 1) {
         List<string> say = new List<string>(); foreach (AutomationElement e in apart) if (say.Count < 8) say.Add("[" + Number(e) + "] " + Kind(e.Cached) + " \"" + Text(e.Cached) + "\"");
         throw new Problem(apart.Count + " controls match \"" + name + "\": " + String.Join(", ", say.ToArray()) + ". Use the id of the right one");

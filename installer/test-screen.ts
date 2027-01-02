@@ -54,6 +54,8 @@ for (const app of ["edge", "firefox"]) {
   check(`${app}: shows what is in a field and never a password`, r.output.includes('"Search products" = "green tea"') && !r.output.includes("hunter2"), r.output.slice(0, 2500));
   r = await act(`${app}: a button far down the page`, ['click the "Load more" button']);
   check(`${app}: it was pressed`, pressed.endsWith("bottom;"), `${pressed}\n${r.output.slice(0, 1500)}`);
+  r = await act(`${app}: a name that is there many times`, [{ do: "click", name: "Product", ms: 500 }]);
+  check(`${app}: says which ones there are`, !r.ok && /controls match "Product": \[\d+\]/.test(r.output), r.output.slice(0, 600));
   r = await act(`${app}: a game, with keys that are held and many clicks`, [`open ${url.replace("/?", "/game?")} in ${app}`, 'click "Score"', "hold d for 1 second", 'click "Score" 20 times', 'click "Report"']);
   const [, held, clicks] = pressed.match(/held (\d+) clicks (\d+);/) ?? [];
   check(`${app}: the key was held for a second and every click counted`, +held! > 900 && +held! < 1300 && clicks === "21", `${pressed}\n${r.output.slice(0, 900)}`);
@@ -64,8 +66,6 @@ for (const app of ["edge", "firefox"]) {
   await act(`${app}: what the game saw`, ['click "Report"']);
   const last = +(pressed.match(/held (\d+) clicks \d+;$/)?.[1] ?? 0);
   check(`${app}: the key was let go at once`, !r.ok && last > 300 && last < 2200 && performance.now() - begun < 9000, `${last} ms\n${pressed}`);
-  r = await act(`${app}: a name that is there many times`, [{ do: "click", name: "Product", ms: 500 }]);
-  check(`${app}: says which ones there are`, !r.ok && /controls match "Product": \[\d+\]/.test(r.output), r.output.slice(0, 600));
   r = await act(`${app}: tokencode's own page`, [{ do: "open", url: url.replace("/?", "/own?"), app }, { do: "click", name: "Allow it", ms: 1500 }]);
   check(`${app}: its own page is not touched`, !pressed.includes("allowed"), r.output.slice(0, 600));
   r = await go(`${app}: look`, "screen_look", {});

@@ -15,8 +15,8 @@ export function accessOf(name: string, args: any, root: string): Access {
   if (name === "read_file" || name === "outline" || name === "view_image") return { kind: "read", paths: abs(files) };
   if (name === "search_code" || name === "list_files") return { kind: "search", paths: abs([args?.path ?? "."]) };
   if (name === "run_shell") return { kind: args?.independent === true ? "parallel-shell" : "exclusive" };
-  // One mouse, one keyboard: nothing else may run meanwhile.
-  if (name === "screen_look" || name === "screen_do" || name === "rough_cut") return { kind: "exclusive" };
+  // One mouse, one keyboard, one graphics card: nothing else may run meanwhile.
+  if (name === "screen_look" || name === "screen_do" || name === "rough_cut" || name === "make_media") return { kind: "exclusive" };
   if (name === "check_job") return { kind: "jobs" };
   return { kind: "none" };
 }

@@ -108,8 +108,8 @@ export async function unpack(cuda: boolean, to: string, p: Progress, signal: Abo
       if (r.code !== 0) throw new Error(`The engine for ${kit.of} could not be unpacked. ${r.out.trim().slice(-300)}`);
     }
     if (start) { // without NVIDIA's driver the CUDA build ends at once and says nothing
-      const r = await run(path.join(dir, "sd-server.exe"), ["--list-devices"], 120_000);
-      if (r.code !== 0 || (cuda && !/^CUDA\d+\t/m.test(r.out))) throw new Error(`The engine for ${kit.of} does not start. ${r.out.trim().slice(-300) || "Microsoft's Visual C++ runtime may be missing: https://aka.ms/vs/17/release/vc_redist.x64.exe"}`);
+      const r = await run(path.join(dir, `${kit.program}.exe`), [kit === SD ? "--list-devices" : "--help"], 120_000); // the one for 3D cannot list cards
+      if (r.code !== 0 || (cuda && kit === SD && !/^CUDA\d+\t/m.test(r.out))) throw new Error(`The engine for ${kit.of} does not start. ${r.out.trim().slice(-300) || "Microsoft's Visual C++ runtime may be missing: https://aka.ms/vs/17/release/vc_redist.x64.exe"}`);
     }
     if (signal.aborted) throw new Error("cancelled");
     fs.writeFileSync(path.join(dir, ".tokencode-ready"), kit.dir);
@@ -207,7 +207,7 @@ export function doing(kind: Maker["kind"], g: any): { text: string; part?: numbe
 export const gallery = () => path.join(process.env.TOKENCODE_HOME ?? path.join(os.homedir(), "Pictures"), "tokencode");
 /** The file behind a name the page asks for: only plain names, only from the gallery. */
 export function made(name: string): string | null {
-  return /^[\w-]+\.(png|avi|glb)$/.test(name) && fs.existsSync(path.join(gallery(), name)) ? path.join(gallery(), name) : null;
+  return /^[\w-]+\.(png|avi|webm|glb)$/.test(name) && fs.existsSync(path.join(gallery(), name)) ? path.join(gallery(), name) : null;
 }
 /** Open its folder, with the file selected where the system can do that. */
 export function show(file: string): void {
@@ -224,7 +224,7 @@ function keep(data: Buffer, prompt: string, ext: string): string {
 }
 
 export interface Made { file: string; seconds: number; seed: number }
-export async function make(m: Maker, prompt: string, w: Wish, pictures: string[], signal: AbortSignal, tell: (text: string, part?: number) => void, base = BASE): Promise<Made> {
+export async function make(m: Maker, prompt: string, w: Wish, pictures: string[], signal: AbortSignal, tell: (text: string, part?: number) => void, base = BASE, web = false): Promise<Made> {
   const start = Date.now(), ask = request(m, prompt, w, pictures);
   const call = async (url: string, body?: object) => {
     const r = await fetch(base + url, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(60_000) } : { signal: AbortSignal.timeout(60_000) });
@@ -232,7 +232,9 @@ export async function make(m: Maker, prompt: string, w: Wish, pictures: string[]
     if (!r.ok) throw new Error(`The engine refused: ${j?.error?.message ?? j?.message ?? j?.error ?? `HTTP ${r.status}`}`);
     return j;
   };
-  const job = await call(ask.path, ask.body);
+  // The app plays AVI by itself; a browser does not, so a clip for a project is WebM if this build of the engine can write it.
+  const film = m.kind === "video" && web && (await call("/sdcpp/v1/capabilities").catch(() => null))?.output_formats_by_mode?.vid_gen?.includes("webm") ? "webm" : "avi";
+  const job = await call(ask.path, film === "webm" ? { ...ask.body, output_format: film } : ask.body);
   let asked = false;
   for (;;) {
     if (signal.aborted && !asked) { asked = true; tell("Stopping"); await call(`/sdcpp/v1/jobs/${job.id}/cancel`, {}).catch(() => {}); }
@@ -240,7 +242,7 @@ export async function make(m: Maker, prompt: string, w: Wish, pictures: string[]
     if (s.status === "completed" && !asked) {
       const data = s.result?.b64_json ?? s.result?.images?.[0]?.b64_json;
       if (!data) throw new Error("The engine returned nothing.");
-      return { file: keep(Buffer.from(data, "base64"), prompt, m.kind === "video" ? "avi" : "png"), seconds: (Date.now() - start) / 1000, seed: w.seed };
+      return { file: keep(Buffer.from(data, "base64"), prompt, m.kind === "video" ? film : "png"), seconds: (Date.now() - start) / 1000, seed: w.seed };
     }
     if (["completed", "cancelled"].includes(s.status)) throw new Error("Stopped.");
     if (s.status === "failed") throw new Error(`The ${m.kind} could not be made: ${s.error?.message ?? "unknown reason"}. If memory ran out, close other programs or ask for a smaller size${m.kind === "video" ? " or fewer seconds" : ""}.`);
@@ -314,3 +316,4 @@ export const about = (name: string): string => {
   const b = fs.readFileSync(made(name)!), faces = readGlb(b).faces.length / 3;
   return `${faces.toLocaleString("en-US")} faces, ${(b.length / 1e6).toFixed(1)} MB`;
 };
+export const sizeOf = (name: string) => readGlb(fs.readFileSync(made(name)!)).size.map((n) => n.toFixed(2)).join(" x ");

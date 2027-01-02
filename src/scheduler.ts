@@ -59,6 +59,7 @@ function toolTarget(def: ToolDef | null, parsed: any): string {
     case "read_file":
       return Array.isArray(parsed?.paths) ? `${parsed.paths.length} files` : String(parsed?.path ?? "");
     case "edit_file":
+    case "make_media":
       return String(parsed?.path ?? "");
     case "search_code":
       return String(parsed?.pattern ?? "").slice(0, 40);

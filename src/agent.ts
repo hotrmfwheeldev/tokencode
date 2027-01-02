@@ -51,7 +51,7 @@ export interface AgentUI extends SchedulerUI {
 const VERBS: Record<string, [string, string]> = {
   edit_file: ["Writing changes to", "Saving"], read_file: ["Choosing what to read:", "Reading"], list_files: ["Choosing a folder:", "Listing files"], outline: ["Choosing what to read:", "Reading the outline of"],
   search_code: ["Writing a search:", "Searching for"], run_shell: ["Writing a command:", "Running"], check_job: ["Checking a background job", "Checking a background job"], verify: ["", "Checking the edits with"],
-  rough_cut: ["Planning a cut of", "Cutting"], view_image: ["Choosing an image:", "Looking at"], screen_look: ["Looking at the screen", "Looking at the screen"], screen_do: ["Planning the next clicks", "Using the screen"],
+  rough_cut: ["Planning a cut of", "Cutting"], view_image: ["Choosing an image:", "Looking at"], make_media: ["Describing", "Making"], screen_look: ["Looking at the screen", "Looking at the screen"], screen_do: ["Planning the next clicks", "Using the screen"],
 };
 const tidy = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 90);
 export const doing = (name: string, target: string) => tidy(`${VERBS[name]?.[1] ?? `Running ${name}:`} ${target}`);

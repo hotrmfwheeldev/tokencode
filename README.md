@@ -262,26 +262,34 @@ them, adds the image part if there is one, optimizes its speed, and loads the mo
 - Models that need a Hugging Face account or approval cannot be downloaded.
 - `maxContextTokens` in your config caps the context size.
 
-### Pictures and video
+### Pictures, video and 3D models
 
-The model menu offers two more models. Each downloads with one click, together with an engine for them (24 MB, or about
+The model menu offers three more models. Each downloads with one click, together with its engine (15 to 24 MB, or 0.6 to
 1 GB for an NVIDIA card), and everything is made on your computer.
 
 | Model | Makes | Download |
 |---|---|---|
 | FLUX.2 klein 4B | pictures from text, and changes to a picture | 5.3 GB |
 | FastWan 2.2 5B | clips of 1 to 5 seconds, without sound, from text or from a picture | 9.3 GB |
+| TRELLIS.2 4B | 3D models with colours, from a picture or from text | 6.5 GB |
 
 Choose one in the menu and describe what you want. It takes the place of your chat model until you choose that again, as
-both do not fit on the graphics card.
+they do not fit on the graphics card together.
 
 - Shape and length come from your words: "portrait", "wide", "1280x720", "vertical", "5 seconds". "seed 42" repeats a result.
 - Attach a picture to change it, or to bring it to life with the video model. "make it blue" or "add a hat" changes the last
   picture, and "animate it" starts a clip from it.
-- Results are saved in `Pictures/tokencode`: pictures as PNG, clips as AVI.
+- For 3D, attach a picture of one thing. From text alone, FLUX.2 klein has to be installed too: it draws the thing first.
+  Drag the finished model to turn it. "high detail" makes a finer one, which takes longer and needs more than 8 GB on the card.
+- Results are saved in `Pictures/tokencode`: pictures as PNG, clips as AVI, 3D models as GLB (for Blender, three.js, Godot and others).
+- **Your chat model can use them too**, as soon as they are installed: "make a page with a 3D teapot that turns". It saves
+  the picture, the clip (as WebM, for browsers) or the 3D model in the project. Meanwhile the chat model leaves the graphics card, then it
+  is loaded again and goes on. This takes minutes. Agents of a swarm cannot do it.
 - The video model needs about 9 GB of memory and graphics memory together. Close other programs first on a computer with 16 GB.
 
-The engine is [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT). Both models are Apache 2.0.
+The engines are [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and
+[trellis.cpp](https://github.com/pwilkin/trellis.cpp) (both MIT). The first two models are Apache 2.0. TRELLIS.2 and its background
+remover BiRefNet are MIT; its picture reader DINOv3 comes under [Meta's own licence](https://ai.meta.com/resources/models-and-libraries/dinov3-license/).
 
 ### What it is doing
 

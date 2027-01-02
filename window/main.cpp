@@ -176,6 +176,7 @@ static void event(const J &e) {
     for (auto &l : split(e["diff"].s, '\n')) { if (l == "@@") { if (!first) { s += "\n"; i.marks.push_back('@'); } first = false; continue; } first = false; i.marks.push_back(l.empty() ? ' ' : l[0]); i.plus += l[0] == '+'; i.minus += l[0] == '-'; s += l + "\n"; }
     while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
     i.t = Text(W(s), MonoSmall); i.open = i.marks.size() <= 60;
+  } else if (t == "made" && e["file"].s.find(".webm") != string::npos) { Item &i = add(Item::Note); i.src = "The clip " + e["file"].s + " is in the project and in your Pictures folder. It plays in a browser."; i.t = Text(W(i.src), Small);
   } else if (t == "made") {
     static int made = 0; Item &i = add(Item::Image); i.src = e["file"].s; const int id = i.id = --made; const bool video = e["kind"].s == "video"; follow = true; if (e["kind"].s == "3D") { i.solid = true; lookAt(id, true); return; }
     N.get("/made?file=" + enc(i.src), [id, video](int c, const string &s) { for (auto &x : items) if (x->k == Item::Image && x->id == id) { if (c == 200 && video && (x->clip = readClip(s))) play(x->clip); else if (c == 200 && !video) { Picture p; p.src = C.decode(s); if (p.src) x->pics = {p}; } if (!x->clip && x->pics.empty()) { x->k = Item::Note; x->t = Text(L"This " + wstring(video ? L"clip" : L"picture") + L" is no longer there.", Small); } x->fresh = true; redraw(); } });
@@ -266,7 +267,7 @@ static float picture(Picture &p, float x, float y, float w, float most) {
 
 // ---- the conversation
 
-static const std::map<string, string> LABELS{{"read_file", "Read"}, {"edit_file", "Edit"}, {"search_code", "Search"}, {"run_shell", "Run"}, {"check_job", "Check job"}, {"outline", "Outline"}, {"list_files", "List files"}, {"view_image", "View image"}, {"verify", "Check"}, {"screen_look", "Look at screen"}, {"screen_do", "Control"}, {"rough_cut", "Cut video"}};
+static const std::map<string, string> LABELS{{"read_file", "Read"}, {"edit_file", "Edit"}, {"search_code", "Search"}, {"run_shell", "Run"}, {"check_job", "Check job"}, {"outline", "Outline"}, {"list_files", "List files"}, {"view_image", "View image"}, {"make_media", "Make"}, {"verify", "Check"}, {"screen_look", "Look at screen"}, {"screen_do", "Control"}, {"rough_cut", "Cut video"}};
 
 static float codeBox(Text &t, const string &title, const string &id, float x, float y, float w, UINT ink) {
   const Theme &c = C.c; const bool head = !id.empty(); const float top = head ? 32 : 10; C.fit(t, w - 28); const Box b{x, y, w, t.h + top + 12};

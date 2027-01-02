@@ -242,7 +242,7 @@ async function main(): Promise<number> {
       void updater.check();
       setInterval(() => void updater.check(), 6 * 3_600_000);
     }
-    const url = startGui(gui, { updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, hire: (own, workerUI) => {
+    const url = startGui(gui, { registry, updater, quit: () => process.emit("SIGINT"), agent, ctx: ctxMgr, jobs, cfg, openProject, hire: (own, workerUI) => {
       const mind = new ContextManager(own, log);
       mind.setSystem(systemMessage(own, own.fallbackToolParse));
       if (agentDeps.repo.current) mind.setEnv(buildEnvMessage(own, agentDeps.repo.current));

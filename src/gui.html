@@ -73,7 +73,7 @@ header{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 20px;min-hei
 .saved{display:flex;align-items:center;gap:12px;font-size:14px;color:var(--dim)}.saved span{flex:1}.saved button{flex:none;padding:3px 10px;font-size:13.5px}
 .user .shot{margin:8px 0 2px}
 .made{margin:10px 0}
-.made img,.made canvas{display:block;max-width:100%;max-height:520px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.made img,.made canvas,.made video{display:block;max-width:100%;max-height:520px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
 .made .solid{width:min(480px,100%);height:auto;aspect-ratio:1;cursor:grab;touch-action:none;background:var(--side)}
 .made .solid:active{cursor:grabbing}
 .made .acts{display:flex;justify-content:flex-start;gap:8px;margin-top:8px}
@@ -712,7 +712,7 @@ function refresh() { // a reopened chat replays many events: fetch once
   waiting = setTimeout(() => { loadModels(); loadChats(); loadFiles(); loadUndo(); loadScreen(); loadTune(); if (shown) preview(shown, undefined, true); }, 30);
 }
 
-const LABELS = { read_file: "Read", edit_file: "Edit", search_code: "Search", run_shell: "Run", check_job: "Check job", outline: "Outline", list_files: "List files", view_image: "View image", verify: "Check", screen_look: "Look at screen", screen_do: "Control", rough_cut: "Cut video" };
+const LABELS = { read_file: "Read", edit_file: "Edit", search_code: "Search", run_shell: "Run", check_job: "Check job", outline: "Outline", list_files: "List files", view_image: "View image", make_media: "Make", verify: "Check", screen_look: "Look at screen", screen_do: "Control", rough_cut: "Cut video" };
 function toolRow(e, state) {
   const d = el("div", "tool " + state), line = el("div", "still");
   line.append(state === "run" ? el("span", "mark") : icon(state === "ok" ? "ok" : "x", "i mark"), el("b", "", LABELS[e.name] || e.name), el("code", "", e.target));
@@ -799,7 +799,10 @@ const on = {
     const d = el("div", "made"), acts = el("div", "acts"), folder = el("button", "line", "Show in folder"), url = "/made?t=" + token + "&file=" + encodeURIComponent(e.file);
     folder.onclick = () => post("/made/show", { file: e.file });
     acts.append(folder);
-    if (e.kind === "video") {
+    if (e.file.endsWith(".webm")) {
+      const v = el("video"); v.src = url; v.controls = v.loop = v.muted = true; v.setAttribute("aria-label", e.text); v.onerror = () => v.replaceWith(el("p", "", "This clip is no longer there."));
+      d.append(v, acts);
+    } else if (e.kind === "video") {
       const again = el("button", "line", "Play again"), view = el("canvas"); view.setAttribute("role", "img"); view.setAttribute("aria-label", e.text); acts.prepend(again);
       clip(url).then(play => { again.onclick = view.onclick = () => play(view); play(view); }).catch(() => view.replaceWith(el("p", "", "This clip is no longer there.")));
       d.append(view, acts);

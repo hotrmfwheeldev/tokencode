@@ -18,6 +18,8 @@ import * as dory from "./dory";
 import { FEATURED, type Goal, type Hub } from "./hub";
 import { active, stopServer } from "./launcher";
 import { forget, hasRead as wasRead, keep as keepRead, recall } from "./recall";
+import { mediaTool, type Make } from "./tools/media";
+import type { ToolRegistry } from "./tools";
 import * as studio from "./studio";
 import { addLauncher, copyRunning, launcherFor, launchers, pickLauncher, useFor } from "./launchers";
 import { saveVerify, suggestVerify } from "./speed";
@@ -139,7 +141,7 @@ export class WebUI implements AgentUI {
   }
 }
 
-interface Deps { /** another agent, for a swarm */ hire?: Team["hire"]; /** how long persistent mode waits for an answer, in ms */ patience?: number; agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Config; root: string; port: number; openProject?: (root: string) => Promise<void>; autoload?: { engine: string; model: string } | null; notice?: string; screen?: ScreenControl; hub?: Hub; updater?: Updater; quit?: () => void }
+interface Deps { /** where the generators are added as a tool */ registry?: ToolRegistry; /** another agent, for a swarm */ hire?: Team["hire"]; /** how long persistent mode waits for an answer, in ms */ patience?: number; agent: Agent; ctx: ContextManager; jobs: JobManager; cfg: Config; root: string; port: number; openProject?: (root: string) => Promise<void>; autoload?: { engine: string; model: string } | null; notice?: string; screen?: ScreenControl; hub?: Hub; updater?: Updater; quit?: () => void }
 
 export function startGui(ui: WebUI, d: Deps): string {
   const token = crypto.randomUUID().replaceAll("-", "");
@@ -210,6 +212,46 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (size === wish) ui.note("The model did not load with that context, so the size from before is used again.");
     }
   };
+  /** Made for a chat model. It leaves the card meanwhile, and comes back with what it had read. */
+  const produce: Make = async (kind, prompt, from, signal) => {
+    const m = studio.MAKERS.find((x) => x.kind === kind)!, run = active(), chat = chatId, start = last;
+    stopReading();
+    try {
+      let r: studio.Made, about: string;
+      if (kind === "3D") {
+        last = null; // "it" in a request from a model is not the picture from before
+        r = await shape(m, prompt, from ? [from] : [], signal);
+        about = `GLB, ${studio.about(r.file)}, y is up, about ${studio.sizeOf(r.file)} units (width x height x depth)`;
+      } else {
+        const w = studio.wish(prompt, m.kind, from ? studio.shapeOf(from) : undefined);
+        ui.now(`Loading ${m.name}`);
+        await studio.load(m, signal);
+        r = await studio.make(m, prompt, w, from ? [from] : [], signal, (t, part) => ui.now(t, part), undefined, true);
+        about = `${w.width}x${w.height}${kind === "video" ? `, ${w.seconds} s` : ""}`;
+      }
+      ui.send("made", { file: r.file, kind, text: prompt });
+      last = kind === "picture" ? r.file : start;
+      return { file: studio.made(r.file)!, about };
+    } finally {
+      studio.leave();
+      await stopServer();
+      if (run) { // also after Stop: the chat goes on with it
+        ui.now(`Loading ${run.profile} again`);
+        await selectModel(d.cfg, run.engine, run.profile);
+        hasRead(chat, await recall(chat));
+      }
+    }
+  };
+  /** The generators that are installed, as a tool. It stands before every chat, so it only changes when a model is loaded. */
+  let offered = "";
+  const offer = () => {
+    const kinds = studio.MAKERS.filter((m) => studio.engine(m.kit) && studio.installed(m)).map((m) => m.kind), now = kinds.join();
+    if (!d.registry || now === offered) return;
+    d.registry.remove("make_media");
+    if (kinds.length) d.registry.add(mediaTool(kinds, produce));
+    offered = now;
+  };
+  offer();
   const stopReading = () => { ahead?.abort(); ahead = null; };
   let bench: Progress | null = null;
   let benchNote = "";
@@ -798,6 +840,7 @@ export function startGui(ui: WebUI, d: Deps): string {
         return true;
       }
       studio.leave();
+      offer();
       if (engine === "local") await quickEngine(model, loading.signal);
       await selectModel(d.cfg, engine, model || undefined, { own: true, signal: loading.signal, status: (t) => (/^(Starting|Still loading) /.test(t) ? undefined : ui.note(t)) });
       good = true;

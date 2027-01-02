@@ -133,7 +133,8 @@ textarea{display:block;width:100%;border:0;background:none;resize:none;padding:9
 .bar .gap{flex:1}
 #think{border:0;background:none;padding:6px 4px;border-radius:8px;font-size:14px;color:var(--dim);cursor:pointer}#think:hover{background:var(--hover);color:var(--ink)}#think option{background:var(--raise);color:var(--ink)}
 #model{min-width:0;border:0;background:none;padding:6px;border-radius:8px;max-width:240px;font-size:14px;color:var(--dim);cursor:pointer;text-overflow:ellipsis}#model:hover{background:var(--hover);color:var(--ink)}#model option,#model optgroup{background:var(--raise);color:var(--ink)}
-#checkbtn,#screenbtn,#lastbtn,#swarmbtn{font-size:14px;color:var(--dim);padding:6px 10px;max-width:220px}#screenbtn[aria-pressed=true],#lastbtn[aria-pressed=true],#swarmbtn[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600}#screenbtn:disabled{opacity:.6}#checkbtn span,#screenbtn span,#lastbtn span,#swarmbtn span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#checkbtn.on{color:var(--good)}
+#checkbtn,#screenbtn,#lastbtn,#swarmbtn{font-size:14px;color:var(--dim);padding:6px 10px;max-width:220px}#screenbtn[aria-pressed=true],#lastbtn[aria-pressed=true],#swarmbtn[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600}#screenbtn:disabled{opacity:.6}#swarmbtn[aria-disabled=true]{opacity:.45;cursor:default}#checkbtn span,#screenbtn span,#lastbtn span,#swarmbtn span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#checkbtn.on{color:var(--good)}
+.bar.firm>*{flex-shrink:0}.bar.firm:not(.measure)>#model{flex-shrink:1}.bar:not([data-less="0"]):not([data-less="1"]) #checkbtn:not(.on) b,.bar:is([data-less="3"],[data-less="4"],[data-less="5"]) #lastbtn span,.bar:is([data-less="4"],[data-less="5"]) #swarmbtn span,.bar[data-less="5"] :is(#checkbtn,#screenbtn) span{display:none}#checkbtn b{font-weight:inherit}
 #checkbox{padding:8px 10px;border-top:1px solid var(--line);margin-top:4px;font-size:13.5px;color:var(--dim)}#checkbox input{margin-top:5px;font:13px var(--mono);color:var(--ink)}
 #send,#stop{flex:none;width:38px;height:38px;padding:0;justify-content:center;border-radius:50%}
 #stop{background:var(--ink);color:var(--panel)}#stop svg{fill:currentColor;width:14px}
@@ -198,7 +199,6 @@ dialog .acts{margin-top:20px}
  body,body.nopanel{grid-template-columns:240px minmax(0,1fr)}
  aside{position:fixed;inset:0 0 0 auto;width:min(520px,92vw);z-index:4;box-shadow:var(--shadow)}
 }
-@media(max-width:1020px){#checkbtn span,#screenbtn span,#lastbtn span,#swarmbtn span{display:none}}
 @media(max-width:760px){
  body,body.nopanel{grid-template-columns:minmax(0,1fr)}
  nav{position:fixed;inset:0 auto 0 0;width:min(300px,86vw);z-index:4;transform:translateX(-101%);visibility:hidden;transition:transform .2s,visibility .2s}
@@ -619,7 +619,11 @@ async function loadModels() {
   select.append(more);
   contextSize = data.context; $("ctx").disabled = !data.sized;
   $("swarmbtn").hidden = !data.swarm;
-  if (data.swarm) { $("swarmbtn").setAttribute("aria-pressed", data.swarm.on); $("swarmbtn").title = "Up to " + data.swarm.can + " agents build at the same time, each its own files. Turning it on or off starts the model again."; }
+  if (data.swarm) {
+    const can = data.swarm.can > 1;
+    $("swarmbtn").setAttribute("aria-pressed", data.swarm.on); $("swarmbtn").setAttribute("aria-disabled", !can);
+    $("swarmbtn").title = can ? "Up to " + data.swarm.can + " agents build at the same time, each its own files. Turning it on or off starts the model again." : data.swarm.why;
+  }
   const think = $("think"); think.hidden = !data.think;
   if (data.think) {
     think.replaceChildren(...data.think.levels.map(l => { const o = el("option", "", "Thinking: " + l.name); o.value = l.name; o.title = l.about; return o; }));
@@ -635,6 +639,7 @@ async function loadModels() {
   }
   select.title = "Model: " + data.model + " on " + data.engine;
   meter();
+  shorten();
 }
 let used = 0;
 function meter() {
@@ -694,7 +699,7 @@ function where(root, extra) {
   $("hello")?.remove();
   hello();
 }
-const showCheck = () => { const v = $("verify").value.trim(); $("checkbtn").classList.toggle("on", !!v); $("checkbtn").lastElementChild.textContent = v || "Check after edits"; };
+const showCheck = () => { const v = $("verify").value.trim(); $("checkbtn").classList.toggle("on", !!v); $("checkbtn").lastElementChild.replaceChildren(...(v ? [v] : ["Check", el("b", "", " after edits")])); shorten(); };
 function loadVerify() {
   get("/verify").then(v => {
     $("verify").value = v.command;
@@ -1138,7 +1143,15 @@ $("form").onsubmit = async e => {
 };
 $("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); } };
 $("stop").onclick = () => { $("lastbtn").setAttribute("aria-pressed", false); post("/cancel"); };
-$("swarmbtn").onclick = async () => { const res = await post("/swarm", { on: $("swarmbtn").getAttribute("aria-pressed") !== "true" }); if (!res.ok) on.error({ text: await res.text() }); loadModels(); $("text").focus(); };
+/** What does not fit in the row gets shorter, one after the other, before the model's name does. The window does the same. */
+function shorten() {
+  const bar = $("form").querySelector(".bar"), names = less => { for (const o of $("think").options) { const t = less ? o.value[0].toUpperCase() + o.value.slice(1) : "Thinking: " + o.value; if (o.textContent !== t) o.textContent = t; } };
+  bar.classList.add("firm", "measure"); let fits = false;
+  for (let less = 0; less < 6; less++) { bar.dataset.less = less; names(less); if ((fits = bar.scrollWidth - bar.clientWidth <= Math.max(0, $("model").offsetWidth - 120))) break; }
+  bar.classList.remove("measure"); bar.classList.toggle("firm", fits); // or everything shrinks a little
+}
+new ResizeObserver(shorten).observe($("form")); new MutationObserver(shorten).observe($("form"), { subtree: true, attributeFilter: ["hidden"] });
+$("swarmbtn").onclick = async () => { const b = $("swarmbtn"); if (b.getAttribute("aria-disabled") === "true") { if ($("log").lastElementChild?.textContent !== b.title) on.note({ text: b.title }); return; } const res = await post("/swarm", { on: $("swarmbtn").getAttribute("aria-pressed") !== "true" }); if (!res.ok) on.error({ text: await res.text() }); loadModels(); $("text").focus(); };
 $("lastbtn").onclick = () => { if (!lasting) $("lastbtn").setAttribute("aria-pressed", $("lastbtn").getAttribute("aria-pressed") !== "true"); $("text").focus(); };
 $("screenbtn").onclick = async () => {
   const b = $("screenbtn"), off = b.getAttribute("aria-pressed") === "true";

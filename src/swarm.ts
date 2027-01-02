@@ -15,6 +15,15 @@ const SPARE = 1024 ** 3 / 2;
 /** How many agents can work at once. `state`: bytes each conversation takes whatever its length, in models that have such a state. Below 2 there is no swarm. */
 export const seatsFor = (context: number, whole: boolean, state = 0) => (whole ? Math.min(MOST, Math.floor(context / EACH), 1 + Math.floor(SPARE / Math.max(1, state))) : 0);
 
+/** Why a model that tokencode loaded works alone, for the button. `now` is its context, and `at` how many agents another one would allow. */
+export function whyAlone(now: number, top: number, at: (context: number) => number, free: number, card: number): string {
+  const k = (n: number) => `${Math.floor(n / 1024)}k`, gb = (n: number) => `${(n / 1024 ** 3).toFixed(1)} GB`, least = 2 * EACH;
+  if (!free) return "A swarm needs a graphics card that holds the whole model, and none is free here.";
+  if (now < least && at(least) > 1) return `A swarm needs a context of at least ${k(least)}, and this one is ${k(now)}. Choose a larger one.`;
+  for (let c = Math.ceil(Math.min(now, top) / 4096) * 4096 - 4096; c >= least; c -= 4096) if (at(c) > 1) return `There is no room for a swarm with a context of ${k(now)}. Choose ${k(c)} or less.`;
+  return `This model is too large to swarm on your PC.${card > free ? ` It needs about ${gb(card)} of graphics memory, and ${gb(free)} can be used.` : ""}`;
+}
+
 export interface Part { title: string; files: string[]; task: string }
 export interface Plan { agreement: string; parts: Part[] }
 

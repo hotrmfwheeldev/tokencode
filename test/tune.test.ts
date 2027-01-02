@@ -8,7 +8,8 @@ import { launchArgs, modelSettings, saveSettings } from "../src/models";
 import { parseNvidia } from "../src/hardware";
 import { missing, suits } from "../src/cuda";
 import { cudaDir, cudaReady, cudaServer, findLlamaServer } from "../src/models";
-import { chooseContext, contextSize, weigh, fit, layouts, locked, optimize, helperTimed, race, rounds, safe, settled, summary, tryHelper, upToDate, usual, type Speed } from "../src/tune";
+import { chooseContext, contextSize, weigh, fit, layouts, locked, optimize, others, helperTimed, race, rounds, safe, settled, summary, tryHelper, upToDate, usual, type Speed } from "../src/tune";
+import { seatsFor, whyAlone } from "../src/swarm";
 import * as helper from "../src/helper";
 
 const GiB = 1024 ** 3;
@@ -391,4 +392,26 @@ test("a context in 8 bits is used when it buys clearly more room", async () => {
   expect(small).toMatchObject({ context: 98304, kv: ["-ctk", "q8_0", "-ctv", "q8_0"] });
   expect((await at(qwen, free(6, 8), 32768)).kv).toEqual(["-ctk", "q8_0", "-ctv", "q8_0"]); // more of the card for the experts
   expect((await at(qwen, free(24, 30))).kv).toEqual([]); // room enough
+});
+
+test("a model works alone for a reason, and the largest ones get a swarm too where there is room", async () => {
+  const K = 1024, m = { ...model, file: "/nowhere/alone.gguf" }, server = cudaServer() ?? "/nowhere/llama-server";
+  const small: Layout = { ...dense, resident: 2.5 * GiB, perToken: 36_864 };
+  const ask = async (layout: Layout, vram: number, now: number) => {
+    saveSettings(m.file, { shape: { bytes: m.bytes, layout, v: 3 } });
+    const o = await others(server, m, Infinity, { ...free(vram, 9), ram: 16 * GiB }), at = (c: number) => { const r = o.at(c); return r.context < c ? 0 : seatsFor(r.context, r.whole, r.layout?.window); };
+    return { can: at(now), why: whyAlone(now, layout.context, at, o.free.vram, o.card(24576)) };
+  };
+  const laptop = await ask(qwen4, 6.9, 128 * K);
+  expect(laptop.can).toBe(0);
+  expect(laptop.why).toMatch(/^This model is too large to swarm on your PC\. It needs about \d+\.\d GB of graphics memory, and 6\.9 GB can be used\.$/);
+  expect((await ask(qwen4, 22.5, 128 * K)).can).toBeGreaterThan(5); // the same one on a card with 24 GB
+  expect((await ask(small, 6.9, 32 * K)).can).toBe(2);
+  const long = await ask(small, 6.9, 256 * K), fits = Number(long.why.match(/^There is no room for a swarm with a context of 256k\. Choose (\d+)k or less\.$/)?.[1]);
+  expect(long.can).toBe(0);
+  expect((await ask(small, 6.9, fits * K)).can).toBeGreaterThan(1); // and that is true
+  expect((await ask(small, 6.9, (fits + 4) * K)).can).toBe(0);
+  expect((await ask(small, 6.9, 16 * K)).why).toBe("A swarm needs a context of at least 24k, and this one is 16k. Choose a larger one.");
+  expect((await ask(small, 0, 32 * K)).why).toStartWith("A swarm needs a graphics card");
+  expect((await ask({ ...small, window: 0.9 * GiB }, 6.9, 32 * K)).why).toBe("This model is too large to swarm on your PC.");
 });

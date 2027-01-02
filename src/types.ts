@@ -84,7 +84,7 @@ export interface Config {
   looseToolParse: boolean;
   vision: boolean;
   /** how many agents can work at once with the active model, and for how many it was started */
-  seats: { can: number; on: number };
+  seats: { can: number; on: number; /** why it is only one */ why?: string };
   /** what the active model can do about thinking, and the level that was chosen */
   thinks: Thinks | null;
   thinking: Level | null;

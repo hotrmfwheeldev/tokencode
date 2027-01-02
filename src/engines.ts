@@ -4,10 +4,10 @@ import type { Config } from "./types";
 import { BASALT_PORT, profiles } from "./basalt";
 import { launcherFor, launchers, runLauncher, servers, usedPort, useFor, type Launcher } from "./launchers";
 import { active, serving, startServer, stopServer } from "./launcher";
-import { fit, safe, settled } from "./tune";
+import { fit, others, safe, settled, type Ready } from "./tune";
 import * as dory from "./dory";
 import { thinksOf, type Level } from "./thinking";
-import { seatsFor } from "./swarm";
+import { seatsFor, whyAlone } from "./swarm";
 import path from "node:path";
 import { findLlamaServer, findModels, isDory, launchArgs, LOCAL_PORT, modelSettings, rememberModel, saveSettings, type LocalModel } from "./models";
 
@@ -153,7 +153,7 @@ export async function useModel(cfg: Config, name: string, model?: string): Promi
   cfg.endpoint = `${engine.base}/chat/completions`;
   cfg.apiKey = engine.apiKey ?? (engine.base === baseOf(o.endpoint) ? o.apiKey : ""); // never send one engine's key to another
   cfg.model = chosen;
-  cfg.seats = { can: 0, on: 1 };
+  cfg.seats = { can: 0, on: 1, why: `A swarm works with models that tokencode loads itself. This one runs in ${name}.` };
   await detectContext(cfg);
   return { model: chosen, context: cfg.maxContextTokens };
 }
@@ -207,7 +207,7 @@ export async function selectModel(
     const f = await fit(server, local.model, contextLimit(cfg));
     if (f.note) opts.status?.(f.note);
     const can = seatsFor(f.context, f.whole, f.layout?.window), on = can > 1 && modelSettings()[local.model.file]?.swarm ? can : 1;
-    seats = { can, on };
+    seats = { can, on, why: can > 1 ? undefined : await alone(server, local.model, f, contextLimit(cfg)) };
     const model = local.model, args = (n: number) => launchArgs(server, model, f.context, [...f.kv, ...(known ? safe(known.args, f) : f.args)], n).full;
     tuned = args(on);
     for (let n = on >> 1; n >= 1 && on > 1; n >>= 1) fewer.push({ n, command: args(n) });
@@ -218,14 +218,14 @@ export async function selectModel(
       for (const { n, command } of fewer) {
         if (opts.signal?.aborted) break;
         opts.status?.(n > 1 ? `There is no room for ${seats.on} agents. Trying ${n}.` : "There is no room for a swarm with this model, so one agent works.");
-        try { await start(command); seats = { can: n > 1 ? n : 0, on: n }; if (n === 1) saveSettings(local!.model.file, { swarm: false }); return; } catch { /* one less */ }
+        try { await start(command); seats = { can: n > 1 ? n : 0, on: n, why: n > 1 ? undefined : TIGHT }; if (n === 1) saveSettings(local!.model.file, { swarm: false }); return; } catch { /* one less */ }
       }
       throw err;
     });
   } catch (err: any) {
     if (!plain || opts.signal?.aborted) throw err;
     opts.status?.("That llama.cpp rejected the tuned settings; retrying with basic ones…");
-    seats = { can: 0, on: 1 };
+    seats = { can: 0, on: 1, why: "This llama.cpp loads the model only with basic settings, which leave no room for a swarm." };
     await start(plain);
   }
   const served = (await listModels(engine)) ?? [];
@@ -234,6 +234,14 @@ export async function selectModel(
   if (local) cfg.seats = seats;
   rememberModel(name, profile ?? result.model);
   return result;
+}
+
+const TIGHT = "This model is too large to swarm on your PC. It did not start with room for more agents.";
+async function alone(server: string, m: LocalModel, f: Ready, limit: number): Promise<string> {
+  try {
+    const o = await others(server, m, limit);
+    return whyAlone(f.context, Math.min(f.layout!.context, limit), (c) => { const r = o.at(c); return r.context < c ? 0 : seatsFor(r.context, r.whole, r.layout?.window); }, o.free.vram, o.card(24576));
+  } catch { return "tokencode cannot tell how much memory this model takes, so there is no swarm with it."; } // an unusual file
 }
 
 /** The user's start file, run as it is. Nothing is added to it, and no other settings are tried when it fails. */
@@ -253,6 +261,7 @@ async function runOwn(cfg: Config, e: Engine, l: Launcher, profile: string, comm
     if (port !== l.port) usedPort(l.file, port);
   }
   const result = await useModel(cfg, e.name);
+  cfg.seats.why = "This model runs with your own start file, so tokencode cannot make room for a swarm.";
   if (l.model && opts.own) useFor(l.model, l.file); // from now on, loading this model runs the file
   rememberModel(e.name, profile);
   return result;

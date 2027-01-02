@@ -192,6 +192,12 @@ export async function fit(server: string, m: LocalModel, limit = Infinity, free?
     return { context: Math.min(wish ?? modelSettings()[m.file]?.context ?? USUAL, limit), note: "", whole: false, layout: null, args: [], free: { vram: 0, memory: 0 }, kv: [], image: 0 }; // an unusual file: llama.cpp may still read it
   }
 }
+/** How the model would be loaded with another context, from what was free before it was. `card`: bytes of the card that hold it whole. */
+export async function others(server: string, m: LocalModel, limit = Infinity, free?: Free): Promise<{ free: Free; at: (context: number) => Ready; card: (context: number) => number }> {
+  const l = await shape(server, m), f = free ?? before.get(m.file) ?? (await freeNow(server)), image = pictures(m);
+  const small = { ...l, perToken: l.perTokenSmall ?? l.perToken };
+  return { free: f, at: (context) => place(l, f, image, server === cudaServer(), limit, context), card: (context) => estimate(small, f, context).needs + (l.experts ? 0 : SPARED) + image };
+}
 const pictures = (m: LocalModel) => (m.mmproj ? fs.statSync(m.mmproj).size * 1.2 : 0);
 /** What was free before each model was last loaded, as a loaded model counts as taken. */
 const before = new Map<string, Free>();

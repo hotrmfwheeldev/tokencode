@@ -133,6 +133,10 @@ test("over the real server: split up, built at the same time, put together", asy
     expect(ask.messages.slice(0, -1)).toEqual(end.slice(0, ask.messages.length - 1));
     expect(of("note").some((e) => /^3 agents wrote .* together\. 1 did not finish\.$/.test(e.text))).toBe(true);
     expect(of("saved")[0].text).toBe("Saved before the swarm began");
+    h.cfg.seats = { can: 0, on: 1, why: "Too large." }; // the button stays, and says why
+    expect((await get()).swarm).toEqual({ can: 0, on: false, why: "Too large." });
+    const no = await fetch(url.origin + "/swarm", { method: "POST", headers, body: JSON.stringify({ on: true }) });
+    expect([no.status, await no.text()]).toEqual([400, "Too large."]);
   });
 });
 

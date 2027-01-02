@@ -164,7 +164,8 @@ and then from the start again.
 
 ## Swarm
 
-For models that fit on the graphics card whole, such as Dory 2.0 4B on 8 GB, there is a **Swarm** button. With it on, the model first
+The **Swarm** button works with models that fit on the graphics card whole, such as Dory 2.0 4B on 8 GB or, going by its size, Qwen4 35B in 2 bits on 24 GB. With others it
+is greyed out and says why, for example that the model is too large for your PC. With it on, the model first
 splits your request into parts and writes down what they must agree on. Then one agent per part works, all at the same time and each only
 on its own files, and at the end the main one reads everything, fits it together and tests it. A list shows what each agent is doing.
 

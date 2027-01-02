@@ -79,6 +79,8 @@ See README.md for features.
   `enable_thinking: false`. Other engines do not say what they can, so there is no menu with them.
 - Persistent mode (`src/persistent.ts`, `src/versions.ts`), tried with the real Qwen4 IQ1_S: a playable breakout game after round 1, without a card. `persist()` knows nothing of the page and is tested with made-up rounds. The goal
   and what was done stand in every round's message, as shortening drops old rounds. `AREAS` take turns, or a small model polishes one corner.
+- The Swarm button is always there. `cfg.seats.why` says why it is greyed out, and `whyAlone()` tries other contexts with `place()` before it blames
+  the model. The row under the message box shortens names one after the other (`shorten()` in `gui.html`, the `less` loop in `main.cpp`): keep both alike.
 - Swarm (`src/swarm.ts`): `-np N --kv-unified` shares one context, and llama.cpp b13806 copies the start of a prompt from another agent instead
   of reading it again, so `partText()` begins with the same words for all. Each agent is an `Agent` with its own `ContextManager`; `owners()`
   decides who may write a file, but shell commands are not held back. Checked with a real 1.5B model on a processor: three agents at once, and

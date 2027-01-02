@@ -202,6 +202,8 @@ export function startGui(ui: WebUI, d: Deps): string {
     if (await d.agent.warm(d.ctx, signal)) hasRead(chat, d.ctx.tokens());
   };
   /** The loaded model, if its context can be chosen here: a file that runs with tokencode's own settings. */
+  /** Why the button for a swarm is greyed out. */
+  const alone = () => (drawing() ? "A swarm needs a chat model." : d.cfg.seats.can > 1 ? undefined : d.cfg.seats.why ?? "Load a model first.");
   const sizing = () => { const run = active(), m = run?.engine === "local" ? localModel(d.cfg, run.profile) : null; return m && !launcherFor(m.model.file) ? { model: m.model, server: settled(m.model, m.server)?.server ?? m.server } : null; };
   /** Loads the model again with this context. No size: tokencode works it out. */
   const resize = async (m: LocalModel, wish?: number) => {
@@ -432,7 +434,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (url.pathname === "/engines") {
         const run = away ?? active();
         const own = d.hub ? studio.MAKERS.filter(studio.available) : [], here = own.filter(studio.installed), list = await choices(d.cfg);
-        return Response.json({ engine: run?.engine ?? (drawing() ? studio.STUDIO : currentEngine(d.cfg)), model: run?.profile ?? drawing()?.name ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), swarm: !drawing() && d.hire && d.cfg.seats.can > 1 ? { can: d.cfg.seats.can, on: d.cfg.seats.on > 1 } : null, think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
+        return Response.json({ engine: run?.engine ?? (drawing() ? studio.STUDIO : currentEngine(d.cfg)), model: run?.profile ?? drawing()?.name ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), swarm: d.hire ? { can: drawing() ? 0 : d.cfg.seats.can, on: !drawing() && d.cfg.seats.on > 1, why: alone() } : null, think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
           list: here.length ? [...list, { name: studio.STUDIO, base: "", models: here.map((m) => m.name), running: null }] : list,
           get: [...(await Promise.all(own.filter((m) => !here.includes(m)).map(async (m) => ({ label: `${{ picture: "Pictures", video: "Video", "3D": "3D models" }[m.kind]}: ${m.name}`, repo: studio.STUDIO, name: m.name, bytes: await studio.toFetch(m), runs: true })))), ...(d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [])] });
       }
@@ -580,7 +582,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       else if (url.pathname === "/swarm") {
         if (running) return new Response("Wait for the current task to finish.", { status: 409 });
         const m = sizing();
-        if (!m || d.cfg.seats.can < 2) return new Response("This model cannot run several agents at once here.", { status: 400 });
+        if (!m || d.cfg.seats.can < 2) return new Response(alone() ?? "Load a model first.", { status: 400 });
         saveSettings(m.model.file, { swarm: body.on === true });
         stopReading();
         await stopServer(); // it is started with room for more agents, or for one

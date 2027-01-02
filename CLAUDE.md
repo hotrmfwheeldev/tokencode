@@ -110,6 +110,9 @@ See README.md for features.
   10 s (`waits` in `agent.ts`), as nothing of it is in the conversation yet. Before that `restart()` in `gui.ts` starts an engine that ended.
   Waiting for a model that loads is not counted. HTTP 4xx is never repeated. In a swarm a new agent takes over from one that failed, and a plan that
   cannot be parsed is asked for once more.
+- A demanded call (`must`): llama.cpp allows text before the call and no end without one. The real Qwen2.5 Coder 1.5B wrote the call as fenced JSON,
+  then empty lines up to the limit, so the loop watch threw all of it away. Now eight empty lines end such a reply, and `bareCalls(…, true)` takes the
+  call out of its fence. Without `must`, fenced JSON stays an answer.
 - Swarm speed with Dory 4B on the RTX 4060 (user, 6 agents): all quick at once, reading 800 to 1,200 tokens/s. One alone writes 50 to 60,
   as Dory goes through its layers twice per token and waits for the card's memory; several share that reading.
 - Shortening (`maybeCompact`): everything that stays is read again. A simulated session of 2 million tokens at 128k read 4.9 million again when it

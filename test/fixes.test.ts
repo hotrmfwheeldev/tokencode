@@ -5,10 +5,12 @@ import path from "node:path";
 import { accessOf, conflicts } from "../src/access";
 import { loadConfig } from "../src/config";
 import { startGui, WebUI } from "../src/gui";
-import { toWire } from "../src/inference/client";
+import { InferenceClient, toWire } from "../src/inference/client";
 import { bareCalls, parseTextCalls } from "../src/inference/strictcalls";
+import { createLogger } from "../src/log";
 import { editFileTool } from "../src/tools/edit";
 import { safeResolve } from "../src/util";
+import { withEngine } from "./helpers";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "tokencode-fix-"));
 
@@ -63,6 +65,20 @@ test("vision: a viewed image is sent to the model as image content", async () =>
   const sent = await buildEngine();
   const parts = sent[1].messages.at(-1).content;
   expect(parts[1].image_url.url.startsWith("data:image/png;base64,")).toBe(true);
+});
+
+test("a demanded call counts when it is written as text, and nobody waits for the empty lines after it", async () => {
+  const names = ["edit_file"], call = '{\n  "name": "edit_file",\n  "arguments": {"path": "a.js", "content": "if (x) {\\n}"}\n}', of = (t: string) => bareCalls(t, names, true).map((c) => JSON.parse(c.args).path);
+  for (const t of [call, `\`\`\`json\n${call}\n\`\`\`\n\n\n`, `Here is the file:\n\n\`\`\`json\n${call}\n\`\`\``, `I write it now.\n${call}`]) expect([t, of(t)]).toEqual([t, ["a.js"]]);
+  for (const t of [`\`\`\`js\nconst a = [\n  1];\n{ b(); }\n\`\`\``, call.slice(0, -3), `${call.replace("edit_file", "run_shell")}`, "I will write it.", ""]) expect([t, of(t)]).toEqual([t, []]);
+
+  const blank = Array.from({ length: 400 }, () => [{ delayMs: 2 }, { content: "\n" }]).flat(), file = "```js\nconst a = 1;\n```";
+  for (const text of [`\`\`\`json\n${call}\n\`\`\``, file]) await withEngine(() => [{ content: text }, ...blank, { finish: "length" }], undefined, async (h: any) => {
+    const client = new InferenceClient(h.cfg, createLogger(null, "x"), h.metrics), at = performance.now(), ask = { messages: [{ role: "user", content: "x" }], tools: h.registry.toOpenAI() };
+    const r = await client.chat({ ...ask, must: "edit_file" } as any);
+    expect(performance.now() - at).toBeLessThan(500);
+    expect([r.toolCalls.map((c: any) => JSON.parse(c.args).path), r.content]).toEqual(text === file ? [[], file] : [["a.js"], ""]);
+  });
 });
 
 test("a reply that is only tool calls in plain JSON runs, anything else stays an answer", () => {

@@ -230,7 +230,10 @@ export class InferenceClient {
     const genTime = () => writingMs || (writingSince ? Math.max(performance.now() - writingSince, 1) : 0);
 
     const watch = { thought: new LoopWatch(), reply: new LoopWatch(true), call: new LoopWatch(true) };
-    let looping = false;
+    let looping = false, enough = false;
+    // A forced call is a rule for the engine: it does not let the model end without one. One that writes the call as plain text, or the file itself,
+    // then adds empty lines until it is out of tokens.
+    const forced = !!params.must && !params.noTools;
     const look = (w: LoopWatch, piece: string) => { if (!looping && w.add(piece)) { looping = true; ctrl.abort(); } }; // also stops the server
     const emitContent = (delta: string) => {
       if (!delta) return;
@@ -248,8 +251,9 @@ export class InferenceClient {
         hooks.onReasoning?.(routed.reasoning);
       }
       if (routed.content) {
-        look(watch.reply, routed.content);
         content += routed.content;
+        if (forced && !enough && /\S\s*\n(?:[ \t]*\n){7,}[ \t]*$/.test(content.slice(-80))) { enough = true; ctrl.abort(); }
+        if (!enough) look(watch.reply, routed.content);
         hooks.onContent?.(routed.content);
       }
     };
@@ -319,12 +323,11 @@ export class InferenceClient {
         );
       } catch (streamErr: any) {
         // Normalize transport-level aborts into InferError("aborted").
-        if (timedOut) throw new InferError("timeout", timedOut);
-        if (looping && !userAborted()) throw new InferError("loop", "the model kept repeating itself");
-        if (userAborted()) {
-          throw new InferError("aborted", "stream aborted by user");
-        }
-        throw streamErr;
+        if (enough && !userAborted()) parser = { done: true, parseErrors: 0 };
+        else if (timedOut) throw new InferError("timeout", timedOut);
+        else if (looping && !userAborted()) throw new InferError("loop", "the model kept repeating itself");
+        else if (userAborted()) throw new InferError("aborted", "stream aborted by user");
+        else throw streamErr;
       }
       if (parser.parseErrors > 0) this.log.event("inference.sse_parse_errors", { n: parser.parseErrors });
       if (userAborted()) throw new InferError("aborted", "stream aborted by user");
@@ -358,7 +361,7 @@ export class InferenceClient {
       let finalContent = content;
       if (toolCalls.length === 0 && this.cfg.fallbackToolParse && content.trim() !== "") {
         const strict = parseTextCalls(content);
-        const bare = strict.calls.length || params.noTools ? [] : bareCalls(content, (params.tools ?? []).map((t) => t.function.name));
+        const bare = strict.calls.length || params.noTools ? [] : bareCalls(content, forced && params.must !== "*" ? [params.must!] : (params.tools ?? []).map((t) => t.function.name), forced);
         const extracted = bare.length ? { calls: bare, content: "" } : this.cfg.looseToolParse ? extractTextToolCalls(content) : { calls: strict.calls.map((c) => ({ ...c, source: "fallback" as const })), content: strict.rest };
         if (extracted.calls.length > 0) {
           toolCalls = extracted.calls;
@@ -368,7 +371,7 @@ export class InferenceClient {
       }
 
       hooks.onDone(genTime(), estimateTokens(content) + toolCalls.reduce((a, c) => a + estimateTokens(c.args) + 8, 0));
-      return { content: finalContent, reasoning, toolCalls, finishReason: finishReason || "stop", aborted: false };
+      return { content: enough ? finalContent.trimEnd() : finalContent, reasoning, toolCalls, finishReason: finishReason || "stop", aborted: false };
     } finally {
       if (idleTimer) clearTimeout(idleTimer);
     }

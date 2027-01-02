@@ -45,8 +45,10 @@ export function parseTextCalls(text: string): { calls: ToolCall[]; rest: string;
 /**
  * A reply that is nothing but calls of offered tools, as plain JSON without tags. Dory 4B ended a task that way: it wrote
  * three read_file calls as text and nothing ran. Anything else in the reply, a fence or a word, makes it an answer.
+ * `demanded`: the request allowed nothing but a call, so words before it and a fence around it do not matter.
  */
-export function bareCalls(text: string, offered: string[]): ToolCall[] {
+export function bareCalls(text: string, offered: string[], demanded = false): ToolCall[] {
+  if (demanded) text = text.match(/(?:^|\n)[ \t]*```(?:json|tool_call)?[ \t]*\n(\s*[{[][\s\S]*?)\n[ \t]*```\s*$/)?.[1] ?? text.slice(Math.max(0, text.search(/^[ \t]*[{[]/m)));
   const calls: ToolCall[] = [], t = text.trim().replace(/^\[(?=\s*\{)([\s\S]*)\]$/, "$1");
   for (let i = 0; i < t.length; ) {
     if (/[\s,;]/.test(t[i]!)) { i++; continue; }

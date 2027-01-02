@@ -34,6 +34,7 @@ import { JobManager } from "./jobs";
 import { LockManager } from "./locks";
 import { EditLog, describeUndo } from "./undo";
 import { Gates, Proofs } from "./gates";
+import { Shown } from "./unseen";
 import { briefFor, findingsText } from "./review";
 
 export interface AgentUI extends SchedulerUI {
@@ -235,8 +236,14 @@ export class Agent {
     };
     if (this.proofsOf !== root) { this.proofs = new Proofs(); this.proofsOf = root; }
     const text = (f: string) => { try { return fs.readFileSync(safeResolve(root, f), "utf8"); } catch { return ""; } };
+    const shown = new Shown();
+    for (const m of ctxMgr.messages()) {
+      const c = m.content as unknown;
+      shown.add(typeof c === "string" ? c : Array.isArray(c) ? c.map((p: any) => p.text ?? "").join("\n") : "");
+      for (const c of m.tool_calls ?? []) try { for (const v of Object.values(JSON.parse(c.function.arguments))) if (typeof v === "string") shown.add(v); } catch { /* cut off */ }
+    }
     const gates = new Gates({
-      proofs: this.proofs, level: thorough(cfg), part: !!toolCtx.mayWrite, changes: () => edits.changes(), read: text,
+      shown, proofs: this.proofs, level: thorough(cfg), part: !!toolCtx.mayWrite, changes: () => edits.changes(), read: text,
       files: async () => ((await repo.refreshIfDirty()) ?? repo.current)?.files.map((f) => f.path.replaceAll("\\", "/")) ?? [],
       exists: (f) => { try { return fs.existsSync(safeResolve(root, f, { mustExist: false })); } catch { return false; } },
       run: async (args) => (await scheduler.execute([{ id: `again_${++toolOps}`, name: "run_shell", args: JSON.stringify(args), source: "native" }], toolCtx))[0]!.result,

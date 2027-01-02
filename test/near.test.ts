@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { aimed, editFileTool } from "../src/tools/edit";
-import { akin, holding, places, projectFiles, resembling, whereIs } from "../src/tools/near";
+import { akin, heads, holding, places, projectFiles, resembling, whereIs } from "../src/tools/near";
 import { readFileTool } from "../src/tools/read";
 import { searchCode } from "../src/tools/search";
 
@@ -71,4 +71,9 @@ test("the tools say where things are", async () => {
     expect(plain.output).toContain("src/money.ts:91:");
   }
   expect(await akin(p.root, "\\bget\\w+", await projectFiles(p.root))).toBe("");
+});
+
+test("the function that holds a line, and an `if` is none", () => {
+  const code = "import a;\nclass A {\n  one(x) {\n    if (x && (x > 1)) {\n      go();\n    }\n    stop();\n  }\n\n  async two() {\n    b();\n  }\n}\nexport const f = () => {\n  c();\n};\nc();".split("\n");
+  expect(heads(code)).toEqual([-1, -1, 2, 2, 2, 2, 2, 2, 2, 9, 9, 9, -1, 13, 13, 13, -1]);
 });

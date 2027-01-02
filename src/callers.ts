@@ -63,6 +63,7 @@ export function functionsOf(file: string, text: string): Map<string, Fn> {
   return out;
 }
 
+const q = (n: string) => n.replaceAll("$", "\\$");
 /** What is left of an argument without its name: another name alone breaks nobody. */
 const type = (p: string) => p.match(/^[\w$]+(.*)$/)?.[1] ?? null;
 /** Can everybody who called the old one call the new one in the same way? */
@@ -90,12 +91,22 @@ function brings(file: string, text: string): Brought[] {
   return out;
 }
 /** Does `from`, written in `file`, mean `target`? */
-function means(file: string, from: string, target: string): boolean {
+export function means(file: string, from: string, target: string): boolean {
   const bare = target.replace(/\.\w+$/, "").replace(/(?:^|\/)(?:index|__init__)$/, "");
   if (PY.test(file)) { const w = from.replace(/^\.+/, "").split(".").join("/"); return w ? bare === w || bare.endsWith(`/${w}`) : path.posix.dirname(file) === (bare || "."); }
   const plain = (x: string) => x.replace(/\.(?:[cm]?[jt]sx?|vue|svelte)$/, "").replace(/(?:^|\/)index$/, "");
   if (from.startsWith(".")) { const at = plain(path.posix.join(path.posix.dirname(file), from)); return (at === "." ? "" : at) === plain(target); }
   return /^[@~#]\//.test(from) && (`/${plain(target)}`).endsWith(`/${plain(from.slice(2))}`); // "@/money" in many projects
+}
+
+/** Functions of a file that cannot be used as before. */
+export function altered(file: string, before: string, now: string): { name: string; gone: boolean; /** it is called differently, or gone */ other: boolean; /** fields that it no longer returns */ lost: string[] }[] {
+  const is = functionsOf(file, now);
+  return [...functionsOf(file, before)].flatMap(([name, a]) => {
+    const b = is.get(name), gone = !b && !new RegExp(`(?<![\\w$])${q(name)}(?![\\w$])`).test(now), other = gone || (!!b && !fits(a, b, PY.test(file)));
+    const lost = !other && b && a.keys && b.keys ? [...a.keys].filter((k) => !b.keys!.has(k)) : [];
+    return other || lost.length ? [{ name, gone, other, lost }] : [];
+  });
 }
 
 export interface Edit { path: string; before: string; now: string }
@@ -106,11 +117,9 @@ export function usersOf(edits: Edit[], files: string[], read: (f: string) => str
   for (const e of edits) {
     const kind = [JS, PY, GO].find((k) => k.test(e.path));
     if (!kind) continue;
-    const was = functionsOf(e.path, e.before), is = functionsOf(e.path, e.now), code = files.filter((f) => f !== e.path && kind.test(f)).slice(0, 1500);
-    for (const [name, a] of was) {
-      const b = is.get(name), q = (n: string) => n.replaceAll("$", "\\$"), gone = !b && !new RegExp(`(?<![\\w$])${q(name)}(?![\\w$])`).test(e.now), lost = b && a.keys && b.keys ? [...a.keys].filter((k) => !b.keys!.has(k)) : [];
-      const other = gone || (b && !fits(a, b, kind === PY)), at: string[] = [];
-      if (!other && !lost.length) continue;
+    const code = files.filter((f) => f !== e.path && kind.test(f)).slice(0, 1500);
+    for (const { name, gone, other, lost } of altered(e.path, e.before, e.now)) {
+      const at: string[] = [];
       const main = new RegExp(`^export\\s+default\\s+(?:(?:async\\s+)?function\\s*\\*?\\s*)?${q(name)}(?![\\w$])`, "m").test(e.before);
       // where it can be fetched from: its own file, and files that pass it on
       const home: [string, string][] = [[e.path, name], ...(main ? [[e.path, "default"] as [string, string]] : [])];

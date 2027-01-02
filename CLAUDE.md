@@ -155,11 +155,13 @@ See README.md for features.
 - `research/interventions` in Modulator's repository holds 479 small trials, most with 30 tasks per variant and three cheap models (low effort). Built in, as they need no
   model and won clearly: the lines an edit missed (12 to 29 tasks), the functions around several matches (12 to 25), names like the one searched for (22 to 28),
   where a missing file is, each cause of failure shown (17 to 26), what changed since a check passed, who still uses a changed function (5 to 20) or a field it no longer
-  returns (12 to 22). Left out: refusing weakened tests (nothing found in 1,007 patches),
+  returns (12 to 22), unseen methods of the same file that use the same fields (9 to 23), tests that use the change and have not run (22 to 27). Left out: refusing weakened tests (nothing found in 1,007 patches),
   requirement lists before or after the work (29 without, 27 with), a call to step back when stuck (helps one model, hurts two), less thinking until the
   first edit (Qwen4 would read its chat again at each change of level).
 - `src/callers.ts` goes by text. Checked against the TypeScript compiler by giving each of 244 exported functions of this project one more argument: 1,021 of its 1,024 places
   in other files found, 11 wrong ones. Over the last 25 commits it never spoke, rightly. When unsure it stays silent.
+- `src/unseen.ts` knows what the model has seen from the chat itself, by pairs of lines, as `this.size = 0;` alone stands in every constructor. `src/tests.ts` follows imports
+  and stays silent for a command that names no test file, which may run them all.
 - `npm test | tail -40` (Qwen4 writes that) ends with the exit code of `tail`. The model is told when the check behind the pipe failed.
 - `search_code` with ripgrep used to print whole paths on every line, and refused `path: "."`. Look at real tool results now and then, not only at tests.
 - Seen with the 1.5B coding model: its whole reply was an `edit_file` call in a fence, so nothing ran and the task ended. `SHOWN` now asks for the call.

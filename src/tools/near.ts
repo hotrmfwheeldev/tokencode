@@ -96,8 +96,20 @@ export async function holding(root: string, old: string, files: string[], not: s
 }
 
 /** What DECL leaves out, as it would make every list long: methods, and functions in a constant. */
-const METHOD = /^\s*(?:(?:public|private|protected|static|async|override|get|set|final|virtual|inline)\s+)*(?!(?:if|for|while|switch|catch|else|do|return|with|function)\b)[\w$#<>:*&\s]*[\w$]\s*\([^;]*\)[^;=]*\{\s*$|^\s*(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s*)?(?:function\b|\([^;]*=>|\w+\s*=>)/;
+const METHOD = /^\s*(?:(?:public|private|protected|static|async|override|get|set|final|virtual|inline)\s+)*(?!\s*(?:if|for|while|switch|catch|else|do|return|with|function)\b)[\w$#<>:*&\s]*[\w$]\s*\([^;]*\)[^;=]*\{\s*$|^\s*(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s*)?(?:function\b|\([^;]*=>|\w+\s*=>)/;
 const begins = (l: string) => !/^\s*#/.test(l) && (DECL.test(l) || METHOD.test(l));
+/** For every line the one where the function that holds it begins, or -1. */
+export function heads(lines: string[]): number[] {
+  const open: [number, number][] = [];
+  return lines.map((l, i) => {
+    if (!l.trim()) return open.at(-1)?.[1] ?? -1;
+    const deep = l.match(/^\s*/)![0].length, closes = /^\s*[})\]]/.test(l);
+    while (open.length && (closes ? open.at(-1)![0] > deep : open.at(-1)![0] >= deep)) open.pop();
+    const own = open.at(-1)?.[1] ?? -1;
+    if (begins(l) && !/^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?(?:class|interface|enum|type|module|struct|trait|impl)\b/.test(l)) { open.push([deep, i]); return i; }
+    return own;
+  });
+}
 /** For an edit that fits several places: each with the function it is in, and enough lines around it to be the only one. */
 export function places(text: string, old: string): string {
   const lines = text.split("\n"), at: number[] = [], n = old.split("\n").length;

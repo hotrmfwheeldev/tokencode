@@ -71,7 +71,7 @@ function project(level = 0, files: Record<string, string> = { "a.js": "export co
   });
   let g = task();
   return {
-    p, ran, get g() { return g; }, next() { for (const [f, t] of now) before.set(f, t); g = task(); },
+    p, ran, read: (f: string) => now.get(f) ?? "", get g() { return g; }, next() { for (const [f, t] of now) before.set(f, t); g = task(); },
     edit(f: string, text: string) { now.set(f, text); return g.after([{ name: "edit_file", args: {}, result: { ok: true, output: "", meta: { path: f } } }])[0]!; },
     run(command: string, ok = p.check) { return g.after([{ name: "run_shell", args: { command }, result: shell(command, ok) }])[0]!; },
   };
@@ -120,6 +120,29 @@ describe("the end of a task", () => {
     t.edit("a.js", "export function area({ w, h }) {\n  return h * w;\n}\n");
     expect(await t.g.users([step])).toBe("");
     t.p.part = true; t.next(); t.edit("a.js", "export function area(size) {\n  return 1;\n}\n");
+    expect(await t.g.users([step])).toBe("");
+  });
+  test("tests that use the change and have not run are asked for, once", async () => {
+    const t = project(0, { "a.js": "export const a = 1;\n", "b.js": 'export { a } from "./a.js";\n', "test/a.test.js": 'import { a } from "../a.js";\ntest("a", () => {});\n', "test/b.test.js": 'import { a } from "../b.js";\ntest("b", () => {});\n' });
+    t.edit("a.js", "export const a = 2;\n"); t.run("node --test test/a.test.js");
+    const h = (await t.g.finish())!;
+    expect(h.told).toBe("You are not done: these tests use what you changed, but have not run since: test/b.test.js. Run them too: `node --test test/b.test.js`. Read the output and fix what is wrong in the code.");
+    expect(h.said).toBe("Not done yet: a test that uses the change has not run.");
+    expect(await t.g.finish()).toBe(null);
+    t.next(); t.edit("a.js", "export const a = 3;\n"); t.run("npm test");
+    expect(await t.g.finish()).toBe(null);
+    t.next(); t.edit("a.js", "export const a = 4;\n"); t.run("node --test test/b.test.js"); t.run("node --test test/a.test.js");
+    expect(await t.g.finish()).toBe(null);
+  });
+  test("parts of a changed file that the model has not seen are named once", async () => {
+    const long = Array.from({ length: 20 }, (_, i) => `    step(${i});`).join("\n"), js = `class A {\n  put(x) {\n    this.all.push(x);\n  }\n  work() {\n${long}\n  }\n  clear() {\n    this.all = [];\n  }\n}\n`, t = project(0, { "a.js": js });
+    const step = { name: "edit_file", result: { ok: true, output: "", meta: { path: "a.js" } } };
+    t.edit("a.js", js.replace("push(x)", "push([x])"));
+    expect(await t.g.users([step])).toContain("line 27, `clear()`: `all`");
+    t.edit("a.js", js.replace("push(x)", "push([x, 1])"));
+    expect(await t.g.users([step])).toBe("");
+    t.next(); t.g.after([{ name: "read_file", args: {}, result: { ok: true, output: t.read("a.js") } }]);
+    t.edit("a.js", js.replace("push(x)", "push([x, 2])"));
     expect(await t.g.users([step])).toBe("");
   });
   test("a failure behind a pipe is not hidden by the exit code", () => {

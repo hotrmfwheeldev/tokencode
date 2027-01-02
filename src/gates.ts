@@ -8,6 +8,8 @@
  */
 import path from "node:path";
 import { usersOf } from "./callers";
+import { unrun } from "./tests";
+import { Shown, unseen } from "./unseen";
 import { broken, looseEnds } from "./swarm";
 import { lineDiff } from "./tools/diff";
 import type { ToolResult } from "./types";
@@ -155,6 +157,8 @@ export class Gates {
     /** this agent writes some files only, while others write the rest */
     part?: boolean;
     changes(): Change[];
+    /** what stood in this chat so far */
+    shown?: Shown;
     /** every file of the project */
     files(): Promise<string[]>;
     read(file: string): string;
@@ -163,10 +167,14 @@ export class Gates {
     run(args: Record<string, unknown>): Promise<ToolResult>;
     /** the project's own check, if it has one that nobody has run yet */
     known?(): string;
-  }) { for (const p of t.proofs.all.values()) p.now = false; }
+  }) { this.shown = t.shown ?? new Shown(); for (const p of t.proofs.all.values()) p.now = false; }
 
   /** What a step did. Returns what the model should read with each result, "" mostly. */
   after(steps: { name: string; args: any; result: ToolResult; cut?: boolean }[]): string[] {
+    for (const { name, args, result } of steps) {
+      if (name === "edit_file") for (const k of ["content", "new_string", "replacement", "old_string"]) if (typeof args?.[k] === "string") this.shown.add(args[k]);
+      if (name !== "outline") this.shown.add(result.output);
+    }
     const said = steps.map(({ name, args, result, cut }) => {
       if (name === "edit_file") return this.edited(result, !!cut);
       if (name === "run_shell" && typeof args?.command === "string") {
@@ -186,20 +194,24 @@ export class Gates {
     return said;
   }
 
+  private shown: Shown;
+  private told = new Set<string>();
   /** The files as they were when `users()` looked last. */
   private seen = new Map<string, string>();
-  /** Edits of one step that change how a function is used: where it is used elsewhere. */
+  /** Edits of one step that change how a function is used: where it is used elsewhere. And what the model has not seen of the files it changed. */
   async users(steps: { name: string; result: ToolResult }[]): Promise<string> {
     const files = new Set(steps.flatMap(({ name, result: r }) => (name === "edit_file" && r.ok && !r.meta?.unchanged && r.meta?.path ? [String(r.meta.path).replaceAll("\\", "/")] : [])));
-    if (!files.size || this.t.part) return "";
+    if (!files.size) return "";
     const edits = this.t.changes().flatMap((c) => {
       const before = this.seen.get(c.path) ?? c.before;
       if (!files.has(c.path) || c.now === null) return [];
       this.seen.set(c.path, c.now);
       return before === null || before === c.now || faults(c.path, c.now).length ? [] : [{ path: c.path, before, now: c.now }];
     });
-    const said = edits.length ? usersOf(edits, await this.t.files(), (f) => this.t.read(f)) : "";
-    return said && `\n\n[${said}\nChange those that need it.]`;
+    const said = edits.length && !this.t.part ? usersOf(edits, await this.t.files(), (f) => this.t.read(f)) : "";
+    const more = edits.map((e) => unseen(e.path, e.before, e.now, this.shown)).filter((u) => u && !this.told.has(u.replace(/\d+/g, "#")));
+    for (const u of more) this.told.add(u.replace(/\d+/g, "#"));
+    return [said && `${said}\nChange those that need it.`, ...more].filter(Boolean).map((s) => `\n\n[${s}]`).join("");
   }
 
   /** A background job ended. */
@@ -315,7 +327,15 @@ export class Gates {
       this.open.push(...gaps, ...ends);
     }
 
-    // 4. Changed since anything was run. The engine cannot know how, so the model has to.
+    // 4. Only some of the tests that use what was changed have run.
+    const ran = [...proofs.all.values()].filter((p) => p.at === proofs.rev && p.now).map((p) => p.name);
+    if (!this.t.part && !bad.length && ran.length && !this.holds.has("unrun")) {
+      const rest = unrun(code.map((c) => c.path), ran, await this.t.files(), (f) => this.t.read(f));
+      const whole = rest && rest.tests.length > 6 ? this.t.known?.() : "", how = whole || rest?.command;
+      if (rest && this.once("unrun", 1)) return { told: `You are not done: these tests use what you changed, but have not run since: ${rest.tests.slice(0, 12).join(", ")}${rest.tests.length > 12 ? ` and ${rest.tests.length - 12} more` : ""}. Run them too${how ? `: \`${how}\`` : ""}. Read the output and fix what is wrong in the code.`, said: `Not done yet: ${rest.tests.length === 1 ? "a test that uses" : `${rest.tests.length} tests that use`} the change ${rest.tests.length === 1 ? "has" : "have"} not run.` };
+    }
+
+    // 5. Changed since anything was run. The engine cannot know how, so the model has to.
     if (!this.t.part && code.length && this.ranAt < this.edits) {
       const stale = [...proofs.all.values()].reverse().find((p) => p.at !== proofs.rev && (p.now || p.green)), known = stale?.name ?? (level ? this.t.known?.() : "");
       if (known && this.once("unchecked", 1)) return { told: `You changed files and have not checked them since. Run \`${known}\` now, read the real output and fix what is wrong. If that is not possible here, say why in your reply.`, said: `Not done yet: \`${known}\` has not run since the last change.` };

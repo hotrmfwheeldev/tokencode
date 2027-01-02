@@ -88,8 +88,8 @@ export function readGlb(b: Uint8Array): Solid {
 }
 
 /** `turn` goes around it and `tilt` looks down on it, both in degrees. Nothing around it is drawn: that part is transparent. */
-export function look(s: Solid, turn = 30, tilt = 15, size = 512): Skin {
-  const big = size * 2, n = s.at.length / 3, x = new Float32Array(n), y = new Float32Array(n), z = new Float32Array(n), light = new Float32Array(n);
+export function look(s: Solid, turn = 30, tilt = 15, size = 512, fine = true): Skin {
+  const big = fine ? size * 2 : size, n = s.at.length / 3, x = new Float32Array(n), y = new Float32Array(n), z = new Float32Array(n), light = new Float32Array(n);
   const [ca, sa, cb, sb] = [Math.cos((turn * Math.PI) / 180), Math.sin((turn * Math.PI) / 180), Math.cos((tilt * Math.PI) / 180), Math.sin((tilt * Math.PI) / 180)];
   const spin = (a: number, b: number, c: number) => { const r = a * ca - c * sa, d = a * sa + c * ca; return [r, b * cb - d * sb, b * sb + d * cb] as const; }; // right, up, towards the eye
   for (let i = 0; i < n; i++) {
@@ -121,12 +121,17 @@ export function look(s: Solid, turn = 30, tilt = 15, size = 512): Skin {
       let r = 200, g = 200, e = 205;
       if (skin) {
         const tu = wa * s.uv![a * 2]! + wb * s.uv![b * 2]! + wc * s.uv![c * 2]!, tv = wa * s.uv![a * 2 + 1]! + wb * s.uv![b * 2 + 1]! + wc * s.uv![c * 2 + 1]!;
-        const q = (Math.min(skin.height - 1, Math.max(0, Math.floor(tv * skin.height))) * skin.width + Math.min(skin.width - 1, Math.max(0, Math.floor(tu * skin.width)))) * 4;
-        r = skin.rgba[q]!; g = skin.rgba[q + 1]!; e = skin.rgba[q + 2]!;
+        const sx = Math.min(skin.width - 1, Math.max(0, tu * skin.width - 0.5)), sy = Math.min(skin.height - 1, Math.max(0, tv * skin.height - 0.5)), ix = sx | 0, iy = sy | 0, fx = sx - ix, fy = sy - iy;
+        const p00 = (iy * skin.width + ix) * 4, p10 = ix + 1 < skin.width ? p00 + 4 : p00, down = iy + 1 < skin.height ? skin.width * 4 : 0, t = skin.rgba;
+        const k00 = (1 - fx) * (1 - fy), k10 = fx * (1 - fy), k01 = (1 - fx) * fy, k11 = fx * fy; // between four points of the texture
+        r = t[p00]! * k00 + t[p10]! * k10 + t[p00 + down]! * k01 + t[p10 + down]! * k11;
+        g = t[p00 + 1]! * k00 + t[p10 + 1]! * k10 + t[p00 + down + 1]! * k01 + t[p10 + down + 1]! * k11;
+        e = t[p00 + 2]! * k00 + t[p10 + 2]! * k10 + t[p00 + down + 2]! * k01 + t[p10 + down + 2]! * k11;
       }
       rgba[o * 4] = Math.min(255, r * l); rgba[o * 4 + 1] = Math.min(255, g * l); rgba[o * 4 + 2] = Math.min(255, e * l); rgba[o * 4 + 3] = 255;
     }
   }
+  if (!fine) return { width: size, height: size, rgba }; // while it is being turned
   // Four points become one, which smooths the edges.
   const out = new Uint8Array(size * size * 4);
   for (let py = 0; py < size; py++) for (let px = 0; px < size; px++) {

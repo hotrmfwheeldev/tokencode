@@ -183,8 +183,8 @@ export function startGui(ui: WebUI, d: Deps): string {
   const contextLimit = () => limitOf(d.cfg);
   let loading: AbortController | null = null;
   let ahead: AbortController | null = null;
-  /** The picture or video model that is loaded, if one is. */
-  const drawing = () => { const run = active(); return run?.engine === studio.STUDIO ? studio.maker(run.profile) : undefined; };
+  /** The model for pictures, video or 3D that is loaded, if one is. */
+  const drawing = studio.loaded;
   let last: string | null = null; // the picture made last in this chat
   /** Gives the model what it had read of this chat before, and lets it read the rest. */
   /** With places for several agents, a chat has no fixed one whose state could be saved. */
@@ -359,6 +359,12 @@ export function startGui(ui: WebUI, d: Deps): string {
         const file = studio.made(url.searchParams.get("file") ?? "");
         return file ? new Response(Bun.file(file), { headers: { "x-content-type-options": "nosniff", "cache-control": "max-age=86400" } }) : new Response("That file is no longer there.", { status: 404 });
       }
+      if (url.pathname === "/made/view") { // a 3D model, drawn from the side that is asked for
+        const file = studio.made(url.searchParams.get("file") ?? ""), n = (k: string, usual: number, low: number, high: number) => Math.min(high, Math.max(low, Number(url.searchParams.get(k) ?? usual) || 0));
+        if (!file?.endsWith(".glb")) return new Response("That file is no longer there.", { status: 404 });
+        try { return new Response(new Uint8Array(studio.seen(file, n("turn", 30, -1e6, 1e6), n("tilt", 15, -89, 89), Math.round(n("size", 480, 64, 1024)), url.searchParams.get("fine") !== "0")), { headers: { "content-type": "image/png", "cache-control": "no-store" } }); }
+        catch (e: any) { return new Response(e.message, { status: 422 }); }
+      }
       if (url.pathname === "/files") return Response.json(listProject(d.root, "**/*", 1500));
       if (url.pathname === "/file") {
         try {
@@ -380,10 +386,10 @@ export function startGui(ui: WebUI, d: Deps): string {
       }
       if (url.pathname === "/engines") {
         const run = active();
-        const own = studio.available() && d.hub ? studio.MAKERS : [], here = own.filter(studio.installed), list = await choices(d.cfg);
-        return Response.json({ engine: run?.engine ?? currentEngine(d.cfg), model: run?.profile ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), swarm: !drawing() && d.hire && d.cfg.seats.can > 1 ? { can: d.cfg.seats.can, on: d.cfg.seats.on > 1 } : null, think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
+        const own = d.hub ? studio.MAKERS.filter(studio.available) : [], here = own.filter(studio.installed), list = await choices(d.cfg);
+        return Response.json({ engine: run?.engine ?? (drawing() ? studio.STUDIO : currentEngine(d.cfg)), model: run?.profile ?? drawing()?.name ?? d.cfg.model, context: drawing() ? 0 : d.cfg.maxContextTokens, sized: !!sizing(), swarm: !drawing() && d.hire && d.cfg.seats.can > 1 ? { can: d.cfg.seats.can, on: d.cfg.seats.on > 1 } : null, think: drawing() || !d.cfg.thinks ? null : { level: d.cfg.thinking ?? usualLevel(d.cfg.thinks), levels: levelsOf(d.cfg.thinks).map((name) => ({ name, about: ABOUT[name] })) }, makes: drawing()?.kind,
           list: here.length ? [...list, { name: studio.STUDIO, base: "", models: here.map((m) => m.name), running: null }] : list,
-          get: [...(await Promise.all(own.filter((m) => !here.includes(m)).map(async (m) => ({ label: `${m.kind === "video" ? "Video" : "Pictures"}: ${m.name}`, repo: studio.STUDIO, name: m.name, bytes: await studio.toFetch(m), runs: true })))), ...(d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [])] });
+          get: [...(await Promise.all(own.filter((m) => !here.includes(m)).map(async (m) => ({ label: `${{ picture: "Pictures", video: "Video", "3D": "3D models" }[m.kind]}: ${m.name}`, repo: studio.STUDIO, name: m.name, bytes: await studio.toFetch(m), runs: true })))), ...(d.hub?.ready() ? FEATURED.filter((f) => f.menu && !localModels(d.cfg)?.models.some((m) => m.name === f.file)).map((f) => ({ label: f.menu, repo: f.repos[0], name: f.file, bytes: f.bytes, runs: dory.runs(localModels(d.cfg)?.server ?? findLlamaServer(d.cfg.llamaServer), f.arch!) !== false })) : [])] });
       }
       if (url.pathname === "/verify" && req.method === "GET") return Response.json({ command: d.cfg.verify ?? "", suggestion: suggestVerify(d.root) });
       if (d.hub && url.pathname.startsWith("/hub/") && req.method === "GET") {
@@ -729,10 +735,35 @@ export function startGui(ui: WebUI, d: Deps): string {
     save();
   }
 
-  /** One message to a picture or video model. */
+  /** 3D from text goes through a picture, which the picture model makes first. Each has the card for itself. */
+  async function shape(m: studio.Maker, text: string, images: string[], signal: AbortSignal): Promise<studio.Made> {
+    const seed = studio.wish(text, "picture").seed;
+    let from = images[0] ?? (last && /^\s*(make|turn|convert)?\s*(it|this|that)\b/i.test(text) && studio.made(last) ? `data:image/png;base64,${fs.readFileSync(studio.made(last)!).toString("base64")}` : undefined);
+    if (!from) {
+      const painter = studio.MAKERS.find((x) => x.kind === "picture")!;
+      if (!studio.installed(painter)) throw new Error(`Attach a picture of the thing. To start from text alone, download ${painter.name} from the model menu as well: it makes the picture that the shape is built from.`);
+      try {
+        ui.now(`Loading ${painter.name}`);
+        await studio.load(painter, signal);
+        const p = await studio.make(painter, studio.forShape(text), { width: 1024, height: 1024, seconds: 0, seed }, [], signal, (t, part) => ui.now(`First a picture: ${t.toLowerCase()}`, part));
+        last = p.file;
+        ui.send("made", { file: p.file, kind: "picture", text });
+        from = `data:image/png;base64,${fs.readFileSync(studio.made(p.file)!).toString("base64")}`;
+      } finally { await studio.load(m, signal); }
+    }
+    return studio.sculpt(m, from, text, seed, signal, (t, part) => ui.now(t, part));
+  }
+
+  /** One message to a model for pictures, video or 3D. */
   async function draw(m: studio.Maker, text: string, images: string[]) {
     const stop = (loading = new AbortController()), start = Date.now();
     try {
+      if (m.kind === "3D") {
+        const r = await shape(m, text, images, stop.signal), s = Math.round(r.seconds);
+        ui.send("made", { file: r.file, kind: m.kind, text });
+        ui.note(`${studio.about(r.file)}, seed ${r.seed}, made in ${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}. Saved as ${r.file} in ${studio.gallery()}.`);
+        return;
+      }
       const from = images.length ? images : last && studio.isChange(text) && studio.made(last) ? [`data:image/png;base64,${fs.readFileSync(studio.made(last)!).toString("base64")}`] : [];
       const w = studio.wish(text, m.kind, from[0] ? studio.shapeOf(from[0]) : undefined);
       if (!images.length && from.length) ui.note(m.kind === "video" ? "Starting from the last picture." : "Changing the last picture. For a new one, describe it from the start.");
@@ -743,7 +774,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       ui.note(`${w.width} × ${w.height}${m.kind === "video" ? `, ${w.seconds} s` : ""}, seed ${r.seed}, made in ${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}. Saved as ${r.file} in ${studio.gallery()}.`);
     } catch (e: any) {
       if (stop.signal.aborted) ui.note(`Stopped after ${Math.round((Date.now() - start) / 1000)} s.`);
-      else ui.error(active() ? e.message : `The engine for pictures and video ended. Choose ${m.name} in the model menu to start it again. If this repeats, close other programs or ask for a smaller size.`);
+      else ui.error(active() || drawing() ? e.message : `The engine for ${m.kit.of} ended. Choose ${m.name} in the model menu to start it again. If this repeats, close other programs or ask for a smaller size.`);
     } finally { running = false; loading = null; ui.send("done"); save(); }
   }
 
@@ -761,10 +792,12 @@ export function startGui(ui: WebUI, d: Deps): string {
       if (maker) {
         if (!studio.installed(maker)) throw new Error(`${maker.name} is not downloaded yet.`);
         await studio.load(maker, loading.signal);
-        ui.note(maker.kind === "video" ? `Ready: ${maker.name}. Describe a clip, or attach a picture to bring it to life. Say "vertical" or "5 seconds" for another shape or length. To write code again, choose a chat model.`
+        if (maker.kind === "3D") ui.note(`Ready: ${maker.name}. Attach a picture of one thing${studio.installed(studio.MAKERS[0]!) ? ", or describe it" : ""}. Say "high detail" for a finer model, which takes longer and needs more than 8 GB on the card. To write code again, choose a chat model.`);
+        else ui.note(maker.kind === "video" ? `Ready: ${maker.name}. Describe a clip, or attach a picture to bring it to life. Say "vertical" or "5 seconds" for another shape or length. To write code again, choose a chat model.`
           : `Ready: ${maker.name}. Describe a picture, or attach one and say what to change. Say "portrait", "wide" or "1280x720" for another shape. To write code again, choose a chat model.`);
         return true;
       }
+      studio.leave();
       if (engine === "local") await quickEngine(model, loading.signal);
       await selectModel(d.cfg, engine, model || undefined, { own: true, signal: loading.signal, status: (t) => (/^(Starting|Still loading) /.test(t) ? undefined : ui.note(t)) });
       good = true;

@@ -23,7 +23,7 @@ struct Clip { string data; vector<std::pair<size_t, size_t>> frames; double wait
 struct Item {
   enum K { User, Reply, Think, Tools, Diff, Note, Error, Ask, Image, Round, Saved, Team } k = Note;
   string src, path; Text t; vector<Block> blocks; size_t settled = 0, keep = 0; vector<Tool> tools; vector<Picture> pics; vector<char> marks; J team;
-  bool open = false, live = false, fresh = true; int id = 0, plus = 0, minus = 0; float w = 0, h = 0; std::shared_ptr<Clip> clip;
+  bool open = false, live = false, fresh = true; int id = 0, plus = 0, minus = 0; float w = 0, h = 0; std::shared_ptr<Clip> clip; /** a 3D model, and the side it is seen from */ bool solid = false; float turn = 30, tilt = 15;
 };
 struct Hit { string id; Box box; Fn run; wstring tip; };
 struct Pick { Text *t; Box box; };
@@ -130,6 +130,16 @@ static void playClips() {
     if (f != c.shown) { c.shown = f; Picture p; p.src = C.decode(c.data.substr(c.frames[f].first, c.frames[f].second)); if (p.src) { if (i->pics.empty()) i->fresh = true; i->pics = {p}; } redraw(); } if (f == last) c.began = 0; else more = true; }
   if (!more) KillTimer(win, 4);
 }
+/** The 3D model that is being turned. The app draws it, one picture at a time. */
+static struct { int id = 0; float x = 0, y = 0; bool busy = false, next = false, fine = false; } spin;
+static vector<std::pair<Box, int>> solids;
+static Item *solidOf(int id) { for (auto &x : items) if (x->solid && x->id == id) return x.get(); return nullptr; }
+static void lookAt(int id, bool fine) {
+  Item *i = solidOf(id); if (!i) return; if (spin.busy) { spin.next = true; spin.fine = fine; return; } spin.busy = true;
+  N.get("/made/view?file=" + enc(i->src) + "&turn=" + std::to_string((int)i->turn) + "&tilt=" + std::to_string((int)i->tilt) + "&fine=" + (fine ? "1" : "0"), [id](int c, const string &s) {
+    spin.busy = false; if (Item *x = solidOf(id)) { Picture p; if (c == 200) p.src = C.decode(s); if (p.src) { x->fresh = x->fresh || x->pics.empty(); x->pics = {p}; } else if (x->pics.empty()) { x->k = Item::Note; x->solid = false; x->t = Text(L"This 3D model is no longer there.", Small); x->fresh = true; } }
+    redraw(); if (spin.next) { spin.next = false; lookAt(id, spin.fine); } });
+}
 static void event(const J &e) {
   static const std::map<string, const wchar_t *> none; const string &t = e["type"].s; Item *cur = stream >= 0 ? items[stream].get() : nullptr;
   if (t == "text") {
@@ -167,7 +177,7 @@ static void event(const J &e) {
     while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
     i.t = Text(W(s), MonoSmall); i.open = i.marks.size() <= 60;
   } else if (t == "made") {
-    static int made = 0; Item &i = add(Item::Image); i.src = e["file"].s; const int id = i.id = --made; const bool video = e["kind"].s == "video"; follow = true;
+    static int made = 0; Item &i = add(Item::Image); i.src = e["file"].s; const int id = i.id = --made; const bool video = e["kind"].s == "video"; follow = true; if (e["kind"].s == "3D") { i.solid = true; lookAt(id, true); return; }
     N.get("/made?file=" + enc(i.src), [id, video](int c, const string &s) { for (auto &x : items) if (x->k == Item::Image && x->id == id) { if (c == 200 && video && (x->clip = readClip(s))) play(x->clip); else if (c == 200 && !video) { Picture p; p.src = C.decode(s); if (p.src) x->pics = {p}; } if (!x->clip && x->pics.empty()) { x->k = Item::Note; x->t = Text(L"This " + wstring(video ? L"clip" : L"picture") + L" is no longer there.", Small); } x->fresh = true; redraw(); } });
   } else if (t == "image") {
     Item &i = add(Item::Image); i.path = e["path"].s; const int id = i.id = (int)GetTickCount();
@@ -353,7 +363,7 @@ static float item(Item &i, int at, float x, float y, float w) {
     }
     case Item::Image: if (!i.src.empty()) {
       const float h = i.pics.empty() ? 0 : picture(i.pics[0], x, y, w, 520); if (!h) return 0; const string f = i.src; const auto c2 = i.clip; UINT pw = 1, ph = 1; i.pics[0].src->GetSize(&pw, &ph);
-      const Fn show = [f] { N.send("/made/show", body({{"file", q(f)}}), orFault()); }; hit(id + "img", {x, y, pw * h / ph, h}, c2 ? Fn([c2] { play(c2); }) : show); float bx = x;
+      const Fn show = [f] { N.send("/made/show", body({{"file", q(f)}}), orFault()); }; if (i.solid) { solids.push_back({{x, y, pw * h / ph, h}, i.id}); hit(id + "img", {x, y, pw * h / ph, h}, [] {}); } else hit(id + "img", {x, y, pw * h / ph, h}, c2 ? Fn([c2] { play(c2); }) : show); float bx = x;
       if (c2) { button(id + "again", {bx, y + h + 8, 100, 32}, L"Play again", nullptr, LINE, [c2] { play(c2); }); bx += 108; } button(id + "show", {bx, y + h + 8, 130, 32}, L"Show in folder", nullptr, LINE, show); return h + 40;
     } else { const string p = i.path; const float h = i.pics.empty() ? 0 : picture(i.pics[0], x, y, w, 300); if (h) hit(id + "img", {x, y, w / 2, h}, [p] { openFile(p); }); return h; }
     default: { if (i.live) C.fill({x, y + 5, 9, 9}, c.amber, 2.5f, ticks % 4 < 2 ? 1 : 0.35f); return words(i.t, x + 20, y, w - 20, c.dim); }
@@ -668,7 +678,7 @@ static void place(HWND h, Box b, bool show, bool oneLine) {
 }
 static void paint(HDC dc, int pw, int ph) {
   if (!C.begin(dc, pw, ph)) return;
-  const float w = pw / C.scale, h = ph / C.scale; hits.clear(); picks.clear(); scrolls.clear(); msgShow = fieldShow = false; const Theme &c = C.c;
+  const float w = pw / C.scale, h = ph / C.scale; hits.clear(); picks.clear(); solids.clear(); scrolls.clear(); msgShow = fieldShow = false; const Theme &c = C.c;
   if (!ready) { const float s = 92; C.logo(w / 2 - s / 2, h / 2 - s, s); C.label(L"Starting tokencode", {0, h / 2 + 18, w, 30}, c.dim, Small, 1); }
   else {
     const float side = w < 760 ? 200 : 252, pane = panelOn ? std::min(w - side - 380, std::max(300.f, w * 0.36f)) : 0; const bool shows = pane > 240; const Box m{side, 0, w - side - (shows ? pane : 0), h};
@@ -698,7 +708,7 @@ static LRESULT CALLBACK onEdit(HWND h, UINT m, WPARAM a, LPARAM b, UINT_PTR, DWO
   if (m == WM_MOUSEWHEEL) return SendMessageW(win, m, a, b);
   if (m == WM_SETFOCUS || m == WM_KILLFOCUS) { if (m == WM_SETFOCUS) kbd.clear(); redraw(); }
   const LRESULT r = DefSubclassProc(h, m, a, b);
-  if (m == WM_PAINT && !GetWindowTextLengthW(h)) { HDC dc = GetDC(h); HGDIOBJ f = SelectObject(dc, editFont); SetBkMode(dc, TRANSPARENT); const UINT d = C.c.dim; SetTextColor(dc, RGB(d >> 16, d >> 8 & 255, d & 255)); RECT t; GetClientRect(h, &t); DrawTextW(dc, h == msg ? (lasting ? L"Write something for the next round" : engines["makes"].s == "video" ? L"Describe a short clip" : engines["makes"].has() ? L"Describe a picture" : L"Describe a change, or ask about the code") : hint.c_str(), -1, &t, DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE); SelectObject(dc, f); ReleaseDC(h, dc); }
+  if (m == WM_PAINT && !GetWindowTextLengthW(h)) { HDC dc = GetDC(h); HGDIOBJ f = SelectObject(dc, editFont); SetBkMode(dc, TRANSPARENT); const UINT d = C.c.dim; SetTextColor(dc, RGB(d >> 16, d >> 8 & 255, d & 255)); RECT t; GetClientRect(h, &t); DrawTextW(dc, h == msg ? (lasting ? L"Write something for the next round" : engines["makes"].s == "video" ? L"Describe a short clip" : engines["makes"].s == "3D" ? L"Attach a picture of one thing, or describe it" : engines["makes"].has() ? L"Describe a picture" : L"Describe a change, or ask about the code") : hint.c_str(), -1, &t, DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE); SelectObject(dc, f); ReleaseDC(h, dc); }
   return r;
 }
 static void setLook() {
@@ -762,6 +772,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     case WM_MOUSEWHEEL: { POINT p{GET_X_LPARAM(b), GET_Y_LPARAM(b)}; ScreenToClient(h, &p); scrollBy(p.x / C.scale, p.y / C.scale, -GET_WHEEL_DELTA_WPARAM(a) / 120.f * 96, GetKeyState(VK_SHIFT) < 0); return 0; }
     case WM_MOUSEMOVE: {
       mx = x; my = y; if (drag) { drag->pos = drag->to = std::min(std::max(0.f, (y - dragOff - dragBox.y) / std::max(1.f, dragBox.h - dragBox.w) * drag->max), drag->max); if (drag == &logS) follow = drag->pos >= drag->max - 2; redraw(); return 0; }
+      if (spin.id) { if (Item *i = solidOf(spin.id)) { i->turn -= (x - spin.x) / 2; i->tilt = std::min(89.f, std::max(-89.f, i->tilt + (y - spin.y) / 2)); spin.x = x; spin.y = y; lookAt(spin.id, false); } return 0; }
       if (sel.on) { for (auto &p : picks) if (p.t == sel.t) { const UINT32 k = letterAt(p, x, y); if (k != sel.b) { sel.b = k; redraw(); } } return 0; }
       string now; for (size_t i = hits.size(); i-- > 0;) if (hits[i].box.in(x, y)) { now = hits[i].id; break; }
       if (now != hot) { hot = now; hotSince = GetTickCount(); tipOn = false; redraw(); } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t); return 0;
@@ -771,12 +782,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     case WM_LBUTTONDOWN: {
       kbd.clear(); sel.t = nullptr; if (modal == NONE && GetFocus() != msg) SetFocus(msg); SetCapture(h);
       for (size_t i = scrolls.size(); i-- > 0;) { const Box &s = scrolls[i].first; Scroll *p = scrolls[i].second; if (p->max > 1 && s.in(x, y) && x > s.x + s.w - 12) { const float all = p->max + s.h, th = std::max(30.f, s.h * s.h / all), ty = s.y + (s.h - th) * p->pos / p->max; drag = p; dragOff = y >= ty && y < ty + th ? y - ty : th / 2; dragBox = {0, s.y, th, s.h}; return 0; } }
+      if (modal == NONE) for (auto &s : solids) if (s.first.in(x, y)) { spin.id = s.second; spin.x = x; spin.y = y; return 0; }
       for (size_t i = hits.size(); i-- > 0;) if (hits[i].box.in(x, y)) { redraw(); return 0; } // runs when released
       for (auto &p : picks) if (p.box.in(x, y)) { sel.t = p.t; sel.a = sel.b = letterAt(p, x, y); sel.on = true; } redraw(); return 0;
     }
     case WM_LBUTTONDBLCLK: for (auto &p : picks) if (p.box.in(x, y)) { const wstring &s = p.t->s; UINT32 k = letterAt(p, x, y), z = k; while (k > 0 && (iswalnum(s[k - 1]) || s[k - 1] == '_')) k--; while (z < s.size() && (iswalnum(s[z]) || s[z] == '_')) z++; sel.t = p.t; sel.a = k; sel.b = z; SetFocus(h); redraw(); } return 0;
     case WM_LBUTTONUP: {
-      ReleaseCapture(); const bool was = drag || sel.on; drag = nullptr; if (sel.on) { sel.on = false; if (sel.a == sel.b) sel.t = nullptr; else SetFocus(h); } redraw(); if (was && sel.t) return 0;
+      ReleaseCapture(); if (spin.id) { const int id = spin.id; spin.id = 0; lookAt(id, true); return 0; } const bool was = drag || sel.on; drag = nullptr; if (sel.on) { sel.on = false; if (sel.a == sel.b) sel.t = nullptr; else SetFocus(h); } redraw(); if (was && sel.t) return 0;
       for (size_t i = hits.size(); i-- > 0;) if (hits[i].box.in(x, y) && hits[i].id == hot) { const Fn f = hits[i].run; tipOn = false; if (f) f(); redraw(); break; } return 0;
     }
     case WM_CHAR: if (a == ' ' && !kbd.empty()) return 0; if (a >= 32 && modal == NONE && ready) { focusMsg(); SendMessageW(msg, m, a, b); } return 0;

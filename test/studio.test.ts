@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { cube } from "./cube";
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "tc-studio-")), before = process.env.TOKENCODE_HOME;
 const studio = await import("../src/studio");
@@ -26,7 +27,8 @@ beforeAll(() => {
   } });
 });
 afterAll(() => { server.stop(true); if (before === undefined) delete process.env.TOKENCODE_HOME; else process.env.TOKENCODE_HOME = before; fs.rmSync(home, { recursive: true, force: true }); });
-const [picture, video] = studio.MAKERS as [import("../src/studio").Maker, import("../src/studio").Maker];
+type Maker = import("../src/studio").Maker;
+const [picture, video, solid] = studio.MAKERS as [Maker, Maker, Maker];
 const go = (prompt: string, stop = new AbortController(), said: string[] = []) => studio.make(picture, prompt, studio.wish("seed 7", "picture"), [], stop.signal, (t) => { said.push(t); if (prompt === "forever") stop.abort(); }, `http://127.0.0.1:${server.port}`);
 
 test("shape, length and seed come from the words of the request", () => {
@@ -75,7 +77,37 @@ test("video uses the steps the model was trained for, and starts from a picture"
   expect(b).toMatchObject({ video_frames: 33, fps: 16, init_image: "data:image/png;base64,AA", output_format: "avi" });
   expect(b.sample_params.custom_sigmas).toHaveLength(4);
 });
+/** Stands in for the engine: says what the real one says by its source code, and writes a cube. */
+function program(end: string): string {
+  const file = path.join(home, `cli-${end.replace(/\W+/g, "")}`), glb = path.join(home, "cube.glb");
+  fs.writeFileSync(glb, cube());
+  fs.writeFileSync(file, `#!/bin/sh\necho "[1/6] preprocess $1 (BiRefNet bg removal, 512)"\necho "$@" > args.txt\necho "[3/6] sparse-structure flow + decode"\necho "      [flow] [#####...............]  3/12    2.1s  ~6s left   "\necho "[4/7] shape SLAT flow (512)"\n${end}\ncp "${glb}" "$2"\necho "done in 1.0s -> $2"\n`, { mode: 0o755 });
+  return file;
+}
+const shaped = (end: string, stop = new AbortController(), said: string[] = [], text = "a cube") => studio.sculpt(solid, "data:image/png;base64,AAAA", text, 7, stop.signal, (t) => { said.push(t); if (end.startsWith("sleep") && t === "Working out the shape") stop.abort(); }, program(end));
+test.skipIf(process.platform === "win32")("a 3D model is made from a picture, says how far it is, and can be looked at", async () => {
+  const said: string[] = [], r = await shaped(":", undefined, said, "A cube, high detail");
+  expect(said).toEqual(["Cutting it out", "Finding the rough shape", "Finding the rough shape, step 4 of 12", "Working out the shape"]);
+  expect(r.file).toMatch(/-a-cube-high-detail\.glb$/);
+  expect(fs.readFileSync(path.join(home, "args.txt"), "utf8").trim()).toBe("studio/out/shape.png studio/out/shape.glb --models studio/trellis2 --seed 7 --res 1024 --webp off --require-gpu");
+  expect(studio.about(r.file)).toMatch(/^12 faces, 0\.0 MB$/);
+  expect(studio.seen(studio.made(r.file)!, 30, 15, 64, true).subarray(1, 4).toString()).toBe("PNG");
+  expect(fs.readdirSync(path.join(home, "studio", "out"))).toEqual([]);
+});
+test.skipIf(process.platform === "win32")("3D that is stopped or fails says so", async () => {
+  const start = Date.now();
+  await expect(shaped("sleep 20")).rejects.toThrow("Stopped.");
+  expect(Date.now() - start).toBeLessThan(5000);
+  await expect(shaped('echo "[trellis] failed: out of memory on Vulkan0" >&2; exit 1')).rejects.toThrow("could not be made: failed: out of memory on Vulkan0. If memory");
+  await expect(studio.sculpt(solid, "data:image/webp;base64,AAAA", "x", 1, new AbortController().signal, () => {}, "none")).rejects.toThrow("PNG or JPEG");
+});
+test("512 unless more detail is asked for", () => {
+  for (const t of ["a chair, high detail", "very detailed dragon", "a car in 1024", "high quality helmet"]) expect([t, studio.wantsFine(t)]).toEqual([t, true]);
+  for (const t of ["a chair", "a high tower", "a detailed map"]) expect([t, studio.wantsFine(t)]).toEqual([t, false]);
+  expect(studio.forShape("a 3D model of a teapot")).toStartWith("a teapot. One single object");
+});
 test("every download is pinned to a revision and a checksum", () => {
   for (const p of studio.MAKERS.flatMap((m) => m.parts)) { expect(p.url).toMatch(/^https:\/\/huggingface\.co\/[\w.-]+\/[\w.-]+\/resolve\/[0-9a-f]{40}\//); expect(p.sha256).toMatch(/^[0-9a-f]{64}$/); }
   expect(studio.installed(picture)).toBe(false);
+  for (const f of [...studio.SHAPES.vulkan, ...studio.SHAPES.cuda]) expect(f.sha256).toMatch(/^[0-9a-f]{64}$/);
 });

@@ -10,7 +10,9 @@ import path from "node:path";
 import { cardsHere } from "./cuda";
 import { run } from "./hardware";
 import { claim, fetchFile, room, type HubFile, type Progress } from "./hub";
-import { startServer } from "./launcher";
+import { active, startServer, stopServer } from "./launcher";
+import { killTree } from "./shellcmd";
+import { look, readGlb, writePng, type Solid } from "./view3d";
 
 export const STUDIO = "Pictures, video, 3D";
 const HF = "https://huggingface.co/";
@@ -150,9 +152,15 @@ export const PORT = 8739;
 const BASE = `http://127.0.0.1:${PORT}`;
 /** What goes on the card and what waits in memory is worked out by the engine itself, from what is free. */
 export const command = (server: string, m: Maker) => [server, ...m.parts.flatMap((p) => [p.flag, at(p)]), "--listen-port", String(PORT), "--no-media-view", "--output-dir", path.join(home(), "studio", "out"), ...m.args];
+let resting: Maker | null = null;
+/** The model that gets the next message, if it is one of these. One for 3D has no server: its program runs only while it makes something. */
+export const loaded = () => { const run = active(); return run ? (run.engine === STUDIO ? maker(run.profile) : undefined) : resting ?? undefined; };
+export const leave = () => void (resting = null);
 export async function load(m: Maker, signal: AbortSignal, status?: (text: string) => void): Promise<void> {
-  const server = engine();
-  if (!server) throw new Error("The engine for pictures and video is not installed. Download the model again from the model menu.");
+  const server = engine(m.kit);
+  if (!server) throw new Error(`The engine for ${m.kit.of} is not installed. Download the model again from the model menu.`);
+  if (m.kind === "3D") { await stopServer(); resting = m; return; }
+  resting = null;
   await startServer({ engine: STUDIO, profile: m.name, base: `${BASE}/v1`, command: command(server, m), signal, status });
 }
 
@@ -199,7 +207,7 @@ export function doing(kind: Maker["kind"], g: any): { text: string; part?: numbe
 export const gallery = () => path.join(process.env.TOKENCODE_HOME ?? path.join(os.homedir(), "Pictures"), "tokencode");
 /** The file behind a name the page asks for: only plain names, only from the gallery. */
 export function made(name: string): string | null {
-  return /^[\w-]+\.(png|avi)$/.test(name) && fs.existsSync(path.join(gallery(), name)) ? path.join(gallery(), name) : null;
+  return /^[\w-]+\.(png|avi|glb)$/.test(name) && fs.existsSync(path.join(gallery(), name)) ? path.join(gallery(), name) : null;
 }
 /** Open its folder, with the file selected where the system can do that. */
 export function show(file: string): void {
@@ -240,3 +248,69 @@ export async function make(m: Maker, prompt: string, w: Wish, pictures: string[]
     await Bun.sleep(400);
   }
 }
+
+// ---- 3D
+
+/** What the picture must look like, as the engine needs one thing that is whole in view. */
+export const forShape = (text: string) => `${text.replace(/\b(a |an |the )?3-?d[ -](model|object|file|mesh) of /gi, "")}. One single object, whole and in the middle, seen from the front and slightly from above, soft even light, plain light grey background, no shadow, no text`;
+const STAGES = ["Cutting it out", "Looking at the picture", "Finding the rough shape", "Working out the shape", "Building the surface", "Working out the colours", "Putting the model together"];
+/** One line of the engine, as what goes on. The steps within a stage come as "[flow] [###...] 3/12". */
+export function stage(line: string, before: { at: number }): { text: string; part?: number } | null {
+  const s = /\[([1-7])\/[67]\]/.exec(line);
+  if (s) { before.at = Number(s[1]); return { text: STAGES[before.at - 1]! }; }
+  const n = /\[flow\] \[[#.]*\]\s*(\d+)\/(\d+)/.exec(line);
+  return n && before.at ? { text: `${STAGES[before.at - 1]}, step ${Math.min(Number(n[1]) + 1, Number(n[2]))} of ${n[2]}`, part: Number(n[1]) / Number(n[2]) } : null;
+}
+/** 512 is what fits on a card with 8 GB. Textures as PNG, as few programs read WebP in a GLB. Paths are relative, as the engine may not read a home folder with letters beyond ASCII. */
+export const shapeCommand = (program: string, from: string, to: string, seed: number, fine: boolean) => [program, from, to, "--models", "studio/trellis2", "--seed", String(seed), "--res", fine ? "1024" : "512", "--webp", "off", "--require-gpu"];
+export const wantsFine = (text: string) => /\b(high(ly|est)?[ -](detail(ed)?|quality|res(olution)?)|very detailed|1024)\b/i.test(text);
+
+/** A 3D model from a picture. The engine runs for this one job, so stopping it is ending it. */
+export async function sculpt(m: Maker, picture: string, text: string, seed: number, signal: AbortSignal, tell: (text: string, part?: number) => void, program = engine(m.kit)): Promise<Made> {
+  if (!program) throw new Error(`The engine for ${m.kit.of} is not installed. Download the model again from the model menu.`);
+  const start = Date.now(), dir = path.join(home(), "studio", "out"), from = /^data:image\/(png|jpeg);base64,/.exec(picture);
+  if (!from) throw new Error("3D models are made from a PNG or JPEG picture.");
+  fs.mkdirSync(dir, { recursive: true });
+  const given = `studio/out/shape.${from[1] === "png" ? "png" : "jpg"}`, out = "studio/out/shape.glb";
+  fs.rmSync(path.join(home(), out), { force: true });
+  fs.writeFileSync(path.join(home(), given), Buffer.from(picture.slice(from[0].length), "base64"));
+  const [cmd, ...args] = shapeCommand(program, given, out, seed, wantsFine(text));
+  const child = spawn(cmd!, args, { cwd: home(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+  const end = () => killTree(child, "SIGKILL"), before = { at: 0 };
+  let said = "", line = "";
+  const hear = (b: Buffer) => {
+    said = (said + b).slice(-4000);
+    const lines = (line + b).split(/[\r\n]/);
+    line = lines.pop()!.slice(-2000);
+    if (!signal.aborted) for (const l of lines) { const d = stage(l, before); if (d) tell(d.text, d.part); }
+  };
+  child.stdout.on("data", hear);
+  child.stderr.on("data", hear);
+  process.on("exit", end);
+  signal.addEventListener("abort", end);
+  if (signal.aborted) end();
+  try {
+    const code = await new Promise<number | null>((done, fail) => { child.on("error", fail); child.on("close", done); });
+    if (signal.aborted) throw new Error("Stopped.");
+    if (code !== 0 || !size(path.join(home(), out))) {
+      const why = said.trim().split(/[\r\n]+/).filter((l) => /\[trellis\]|fail|error|memory/i.test(l)).pop() ?? said.trim().slice(-300);
+      throw new Error(`The 3D model could not be made: ${why.replace(/^\[trellis\]\s*/, "") || "the engine ended and said nothing"}. If memory ran out, close other programs.`);
+    }
+    return { file: keep(fs.readFileSync(path.join(home(), out)), text, "glb"), seconds: (Date.now() - start) / 1000, seed };
+  } finally {
+    process.off("exit", end);
+    signal.removeEventListener("abort", end);
+    for (const f of [given, out]) fs.rmSync(path.join(home(), f), { force: true });
+  }
+}
+
+let shown: { file: string; solid: Solid } | null = null;
+/** A 3D model as a picture from any side. The last one stays in memory, as it is turned with many of these. */
+export function seen(file: string, turn: number, tilt: number, size: number, fine: boolean): Buffer {
+  if (shown?.file !== file) shown = { file, solid: readGlb(fs.readFileSync(file)) };
+  return writePng(look(shown.solid, turn, tilt, size, fine));
+}
+export const about = (name: string): string => {
+  const b = fs.readFileSync(made(name)!), faces = readGlb(b).faces.length / 3;
+  return `${faces.toLocaleString("en-US")} faces, ${(b.length / 1e6).toFixed(1)} MB`;
+};

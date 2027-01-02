@@ -86,13 +86,14 @@ export const runShellTool: ToolDef = {
     }
 
     const duration = (job.endedAt ?? Date.now()) - job.startedAt;
+    const late = !finished || (job.status === "killed" && duration >= timeoutMs); // it can be gone before the wait for it ends
     const outCap = Math.max(500, Math.floor(ctx.cfg.shellOutputCapChars * 0.7));
     const errCap = Math.floor(ctx.cfg.shellOutputCapChars * 0.3);
     const stdout = headTail(condense(cmd, ctx.jobs.tail(view.id, "out", outCap * 4)), outCap);
     const stderr = headTail(condense(cmd, ctx.jobs.tail(view.id, "err", errCap * 4)), errCap);
 
     const parts: string[] = [`$ ${cmd}`, `cwd: ${relTo(ctx.root, cwd)}`];
-    if (!finished) parts.push(`TIMEOUT after ${fmtMs(timeoutMs)} — process was killed; partial output follows`);
+    if (late) parts.push(`TIMEOUT after ${fmtMs(timeoutMs)} — process was killed; partial output follows`);
     else parts.push(`exit ${job.exitCode ?? "?"} · ${fmtMs(duration)}${job.status === "killed" ? " · killed" : ""}`);
     if (stdout.text.trim()) parts.push(`--- stdout ---\n${stdout.text}`);
     if (stderr.text.trim()) parts.push(`--- stderr ---\n${stderr.text}`);
@@ -102,7 +103,7 @@ export const runShellTool: ToolDef = {
     return {
       ok: finished && job.status === "done",
       output: parts.join("\n"),
-      meta: { jobId: view.id, exitCode: job.exitCode, ms: duration, timedOut: !finished },
+      meta: { jobId: view.id, exitCode: job.exitCode, ms: duration, timedOut: late },
     };
   },
 };

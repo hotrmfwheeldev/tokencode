@@ -681,15 +681,16 @@ export function startGui(ui: WebUI, d: Deps): string {
   /** One task in the chat. With a swarm, several agents build the parts first and the main one puts them together. */
   async function task(text: string, said: string, images?: string[], approve?: (command: string, reason: string) => Promise<boolean>, own = false, stop?: AbortSignal) {
     const last = (loading = new AbortController()), signal = stop ? AbortSignal.any([stop, last.signal]) : last.signal;
-    let put = text, built: string[] = [];
+    let put = text, built: string[] = [], late = () => {};
     try {
       if (d.hire && d.cfg.seats.on > 1 && !d.screen?.on && !images?.length && !(!own && justTalk(said))) {
         const t = await team(text, said, approve, own, signal);
-        if (t) { put = t.text; built = t.files; }
+        if (t) { put = t.text; built = t.files; late = t.late; }
       }
     } finally { if (loading === last) loading = null; }
     if (signal.aborted) { ui.note("Stopped."); return { cancelled: true, shortened: false, toolOps: 0, steps: 0, truncated: false, wallMs: 0, finalText: "", userText: text } as TurnResult; }
     const r = await d.agent.runTurn(put, d.ctx, approve ? { approve } : undefined, images, own || put !== text);
+    if (!r.cancelled && !r.error) late();
     const ends = !built.length || r.cancelled || r.error ? [] : await loose(built);
     if (!ends.length) return r;
     ui.note(`Not connected yet: ${ends.join(" ")}`);
@@ -729,7 +730,13 @@ export function startGui(ui: WebUI, d: Deps): string {
     if (signal.aborted) { d.ctx.addNote(`The user asked: """${text}""" ${plan.parts.length} agents began to build it and were stopped, so these files may be missing or unfinished: ${plan.parts.flatMap((p) => p.files).join(", ")}.`); return null; }
     ui.note(`${plan.parts.length} agents wrote ${r.tokens.toLocaleString("en-US")} tokens in ${Math.round(r.seconds)} s, ${Math.round(r.tokens / Math.max(1, r.seconds))} tokens/s together.${r.failed ? ` ${r.failed} did not finish.` : ""}`);
     const files = plan.parts.flatMap((p) => p.files);
-    return { text: finishText(text, plan, r.reports, await loose(files)), files };
+    /** Rows of agents that did not finish, once the last step is over. */
+    const late = () => {
+      const wrong = plan.parts.flatMap((p, i) => (states[i]!.state === "failed" ? [{ i, gone: p.files.filter((f) => !fs.existsSync(path.join(d.root, f))) }] : []));
+      for (const { i, gone } of wrong) states[i] = gone.length ? { state: "failed", text: `${gone.join(", ")} ${gone.length > 1 ? "were" : "was"} not written` } : { state: "done", text: "Finished in the last step" };
+      if (wrong.length) ui.send("teamend", { id, states });
+    };
+    return { text: finishText(text, plan, r.reports, await loose(files)), files, late };
   }
   /** Files of a page that were written but are loaded nowhere, and the other way round. */
   async function loose(files: string[]) {

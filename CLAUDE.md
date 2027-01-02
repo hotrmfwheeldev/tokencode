@@ -28,8 +28,10 @@ See README.md for features.
 - Real model: two small tasks only (Inkling 2 Mini and Qwen4 35B, UD-IQ1_S, llama.cpp b13806, Linux, no graphics card;
   Qwen4 added a parameter and a test in 5 steps). Never a task with Muse Glimmer, a graphics card, Atomic Chat or Strata.
 - Image input to a vision model was tested with a mock only.
-- Screen control: capture, focus, clicks and typing were tested in Wine only. Listing controls (UI
-  Automation) and starting apps from the Start menu are compile-checked only, as is building with csc.exe.
+- Screen control is run with Notepad, Edge and Firefox on GitHub's Windows machine before each release (`installer/test-screen.ts`).
+  Never with a real model on Windows, a game, Premiere Pro, or several screens. Steps are sentences (`src/screen/steps.ts`): Qwen4 planned
+  one step at a time with nested objects, and five with sentences. All are understood before the first is done. Firefox lists a page only after
+  some seconds, and sometimes puts an empty window in front (`Behind()` in `helper.cs`).
 - `rough_cut` timelines have not been imported into Premiere Pro or Resolve.
 - Model browser: graphics card detection (`llama-server --list-devices`) has not run on a PC with a card. Speed
   estimates are rough: 9 tokens/s estimated, 2 measured on a 4-core cloud machine. Memory estimates matched
@@ -91,6 +93,17 @@ See README.md for features.
   did not exist. `looseEnds()` finds all four, and told so, Dory fixed the page (checked in a browser). In the second run the main agent wrote its
   tool calls as plain JSON, so nothing ran: `bareCalls()` runs them if the reply holds nothing else. Its engine does not
   copy the shared start, so every agent reads about 3,300 tokens itself. Never run on a card, so nobody knows yet how many agents pay off.
+- A user's Dory agent "wrote none of its files". Now `shown()` saves code from its reply, `must` makes the next reply a call of `edit_file`
+  (`tool_choice` with a name; if an engine refuses it, without), then a new agent tries, and the rest goes to the last step. Tested with made-up agents only.
+- Swarm speed with Dory 4B on the RTX 4060 (user, 6 agents): all quick at once, reading 800 to 1,200 tokens/s. One alone writes 50 to 60,
+  as Dory goes through its layers twice per token and waits for the card's memory; several share that reading.
+- Shortening (`maybeCompact`): everything that stays is read again. A simulated session of 2 million tokens at 128k read 4.9 million again when it
+  went down to 55%, and 1.7 million with 35%. Below 48k the last four steps leave no choice.
+- Web search (`src/web.ts`): Parallel first, then Exa, both as MCP servers without a key. Real Qwen4 (IQ1_S, level high) searched by itself
+  for an essay, and for the newest three.js, whose version it then used. Bing's RSS gave useless results for technical questions.
+- llama.cpp b13895 (2 January 2027) was compared with b13806 and left out. Its quicker sorting of experts (pull request 36189) is not on the
+  path that RTX 20 to 40 cards take for 2-bit experts (`ggml_cuda_should_use_mmq`). Graphs kept per batch size (31156) changed nothing either, as the helper
+  nearly always guesses three tokens: 91 graphs reused with both, the same text, 7.0 and 7.1 tokens/s on a processor.
 - `src/recall.ts` saves and loads the engine's state of a chat (`--slot-save-path`). Checked with the real Qwen4, its helper and another
   context size: 724 tokens, 0.2 s each way, the next answer right. llama.cpp does not check that it is the same model file, so the
   name holds a hash of it. Qwen4 saves 63 MB at each checkpoint, up to 32 by default (2 GB), hence `--ctx-checkpoints 6`.

@@ -86,6 +86,7 @@ concurrency, and background-job notifications.
 | `search_code` | ripgrep when available, TS fallback otherwise; regex, globs, capped results |
 | `run_shell` | cwd-validated, output head+tail capture, timeouts, `background:true` jobs |
 | `check_job` | list jobs or wait up to `wait_ms` for one — one call instead of N polls |
+| `search_web`, `read_page` | look something up on the internet, see [Web search](#web-search) |
 
 The system prompt instructs the model to **batch independent tool calls in a
 single response**; the scheduler executes them concurrently.
@@ -114,12 +115,15 @@ recommended so shell commands run in bash. Rebuild the installer with `installer
 
 Turn on **Screen** under the message box, or `/screen on` in the terminal. tokencode can then see your
 desktop and use the mouse and keyboard in any app: "open Notepad and write…", "open Premiere Pro and
-import this". It sends many actions at once, so most time goes to the model's thinking.
+import this". The model writes down all the steps it can foresee as short sentences, such as `open localhost:3000 in firefox`,
+`type "blue shoes" into Search`, `hold w for 2 seconds` or `click "+1" 20 times`, and tokencode does them in one go, waiting for
+each page or window by itself. So most time goes to the model's thinking. Opening a page, searching it and choosing a result
+took 5 seconds in Edge and 13 in Firefox, both started first, on GitHub's Windows machine. This was also checked in Notepad there, not in games or video programs.
 
 - **Local only.** It refuses to run unless the model server is on this computer. Screen pictures are not
   saved. The text of what it did, including names of buttons and windows, is saved with the chat.
 - **Off by default**, and off again when tokencode closes. No config file can turn it on.
-- **You take over by moving the mouse.** Stop also works.
+- **You take over by moving the mouse.** Stop also works. Keys that are held down are let go at once.
 - **It asks first** before steps that look like sending, buying, deleting, closing an app or running commands.
   This checks names and keys. It is not a sandbox and can miss things. It never fills in password fields
   or touches tokencode's own page.
@@ -134,6 +138,18 @@ The first use compiles a small helper from `src/screen/helper.cs` with the compi
 parts you name, and writes a timeline that Premiere Pro or DaVinci Resolve imports as an editable
 sequence. It can also render an .mp4. It needs [ffmpeg](https://ffmpeg.org) (`winget install Gyan.FFmpeg`),
 and the footage must be in the open project folder. It cannot judge which take is best.
+
+## Web search
+
+Models can search the internet and read pages, with `search_web` and `read_page`. At the thinking levels high, extra high and ultra they
+are told to look up what may have changed since they were trained, such as versions, prices and news, and to run what they wrote before they call it done.
+
+- **What goes out:** the search words, the addresses of the pages to read and what to look for on them, to [Parallel](https://parallel.ai), or to [Exa](https://exa.ai) if
+  that does not answer. Neither needs an account, and both limit how much can be asked for free. Your files and your chat are not sent. Searches that
+  contain something like a key or a path in your home folder are refused. That is a pattern check and can miss things.
+- **What can be read:** only public pages whose address came up in your messages, a search or another page.
+- **Pages are not trusted.** Their text is marked as something from outside, not as instructions.
+- **Turn it off** with "Web search" at the bottom left. Then the model does not get these tools.
 
 ## Long files
 
@@ -171,7 +187,8 @@ on its own files, and at the end the main one reads everything, fits it together
 
 - Up to 8 agents, one for every 12k tokens of context. They share the context there is, so the swarm takes no more graphics memory.
   A card writes several texts at once much quicker than one after the other, but each single agent is slower than one alone.
-- An agent that wrote none of its files is reminded once, and then shown as failed, so "done" means that there is something.
+- An agent that only describes its files has to write them in its next reply, and code it shows in the chat is saved as the file it belongs to.
+  After that a new agent tries once. What is still missing is written in the last step, so "done" means that there is something.
 - For web pages, the app itself checks whether every script and stylesheet is loaded and whether everything a page loads exists. What is
   missing is given to the main agent to fix.
 - Requests for a single file, pictures and questions are still handled by one agent. So is everything while screen control is on.
@@ -319,8 +336,8 @@ for each model, and only levels the model can do are shown. Qwen4 has all of the
 | Off | writes at once; quickest, for small changes |
 | Very low | at most about 160 tokens of thinking per step |
 | Low | short thinking, as the model was trained to |
-| High | the usual |
-| Extra high | the longest the model was trained for |
+| High | the usual; also looks up what may have changed since its training |
+| Extra high | the longest the model was trained for; also runs what it changed before it ends |
 | Ultra | extra high, and after changing files it goes through its own work once more |
 
 More thinking is slower. Qwen4 writes the level at the top of the conversation, so after a change it reads the chat once more.
@@ -345,7 +362,7 @@ model keeps its own size until you choose Automatic. If it does not fit at a lat
 
 **Long chats are shortened by themselves** once they fill three quarters of the context. Old file contents and command output
 become one line each, which the model can read again, and long older replies keep their beginning. If that is not enough, the
-oldest parts are left out. Your first message and the last four steps stay. A note says when it happens. `compactTrigger` changes the limit.
+oldest parts are left out. From 48k on it goes down to about a third, because everything that stays is read again. Your first message and the last four steps stay. A note says when it happens. `compactTrigger` changes the limit.
 
 **Free up memory** (Windows, in the sidebar) lists programs that use memory. Launchers and helpers without work to lose
 (Steam, Epic Games, widgets, updaters) are ticked and get closed. Other programs with a window can be ticked too, but are

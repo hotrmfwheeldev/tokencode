@@ -122,6 +122,7 @@ test("over the real server: split up, built at the same time, put together", asy
     expect([text("src/car.js"), text("src/road.js"), text("index.html")]).toEqual(["// part 1\n", "// part 2\n", PAGE]); // nobody wrote over another
     expect(of("team")[0].parts.map((p: any) => p.title)).toEqual(["Car", "Road", "Game"]);
     expect(of("teamend")[0].states.map((s: any) => s.state)).toEqual(["done", "done", "failed"]);
+    expect(of("teamend")[1].states[2]).toEqual({ state: "failed", text: "src/game.js was not written" }); // nor by the last step
     expect(of("teamnow").length).toBeGreaterThan(5);
     const end = h.mockState.bodies.at(-1)!.messages;
     expect(JSON.stringify(end)).toContain("Part 2 is there.");
@@ -142,6 +143,22 @@ test("over the real server: split up, built at the same time, put together", asy
 
 const split = (body: any) => ({ last: body.messages.at(-1), part: Number(JSON.stringify(body.messages).match(/You do part (\d)/)?.[1] ?? 0) });
 const write = (id: number, file: string, content: string) => [{ tool: { index: 0, id: `c${id}`, name: "edit_file", args: JSON.stringify({ path: file, content }) } }, { finish: "tool_calls" }];
+
+test("what an agent left out is written in the last step, and its row says so", async () => {
+  await withEngine((body: any, st) => {
+    if (body.response_format) return [{ content: JSON.stringify(plan) }, { finish: "stop" }];
+    const { last, part } = split(body);
+    if (part === 3) return [{ content: "I would write a game." }, { finish: "stop" }];
+    if (last.role === "tool") return part || JSON.stringify(body.messages).includes("x = 3") ? [{ content: "Done." }, { finish: "stop" }] : write(st.count, "src/game.js", "x = 3\n");
+    return part ? write(st.count, plan.parts[part - 1]!.files[0]!, `x = ${part}\n`) : write(st.count, "index.html", PAGE);
+  }, undefined, async (h) => {
+    const { events, post, until } = serve(h), of = (t: string) => events.filter((e) => e.type === t);
+    await post("/send", { text: "Make a car game" });
+    await until(() => of("done").length);
+    expect(of("teamend").map((e) => e.states[2])).toEqual([{ state: "failed", text: "index.html, src/game.js not written yet. The last step does it." }, { state: "done", text: "Finished in the last step" }]);
+    expect(h.mockState.bodies.filter((b: any) => b.tool_choice?.function?.name === "edit_file").length).toBe(2); // the reminder and the new agent
+  });
+});
 
 test("Stop ends all agents, and the model knows what was left unfinished", async () => {
   await withEngine((body: any) => {

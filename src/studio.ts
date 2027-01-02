@@ -1,6 +1,6 @@
 /**
- * Pictures and video, made on this computer by stable-diffusion.cpp (MIT). Engine and models are pinned by checksum and
- * fetched once, when a model is chosen. They live in ~/.tokencode, away from the chat models: one of the files is a
+ * Pictures and video, made on this computer by stable-diffusion.cpp, and 3D models by trellis.cpp (both MIT). Engines and
+ * models are pinned by checksum and fetched once, when a model is chosen. They live in ~/.tokencode, away from the chat models: one of the files is a
  * language model that would otherwise show up in the model menu.
  */
 import { spawn } from "node:child_process";
@@ -12,33 +12,59 @@ import { run } from "./hardware";
 import { claim, fetchFile, room, type HubFile, type Progress } from "./hub";
 import { startServer } from "./launcher";
 
-export const STUDIO = "Pictures and video";
-const VERSION = "master-1352-400a530";
-const SITE = `https://github.com/leejet/stable-diffusion.cpp/releases/download/${VERSION}/`;
+export const STUDIO = "Pictures, video, 3D";
 const HF = "https://huggingface.co/";
-const VULKAN: HubFile[] = [{ path: "sd-master-400a530-bin-win-vulkan-x64.zip", bytes: 23_999_917, sha256: "8deed846e8ca3d3aff009f64bbde37b23719b9484e8fd091382640bfecce694a" }];
-const CUDA: HubFile[] = [
-  { path: "sd-master-400a530-bin-win-cuda12-x64.zip", bytes: 469_140_199, sha256: "5418d1f04722f90dcbe6355371769899b677ada42e02af088ad62c6f86093b54" },
-  { path: "cudart-sd-bin-win-cu12-x64.zip", bytes: 563_452_046, sha256: "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d" },
-];
+/** An engine: two builds of it, and the program that is started. */
+export interface Kit { of: string; dir: string; site: string; program: string; vulkan: HubFile[]; cuda: HubFile[] }
+const SD: Kit = {
+  of: "pictures and video", dir: "sd-master-1352-400a530", program: "sd-server", site: "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1352-400a530/",
+  vulkan: [{ path: "sd-master-400a530-bin-win-vulkan-x64.zip", bytes: 23_999_917, sha256: "8deed846e8ca3d3aff009f64bbde37b23719b9484e8fd091382640bfecce694a" }],
+  cuda: [
+    { path: "sd-master-400a530-bin-win-cuda12-x64.zip", bytes: 469_140_199, sha256: "5418d1f04722f90dcbe6355371769899b677ada42e02af088ad62c6f86093b54" },
+    { path: "cudart-sd-bin-win-cu12-x64.zip", bytes: 563_452_046, sha256: "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d" },
+  ],
+};
+/** Its server is not used: every website may talk to it, and a job that runs cannot be stopped. */
+export const SHAPES: Kit = {
+  of: "3D models", dir: "trellis-0.9.1", program: "trellis-cli", site: "https://github.com/pwilkin/trellis.cpp/releases/download/v0.9.1/",
+  vulkan: [{ path: "trellis-vulkan-windows-x64.zip", bytes: 15_323_312, sha256: "bbb13fc31c126c62c9bea7793532d71162e949d407cd0ccfe3594377760e9f07" }],
+  cuda: [{ path: "trellis-cuda12-windows-x64.zip", bytes: 643_270_710, sha256: "0c2f63f29620535df40d91be3a6a03719bb14434c51b3c904b2f54163f25579e" }],
+};
 
 /** `flag` is how the engine is told about a file; `url` is a fixed revision. */
 interface Part extends HubFile { flag: string; url: string }
-export interface Maker { name: string; kind: "picture" | "video"; about: string; args: string[]; parts: Part[] }
+export interface Maker { name: string; kind: "picture" | "video" | "3D"; kit: Kit; about: string; args: string[]; parts: Part[] }
 const part = (flag: string, repo: string, rev: string, file: string, bytes: number, sha256: string): Part =>
   ({ flag, url: `${HF}${repo}/resolve/${rev}/${file}`, path: path.posix.basename(file), bytes, sha256 });
 
-/** Both are Apache 2.0 and need no account. They draw in 4 and 3 steps, where others need 20 to 50. */
+/** TRELLIS.2 and BiRefNet are MIT, DINOv3 has Meta's own licence. All in 4 bits, in a folder of their own, as the program looks for these names. */
+const shape = (name: string, bytes: number, sha256: string): Part => {
+  const p = part("", "ilintar/trellis2-gguf", "b351a711f70feb136c98297c501a69b28586e594", `q4/${name}.gguf`, bytes, sha256);
+  return { ...p, path: `trellis2/${p.path}` };
+};
+/** The first two are Apache 2.0 and need no account. They draw in 4 and 3 steps, where others need 20 to 50. */
 export const MAKERS: Maker[] = [
-  { name: "FLUX.2 klein 4B", kind: "picture", about: "Pictures from text, and changes to a picture you attach.", args: [], parts: [
+  { name: "FLUX.2 klein 4B", kind: "picture", kit: SD, about: "Pictures from text, and changes to a picture you attach.", args: [], parts: [
     part("--diffusion-model", "leejet/FLUX.2-klein-4B-GGUF", "3b1f5a9dc3abb32238b053aeb3d823c30afdacbd", "flux-2-klein-4b-Q4_0.gguf", 2_460_378_560, "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4"),
     part("--llm", "unsloth/Qwen3-4B-GGUF", "22c9fc8a8c7700b76a1789366280a6a5a1ad1120", "Qwen3-4B-Q4_K_M.gguf", 2_497_281_312, "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a"),
     part("--vae", "Comfy-Org/vae-text-encorder-for-flux-klein-4b", "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965", "split_files/vae/flux2-vae.safetensors", 336_211_292, "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"),
   ] },
-  { name: "FastWan 2.2 5B", kind: "video", about: "Short clips from text, or from a picture you attach.", args: [], parts: [
+  { name: "FastWan 2.2 5B", kind: "video", kit: SD, about: "Short clips from text, or from a picture you attach.", args: [], parts: [
     part("--diffusion-model", "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "3e8fe5537b1200654868aa24ea8d0f4012fb3a1e", "FastWan2.2-TI2V-5B-q6_k.gguf", 4_210_247_200, "416a87e30f2328dbefd7666ac90b395ead74f443748ff31c83483ac4ac6121cc"),
     part("--t5xxl", "city96/umt5-xxl-encoder-gguf", "b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7", "umt5-xxl-encoder-Q4_K_M.gguf", 3_655_145_312, "17cf97a5bbbc60a646d6105b832b6f657ce904a8a1ad970e4b59df0c67584a40"),
     part("--vae", "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "5df3a4a3ed0628002308022198249dbbbd045d09", "split_files/vae/wan2.2_vae.safetensors", 1_409_400_960, "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156"),
+  ] },
+  { name: "TRELLIS.2 4B", kind: "3D", kit: SHAPES, about: "3D models with textures, from a picture you attach or from text.", args: [], parts: [
+    shape("birefnet", 882_749_024, "10c5dd4dcac904cf81c9a16180eb66f167dd52ab55867f54a44567b0b2babbc1"),
+    shape("dinov3", 172_662_976, "6473cf96fd275bf84f5cc0556975a2abaa10b641e4a07101dcad561df1917ef2"),
+    shape("shape_dec", 845_423_552, "79a52ddfed3454f724683940c11cfbfcf76c427ab3b7fdeb4c3cfc6d26647de4"),
+    shape("shape_flow_1024", 730_520_576, "54e49e3408b9f77bdc85c3f5a400a58a1d9fc091e111986eda7caeaea621b305"),
+    shape("shape_flow_512", 730_520_576, "de7b87a92280035258c94314258e3b8314de39e5f001eac1ada0b4087785fb63"),
+    shape("ss_dec", 147_379_392, "2790b5eecb261cc877d9bf175ce2bd6dd48cd65be8c042c5f5bc023dfca01cf7"),
+    shape("ss_flow", 730_496_672, "a43c6393ee4a763a03e382de750d4f62752bacf969940442fd856230e62b88c2"),
+    shape("tex_dec", 845_414_272, "20b208e402db907c6800dd4ad486a0d6e927e4511a6ff87fb51049794988927b"),
+    shape("tex_flow_1024", 730_548_224, "028d3be82075f8a4d8b4bd08985e1215ac3783ed332dbf7e8fd6535fcdd3d5a8"),
+    shape("tex_flow_512", 730_548_224, "fff7bca6418ad607b8b9ff24034ff63f591d0a9b72f308960bffd6f5cd17390b"),
   ] },
 ];
 export const maker = (name: string) => MAKERS.find((m) => m.name === name);
@@ -50,13 +76,13 @@ const win = process.platform === "win32" && process.arch === "x64";
 const folder = () => path.join(home(), "studio");
 const size = (f: string) => { try { return fs.statSync(f).size; } catch { return 0; } };
 const at = (p: HubFile) => path.join(folder(), p.path);
-const engineDir = (cuda: boolean) => path.join(home(), `sd-${VERSION}-${cuda ? "cuda" : "vulkan"}`);
+const engineDir = (kit: Kit, cuda: boolean) => path.join(home(), `${kit.dir}-${cuda ? "cuda" : "vulkan"}`);
 /** The fetched engine. Elsewhere than on Windows, one that is installed already. */
-export function engine(): string | null {
-  for (const cuda of [true, false]) { const f = path.join(engineDir(cuda), "sd-server.exe"); if (fs.existsSync(path.join(engineDir(cuda), ".tokencode-ready")) && fs.existsSync(f)) return f; }
-  return win ? null : Bun.which("sd-server");
+export function engine(kit = SD): string | null {
+  for (const cuda of [true, false]) { const dir = engineDir(kit, cuda), f = path.join(dir, `${kit.program}.exe`); if (fs.existsSync(path.join(dir, ".tokencode-ready")) && fs.existsSync(f)) return f; }
+  return win ? null : Bun.which(kit.program);
 }
-export const available = () => win || !!engine();
+export const available = (m?: Maker) => win || !!engine(m?.kit);
 export const installed = (m: Maker) => m.parts.every((p) => size(at(p)) === p.bytes);
 /** Bytes still to fetch for the model itself. */
 export const missing = (m: Maker) => m.parts.reduce((n, p) => n + (size(at(p)) === p.bytes ? 0 : p.bytes), 0);
@@ -64,54 +90,53 @@ export const missing = (m: Maker) => m.parts.reduce((n, p) => n + (size(at(p)) =
 /** Its CUDA build covers the GTX 1000 to the RTX 50 series. */
 const suits = async () => win && (await cardsHere()).some((g) => Number(g.arch) >= 6.1 && parseInt(g.driver ?? "") >= 551);
 /** The same with the engine, if that is not here yet. */
-export const toFetch = async (m: Maker) => missing(m) + (engine() ? 0 : ((await suits()) ? CUDA : VULKAN).reduce((n, f) => n + f.bytes, 0));
+export const toFetch = async (m: Maker) => missing(m) + (engine(m.kit) ? 0 : ((await suits()) ? m.kit.cuda : m.kit.vulkan).reduce((n, f) => n + f.bytes, 0));
 
 // ---- fetching
 
-export async function unpack(cuda: boolean, kit: string, p: Progress, signal: AbortSignal, start = true): Promise<void> {
-  const parts = cuda ? CUDA : VULKAN;
-  const dir = engineDir(cuda);
-  for (const f of parts) await fetchFile(SITE + f.path, f, path.join(kit, f.path), p, signal);
+export async function unpack(cuda: boolean, to: string, p: Progress, signal: AbortSignal, start = true, kit = SD): Promise<void> {
+  const parts = cuda ? kit.cuda : kit.vulkan, dir = engineDir(kit, cuda);
+  for (const f of parts) await fetchFile(kit.site + f.path, f, path.join(to, f.path), p, signal);
   p.state = "setup";
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   try {
     for (const f of parts) {
-      const r = await run(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-xf", path.join(kit, f.path), "-C", dir], 300_000);
-      if (r.code !== 0) throw new Error(`The engine for pictures could not be unpacked. ${r.out.trim().slice(-300)}`);
+      const r = await run(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-xf", path.join(to, f.path), "-C", dir], 300_000);
+      if (r.code !== 0) throw new Error(`The engine for ${kit.of} could not be unpacked. ${r.out.trim().slice(-300)}`);
     }
     if (start) { // without NVIDIA's driver the CUDA build ends at once and says nothing
       const r = await run(path.join(dir, "sd-server.exe"), ["--list-devices"], 120_000);
-      if (r.code !== 0 || (cuda && !/^CUDA\d+\t/m.test(r.out))) throw new Error(`The engine for pictures does not start. ${r.out.trim().slice(-300) || "Microsoft's Visual C++ runtime may be missing: https://aka.ms/vs/17/release/vc_redist.x64.exe"}`);
+      if (r.code !== 0 || (cuda && !/^CUDA\d+\t/m.test(r.out))) throw new Error(`The engine for ${kit.of} does not start. ${r.out.trim().slice(-300) || "Microsoft's Visual C++ runtime may be missing: https://aka.ms/vs/17/release/vc_redist.x64.exe"}`);
     }
     if (signal.aborted) throw new Error("cancelled");
-    fs.writeFileSync(path.join(dir, ".tokencode-ready"), VERSION);
+    fs.writeFileSync(path.join(dir, ".tokencode-ready"), kit.dir);
   } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e; }
 }
 
 /** The engine first, as it is what can fail, then the model. Interrupted downloads continue where they stopped. */
 export async function install(m: Maker, p: Progress, signal: AbortSignal): Promise<void> {
-  const kit = path.join(home(), "sd-download");
-  fs.mkdirSync(folder(), { recursive: true });
-  fs.mkdirSync(kit, { recursive: true });
+  const { kit } = m, to = path.join(home(), "sd-download");
+  for (const f of m.parts) fs.mkdirSync(path.dirname(at(f)), { recursive: true });
+  fs.mkdirSync(to, { recursive: true });
   const one = claim(folder());
   try {
-    const two = claim(kit);
+    const two = claim(to);
     try {
-      const cuda = !engine() && (await suits()), parts = engine() ? [] : cuda ? CUDA : VULKAN, bytes = parts.reduce((n, f) => n + f.bytes, 0);
+      const cuda = !engine(kit) && (await suits()), parts = engine(kit) ? [] : cuda ? kit.cuda : kit.vulkan, bytes = parts.reduce((n, f) => n + f.bytes, 0);
       const partly = m.parts.reduce((n, f) => n + (size(at(f)) === f.bytes ? 0 : size(`${at(f)}.part`)), 0);
       p.total = bytes + m.parts.reduce((n, f) => n + f.bytes, 0);
       room(folder(), bytes * 3 + missing(m) - partly);
       if (parts.length) {
-        p.name = "the engine for pictures and video";
+        p.name = `the engine for ${kit.of}`;
         const before = p.done;
-        try { await unpack(cuda, kit, p, signal); } catch (e) {
+        try { await unpack(cuda, to, p, signal, true, kit); } catch (e) {
           if (!cuda || signal.aborted) throw e;
           p.done = before; // the CUDA build does not run here; Vulkan works on any card
-          p.total += VULKAN[0]!.bytes - bytes;
-          await unpack(false, kit, p, signal);
+          p.total += kit.vulkan[0]!.bytes - bytes;
+          await unpack(false, to, p, signal, true, kit);
         }
-        fs.rmSync(kit, { recursive: true, force: true });
+        fs.rmSync(to, { recursive: true, force: true });
       }
       p.name = m.name;
       for (const f of m.parts) await fetchFile(f.url, f, at(f), p, signal);

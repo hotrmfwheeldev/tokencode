@@ -468,6 +468,8 @@ export class Agent {
         toolOps += results.length;
         const args = results.map((r) => { try { return JSON.parse(r.call.args); } catch { return {}; } });
         const told = gates.after(results.map((r, i) => ({ name: r.call.name, args: args[i], result: r.result, cut: cut.some((c) => c.name === r.call.name && c.kept) })));
+        const editAt = results.findLastIndex((r) => r.call.name === "edit_file" && r.result.ok);
+        if (editAt >= 0) told[editAt] += await gates.users(results.map((r) => ({ name: r.call.name, result: r.result })));
         results.forEach((r, i) => {
           const job = r.call.name === "check_job" ? jobs.get(String(args[i]?.job_id ?? "")) : undefined;
           if (job && job.status !== "running") told[i] += gates.job(job.id, job.exitCode, (job.endedAt ?? Date.now()) - job.startedAt, r.result.output);

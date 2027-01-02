@@ -1,7 +1,7 @@
 tokencode
 
 The checks before a task may end (src/gates.ts), the look at finished work in a fresh chat (src/review.ts), the hints when an edit, a
-path or a search finds nothing (src/tools/near.ts) and the shorter test output (src/tools/condense.ts) follow the rules and the published
+path or a search finds nothing (src/tools/near.ts), the places that still use a changed function (src/callers.ts) and the shorter test output (src/tools/condense.ts) follow the rules and the published
 studies of Modulator. They were written anew for tokencode.
 
   Modulator

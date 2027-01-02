@@ -36,7 +36,8 @@ test("different causes all stay, and short output is left alone", () => {
   expect(condense("bun test", text).match(/is broken/g)!.length).toBe(30);
   expect(condense("bun test", "ok 1 - a\nnot ok 2 - b")).toBe("ok 1 - a\nnot ok 2 - b");
   const view = many(200, (i) => `ok ${i} - line`);
-  expect(condense("npm test | tail -200", view)).toBe(view);
+  expect(condense("npm test > log; cat log", view)).toBe(view);
+  expect(condense("npm test 2>&1 | tail -200", view)).toBe("[200 passing-test lines omitted]");
 });
 
 test("what is cut out of the middle is named if it failed", () => {

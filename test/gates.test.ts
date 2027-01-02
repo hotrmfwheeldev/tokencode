@@ -112,6 +112,22 @@ describe("the end of a task", () => {
     expect(await t.g.finish()).toBe(null);
     expect(t.g.open).toEqual([]);
   });
+  test("who uses a function that changed is told after the step, once", async () => {
+    const t = project(0, { "a.js": "export function area(w, h) {\n  return w * h;\n}\n", "b.js": 'import { area } from "./a.js";\nconsole.log(area(1, 2));\n' }), step = { name: "edit_file", result: { ok: true, output: "", meta: { path: "a.js" } } };
+    t.edit("a.js", "export function area({ w, h }) {\n  return w * h;\n}\n");
+    expect(await t.g.users([step])).toContain("b.js:2: console.log(area(1, 2));");
+    expect(await t.g.users([step])).toBe("");
+    t.edit("a.js", "export function area({ w, h }) {\n  return h * w;\n}\n");
+    expect(await t.g.users([step])).toBe("");
+    t.p.part = true; t.next(); t.edit("a.js", "export function area(size) {\n  return 1;\n}\n");
+    expect(await t.g.users([step])).toBe("");
+  });
+  test("a failure behind a pipe is not hidden by the exit code", () => {
+    const t = project(), run = (command: string, output: string) => t.g.after([{ name: "run_shell", args: { command }, result: { ok: true, output, meta: { exitCode: 0, ms: 5 } } }])[0]!;
+    expect(run("npm test 2>&1 | tail -40", "# pass 3\n# fail 2")).toContain("This failed. The exit code 0");
+    expect(run("npm test 2>&1 | tail -40", "# pass 5\n# fail 0")).toBe("");
+    expect(run("npm test", "0 failed")).toBe("");
+  });
   test("a check that never passed holds the task only once at low levels", async () => {
     const t = project();
     t.edit("a.js", "export const a = 2;\n"); t.p.check = false; t.run("npm test", false);

@@ -38,7 +38,7 @@ export function shorten(text: string, cap: number): string {
 export function condense(command: string, output: string): string {
   const text = output.replace(ANSI, "").replace(/\r\n/g, "\n").replace(/[^\n]*\r/g, "");
   // Never rewrite short output, or output the model is reading as file content.
-  if (text.length < 1500 || !NOISY.test(command) || VIEWING.test(command)) return text;
+  if (text.length < 1500 || !NOISY.test(command) || VIEWING.test(command.replace(/\|\s*(?:tail|head)\b[^;&|]*/g, ""))) return text; // `npm test | tail -40` is still a test
   const lines = text.split("\n"), kept: string[] = [];
   const tap = lines.some((l) => /^TAP version /.test(l)) || lines.filter((l) => /^\s*(?:not )?ok \d+ /.test(l)).length > 2;
   let passed = 0;

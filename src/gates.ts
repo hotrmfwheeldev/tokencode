@@ -7,6 +7,7 @@
  * count as a check. Written anew for tokencode, which can also run a check again by itself.
  */
 import path from "node:path";
+import { usersOf } from "./callers";
 import { broken, looseEnds } from "./swarm";
 import { lineDiff } from "./tools/diff";
 import type { ToolResult } from "./types";
@@ -185,6 +186,22 @@ export class Gates {
     return said;
   }
 
+  /** The files as they were when `users()` looked last. */
+  private seen = new Map<string, string>();
+  /** Edits of one step that change how a function is used: where it is used elsewhere. */
+  async users(steps: { name: string; result: ToolResult }[]): Promise<string> {
+    const files = new Set(steps.flatMap(({ name, result: r }) => (name === "edit_file" && r.ok && !r.meta?.unchanged && r.meta?.path ? [String(r.meta.path).replaceAll("\\", "/")] : [])));
+    if (!files.size || this.t.part) return "";
+    const edits = this.t.changes().flatMap((c) => {
+      const before = this.seen.get(c.path) ?? c.before;
+      if (!files.has(c.path) || c.now === null) return [];
+      this.seen.set(c.path, c.now);
+      return before === null || before === c.now || faults(c.path, c.now).length ? [] : [{ path: c.path, before, now: c.now }];
+    });
+    const said = edits.length ? usersOf(edits, await this.t.files(), (f) => this.t.read(f)) : "";
+    return said && `\n\n[${said}\nChange those that need it.]`;
+  }
+
   /** A background job ended. */
   job(id: string, exit: number | null | undefined, ms: number, output: string): string {
     const j = this.jobs.get(id);
@@ -221,7 +238,8 @@ export class Gates {
     const old = this.t.proofs.all.get(c.name), worse = !ok && !!old?.ok && this.edits > 0;
     this.t.proofs.all.delete(c.name); // the last one stands last
     this.t.proofs.all.set(c.name, { name: c.name, ok, green: ok || !!old?.green, at: rev, args, ms, again: c.again && !args.background, said: end(output), now: true, had: ok ? this.files() : old?.had });
-    return worse ? `\n\n[This passed before your last changes, so they broke it.${this.since(old?.had)}]` : "";
+    const hidden = !ok && !c.sure && exit === 0 ? "\n\n[This failed. The exit code 0 is that of the last command in the line, not of the check.]" : "";
+    return hidden + (worse ? `\n\n[This passed before your last changes, so they broke it.${this.since(old?.had)}]` : "");
   }
   private files = () => new Map(this.t.changes().map((c) => [c.path, c.now]));
   /** What was changed since a check passed. A model finds its mistake there quicker than in the whole output (26 of 30 tasks instead of 17 in Modulator's trial). */

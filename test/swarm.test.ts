@@ -63,7 +63,7 @@ test("the app finds files that nothing loads, and pages that load what is not th
   expect(ends(dory)).toEqual(["Nothing loads clock.js, so it has no effect."]);
   expect(ends({ ...dory, "index.html": '<script defer src="clock.js?v=2"></script>' })).toEqual([]);
   expect(ends({ "index.html": "<link rel=stylesheet href='css/a.css'><img src=img/car.png><script src=https://x.y/z.js></script><a href='no.html'>", "css/b.css": "" })).toEqual(["index.html loads css/a.css, which does not exist.", "Nothing loads css/b.css, so it has no effect."]);
-  expect(ends({ "index.html": '<script type="module" src="./src/main.js"></script>', "src/main.js": 'import { car } from "./car";', "src/car.js": "", "test/car.test.js": "", "server.js": "" })).toEqual([]);
+  expect(ends({ "index.html": '<script type="module" src="./src/main.js"></script>', "src/main.js": 'import { car } from "./car";', "src/car.js": "export const car = 1;", "test/car.test.js": "", "server.js": "" })).toEqual([]);
   expect(ends(dory, ["index.html"])).toEqual([]); // not written by this swarm
   expect(ends({ "a.py": "", "b.js": "" })).toEqual([]); // no page
   // What Dory 4B built: each file fine, the page dead.
@@ -73,6 +73,12 @@ test("the app finds files that nothing loads, and pages that load what is not th
   expect(ends({ "index.html": dead.replace('<script src="clock.js">', '<script type="module">import { clock } from "./clock.js"; clock();'), "clock.js": clock })).toEqual([]);
   expect(ends({ "index.html": dead.replace("<script src", '<script type="module" src'), "clock.js": clock + "clock();\n" })).toEqual([]);
   expect(ends({ "index.html": '<script type=module src="main.js"></script>', "main.js": 'import { a } from "./a.js";\na();\n', "a.js": "export const a = () => 1;\nexport const unused = 2;\n" })).toEqual([]);
+  const main = (line: string, lib: string) => ends({ "index.html": '<script type="module" src="js/main.js"></script>', "js/main.js": `${line}\nstart();\n`, "js/lib.js": lib });
+  expect(ends({ "index.html": dead.replace('<script src="clock.js">', '<script type="module">import clock from "./clock.js"; clock();'), "clock.js": clock })).toEqual(['index.html imports a default (clock) from ./clock.js, which only exports clock, so the browser stops there. Write import { clock } from "./clock.js".']);
+  expect(main('import { start, stop as halt } from "./lib.js";', "export function start() {}\n")).toEqual(["js/main.js imports stop from ./lib.js, which only exports start, so the browser stops there."]);
+  expect(main('import { start } from "./lib";', "function start() {}\n")).toEqual(["js/main.js imports start from ./lib, which exports nothing, so the browser stops there."]);
+  for (const [line, lib] of [['import { start } from "./lib.js";', "function start() {}\nexport { start };"], ['import start from "./lib.js";', "export default () => {};"], ['import run, { start, type T } from "./lib";', "const a = 1;\nexport { a as start, a as default };\nexport type T = 1;"], ['import { start, b } from "./lib.js";', "export const start = () => {}, b = 2;"], ['import { start } from "./lib.js";', 'export * from "./x.js";'], ['import * as start from "./lib.js";', "export const a = 1;"], ['import { start } from "./lib.js";', 'const all = "src/**/*.ts";\nexport function start() {}\nconst more = "**/*";'], ['// import { gone } from "./lib.js";\nimport { start } from "./lib.js";', "export async function start() {}"], ['import { start } from "./other.js";', "start();"], ['import { start } from "lib";\nimport "./lib.js";', "start();"]] as const)
+    expect([line, main(line, lib).filter((e) => / imports /.test(e))]).toEqual([line, []]);
   expect(ends({ "index.html": '<script src="a.js"></script>', "a.js": "// export the data\nconst important = 1;\nexports = important;\nimportant.toFixed();\n" })).toEqual([]);
 });
 

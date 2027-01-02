@@ -108,7 +108,26 @@ export function looseEnds(mine: string[], files: string[], read: (file: string) 
       if (offers.length && !acts && !offers.some(used)) ends.push(`Nothing calls what ${f} exports (${offers.slice(0, 4).join(", ")}), so it has no effect.`);
     }
   }
+  for (const [f, t] of text) for (const [, one, some, ref] of plain(t).matchAll(/\bimport\s+(?!type\b)(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s*as\s+[\w$]+)?\s*from\s*["'](\.[^"'\n]+)["']/g)) {
+    const at = path.posix.join(path.posix.dirname(tidy(f)), ref!), file = files.find((g) => ["", ".js", ".mjs", ".ts", ".tsx", ".jsx", "/index.js", "/index.ts"].some((e) => key(g) === key(at + e)));
+    const has = file && (ours(f) || ours(file)) && /\.[cm]?[jt]sx?$/i.test(file) ? exportsOf(text.get(file) ?? "") : null;
+    if (!has) continue;
+    const gone = [...(one ? ["default"] : []), ...(some ?? "").split(",").map((n) => n.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0]!).filter(Boolean)].filter((n) => !has.includes(n));
+    const real = has.filter((n) => n !== "default");
+    if (gone.length) ends.push(`${f} imports ${gone.map((n) => (n === "default" ? `a default (${one})` : n)).join(", ")} from ${ref}, which ${has.length ? `only exports ${has.map((n) => (n === "default" ? "a default" : n)).join(", ")}` : "exports nothing"}, so the browser stops there.${gone[0] === "default" && real.length ? ` Write import { ${real.includes(one!) ? one : real[0]} } from "${ref}".` : ""}`);
+  }
   return [...new Set(ends)];
+}
+/** Without comments. Strings stay, as a pattern such as "src/**" is no comment. */
+const plain = (code: string) => code.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, (_, text) => text ?? "").replace(/^\s*\/\/.*$/gm, "");
+/** The names a file exports, or null when that cannot be told from its text. */
+function exportsOf(code: string): string[] | null {
+  const t = code, names: string[] = []; // with comments: a name too many is no false alarm
+  if (/^\s*export\s*\*|\bmodule\.exports\b|^\s*exports\.|^\s*export\s+(?:const|let|var)\s*[[{]|^\s*export\s+(?:const|let|var)\b[^\n;]*,\s*$|^\s*export\s+(?:const|let|var)\b[^\n;]*,\s*[\w$]+\s*=/m.test(t)) return null;
+  if (/^\s*export\s+default\b/m.test(t)) names.push("default");
+  for (const [, n] of t.matchAll(/^\s*export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|class|const|let|var|enum|type|interface|namespace)\s*([\w$]+)/gm)) names.push(n!);
+  for (const [, list] of t.matchAll(/^\s*export\s*(?:type\s*)?\{([^}]*)\}/gm)) for (const n of list!.split(",")) { const as = n.trim().replace(/^type\s+/, "").split(/\s+as\s+/).pop()!; if (as) names.push(as); }
+  return names;
 }
 export const tieText = (ends: string[]) => `This does not fit together yet:\n${ends.map((e) => `- ${e}`).join("\n")}\nFix it, or say in one sentence why it is meant to be like that.`;
 

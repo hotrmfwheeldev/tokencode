@@ -29,7 +29,7 @@ export const planText = (goal: string, most: number) => `${goal}
 (Before the work begins, split it up for at most ${most} agents who work at the same time and cannot talk to each other. They do not see this conversation, only the request above and your answer, so write down everything they need to know from it. Use as many as there are independent parts. Every file belongs to one part only, so prefer several files over one large file. Answer with JSON:
 "agreement": what all parts must keep to so that they fit together: which files there are, how they load each other, the exact names and arguments of shared functions, the shape of shared data, the style. Be exact.
 "parts": for each agent a short "title", the "files" it writes, and its "task" in a few sentences.
-If the request is small or only touches one file, give a single part.)`;
+Do not give one agent files that another could write. Only if a single file has to be written or changed, or nothing at all, give a single part.)`;
 
 /** null: there is nothing to split. Every file ends up in one part only. */
 export function readPlan(text: string, most: number): Plan | null {
@@ -39,6 +39,11 @@ export function readPlan(text: string, most: number): Plan | null {
   for (const p of Array.isArray(raw?.parts) ? raw.parts.slice(0, most) : []) {
     const files = (Array.isArray(p?.files) ? p.files : []).filter((f: unknown): f is string => typeof f === "string").map(tidy).filter((f: string) => f && !taken.has(key(f)) && !!taken.add(key(f)));
     if (files.length && typeof p.task === "string") parts.push({ title: String(p.title ?? "").trim().slice(0, 60) || files[0]!, files, task: p.task.trim() });
+  }
+  const one = parts[0];
+  if (parts.length === 1 && one!.files.length > 1) { // small models like to put everything into one part
+    const n = Math.min(most, one!.files.length), all = one!.files;
+    parts.splice(0, 1, ...Array.from({ length: n }, (_, k) => { const files = all.filter((_, i) => i % n === k); return { title: files.join(", ").slice(0, 60), files, task: `of the following, do what belongs into ${files.join(", ")}. ${one!.task}` }; }));
   }
   return parts.length > 1 ? { agreement: String(raw.agreement ?? "").trim(), parts } : null;
 }
@@ -90,8 +95,11 @@ export interface Team {
   /** an agent with a fresh conversation, which talks to `ui` */
   hire(cfg: Config, ui: AgentUI): { agent: Pick<Agent, "runTurn" | "cancel">; ctx: Parameters<Agent["runTurn"]>[1] };
   approve(command: string, reason: string, signal: AbortSignal): Promise<boolean>;
+  exists(file: string): boolean;
   onState(i: number, state: State, text: string): void;
 }
+
+const NOTHING = (files: string[]) => `None of your files exist yet, so nothing of your part is done. Write ${files.join(", ")} now, with the edit_file tool. Text in your answer is not saved anywhere.`;
 
 /** All parts at once. Returns what each agent reported, and how much was written. */
 export async function work(t: Team): Promise<{ reports: string[]; failed: number; tokens: number; seconds: number }> {
@@ -112,8 +120,12 @@ export async function work(t: Team): Promise<{ reports: string[]; failed: number
     t.onState(i, "working", "Starting");
     let r: TurnResult | null = null;
     try {
-      if (!t.signal.aborted) r = await agent.runTurn(partText(t.goal, t.plan, i), ctx, { approve: (c, why) => t.approve(c, why, t.signal), mayWrite: may(i) } as Partial<ToolContext>, undefined, true);
-    } catch (e: any) { trouble = e?.message ?? String(e); } finally { t.signal.removeEventListener("abort", stop); }
+      const { files } = t.plan.parts[i]!, turn = (text: string) => agent.runTurn(text, ctx, { approve: (c, why) => t.approve(c, why, t.signal), mayWrite: may(i) } as Partial<ToolContext>, undefined, true);
+      const empty = () => !t.signal.aborted && !!r && !r.error && !r.cancelled && !files.some(t.exists);
+      if (!t.signal.aborted) r = await turn(partText(t.goal, t.plan, i));
+      if (empty()) r = await turn(NOTHING(files)); // small models sometimes only describe what they would write
+      if (empty()) { trouble = "it wrote none of its files"; r = null; }
+    } catch (e: any) { trouble = e?.message ?? String(e); r = null; } finally { t.signal.removeEventListener("abort", stop); }
     const bad = !r || !!r.error || r.cancelled;
     if (bad) failed++;
     const report = bad ? `did not finish (${r?.cancelled ? "stopped" : r?.error || trouble || "unknown reason"}). Its files may be missing or unfinished.` : `${r!.truncated ? "ran out of steps, so this may be unfinished. " : ""}${r!.finalText.trim().slice(-900) || "no report"}`;

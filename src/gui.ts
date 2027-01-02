@@ -1,5 +1,6 @@
 /** Local browser interface. Bound to 127.0.0.1, protected by a per-run token and a Host check. */
 import fs from "node:fs";
+import path from "node:path";
 import os from "node:os";
 import { doing, type Agent, type AgentUI } from "./agent";
 import type { ContextManager } from "./context";
@@ -632,9 +633,10 @@ export function startGui(ui: WebUI, d: Deps): string {
   /** null: one agent is enough. */
   async function team(text: string, said: string, approve: ((command: string, reason: string) => Promise<boolean>) | undefined, own: boolean, signal: AbortSignal) {
     const most = d.cfg.seats.on;
+    let failed = false;
     ui.now("Splitting up the work");
-    const plan = await d.agent.ask(d.ctx, planText(text, most), planFormat(most), signal).then((t) => readPlan(t, most)).catch((e) => { if (!signal.aborted) ui.note(`The work was not split up: ${e.message}`); return null; });
-    if (!plan || signal.aborted) return null;
+    const plan = await d.agent.ask(d.ctx, planText(text, most), planFormat(most), signal).then((t) => readPlan(t, most)).catch((e) => { failed = true; if (!signal.aborted) ui.note(`The work was not split up: ${e.message}`); return null; });
+    if (!plan || signal.aborted) { if (!signal.aborted && !failed) ui.note("One agent does this, as there is nothing to split up."); return null; }
     if (!own) {
       const v = new Versions(d.root).save(await names(), `Before "${said.slice(0, 80)}"`);
       if (v) ui.send("saved", { id: v.id, text: "Saved before the swarm began" });
@@ -644,6 +646,7 @@ export function startGui(ui: WebUI, d: Deps): string {
     ui.now(`${plan.parts.length} agents are working`);
     const r = await work({
       cfg: d.cfg, goal: text, plan, signal, hire: d.hire!,
+      exists: (f) => fs.existsSync(path.join(d.root, f)),
       approve: (c, why, s) => (approve ? approve(c, why) : ui.approve(c, why, s)),
       onState: (i, state, t) => {
         if (states[i]!.state === state && states[i]!.text === t) return;

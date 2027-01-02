@@ -170,7 +170,8 @@ on its own files, and at the end the main one reads everything, fits it together
 
 - Up to 8 agents, one for every 12k tokens of context. They share the context there is, so the swarm takes no more graphics memory.
   A card writes several texts at once much quicker than one after the other, but each single agent is slower than one alone.
-- Small requests, pictures and questions are still handled by one agent. So is everything while screen control is on.
+- An agent that wrote none of its files is reminded once, and then shown as failed, so "done" means that there is something.
+- Requests for a single file, pictures and questions are still handled by one agent. So is everything while screen control is on.
 - The project is saved before the swarm begins, and "Go back to this" returns to that state.
 - It works with persistent mode: each round then makes several improvements at once.
 - Turning it on or off starts the model again. Models that are partly in memory, such as Qwen4 35B on 8 GB, have no button: several

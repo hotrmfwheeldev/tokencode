@@ -9,7 +9,7 @@ import { createLogger } from "../src/log";
 import { launchArgs } from "../src/models";
 import { buildEnvMessage, systemMessage } from "../src/prompt";
 import { Scheduler } from "../src/scheduler";
-import { owners, partText, readPlan, seatsFor, type Plan } from "../src/swarm";
+import { owners, partText, readPlan, seatsFor, work, type Plan } from "../src/swarm";
 import { withEngine } from "./helpers";
 
 const plan: Plan = { agreement: "game.js calls drawCar(ctx, x, y) from car.js.", parts: [{ title: "Car", files: ["src/car.js"], task: "Draw the car." }, { title: "Road", files: ["src/road.js"], task: "Draw the road." }, { title: "Game", files: ["index.html", "src/game.js"], task: "The loop." }] };
@@ -29,7 +29,10 @@ test("a plan gives every file to one agent", () => {
   const p = (title: string, ...files: string[]) => ({ title, files, task: "do it" });
   expect(read([p("A", "./src/a.js", "shared.js"), p("B", "src\\b.js", "Shared.js"), p("C", "SRC/A.js")])!.parts.map((x) => x.files)).toEqual([["src/a.js", "shared.js"], ["src/b.js"]]);
   expect(read([p("A", "a.js"), p("B", "b.js"), p("C", "c.js")], 2)!.parts).toHaveLength(2);
-  expect(read([p("A", "a.js")])).toBeNull(); // one part is no swarm
+  expect(read([p("A", "a.js")])).toBeNull(); // one file is no swarm
+  const halves = read([p("All", "game.js", "garage.js", "sound.js")], 2)!.parts; // what a 1.5B model wrote
+  expect(halves.map((x) => x.files)).toEqual([["game.js", "sound.js"], ["garage.js"]]);
+  expect(halves[1]!.task).toContain("garage.js. do it");
   for (const bad of ["", "no json", "{}", '{"parts":[{"files":"a"}]}']) expect(readPlan(bad, 4)).toBeNull();
 });
 
@@ -121,6 +124,7 @@ test("Stop ends all agents, and the model knows what was left unfinished", async
     expect(h.mockState.count).toBe(4); // nobody puts anything together
     await post("/send", { text: "go on" });
     await until(() => of("done").length > 1);
+    expect(of("note").some((e) => e.text.startsWith("One agent does this"))).toBe(true);
     const sent = JSON.stringify(h.mockState.bodies.at(-1)!.messages);
     expect(sent).toContain("Make a car game");
     expect(sent).toContain("src/road.js, index.html");
@@ -143,4 +147,24 @@ test("in persistent mode every round is split up", async () => {
     const asked = h.mockState.bodies.filter((b: any) => b.response_format).map((b: any) => b.messages.at(-1).content);
     expect(asked[1]).toContain("choose up to 3 improvements");
   });
+});
+
+test("an agent that only talks is reminded once, and does not count as done", async () => {
+  const asked: string[][] = [[], []], states: string[][] = [[], []], there = new Set<string>();
+  const two: Plan = { agreement: "a", parts: plan.parts.slice(0, 2) };
+  const r = await work({
+    cfg: { maxContextTokens: 24576, maxTokens: 4000 } as any, goal: "Make a car game", plan: two, signal: new AbortController().signal, approve: async () => true, exists: (f) => there.has(f),
+    onState: (i, state, text) => void states[i]!.push(`${state} ${text}`),
+    hire: () => ({ ctx: {} as any, agent: { cancel() {}, runTurn: async (text: string) => {
+      const i = asked[0]!.length ? (text.includes("road.js now") || text.includes("You do part 2") ? 1 : 0) : 0;
+      asked[i]!.push(text);
+      if (i === 1 && asked[1]!.length === 2) there.add("src/road.js"); // the second one understands the reminder
+      return { finalText: '{"name": "create_file"}', cancelled: false, truncated: false, steps: 1, toolOps: 0, wallMs: 1, userText: text } as any;
+    } } }),
+  });
+  expect(asked.map((a) => a.length)).toEqual([2, 2]);
+  expect(asked[0]![1]).toContain("Write src/car.js now, with the edit_file tool");
+  expect(r.failed).toBe(1);
+  expect(states[0]!.at(-1)).toBe("failed did not finish (it wrote none of its files). Its files may be missing or unfinished.");
+  expect(states[1]!.at(-1)).toStartWith("done");
 });

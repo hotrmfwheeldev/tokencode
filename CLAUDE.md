@@ -82,7 +82,8 @@ See README.md for features.
 - Swarm (`src/swarm.ts`): `-np N --kv-unified` shares one context, and llama.cpp b13806 copies the start of a prompt from another agent instead
   of reading it again, so `partText()` begins with the same words for all. Each agent is an `Agent` with its own `ContextManager`; `owners()`
   decides who may write a file, but shell commands are not held back. Checked with a real 1.5B model on a processor: three agents at once, and
-  the later ones read 182 and 87 of their 1,053 tokens. The engine refuses `maxLength` above 2000 in a schema. Never run on a card, so nobody knows yet how many agents pay off.
+  the later ones read 182 and 87 of their 1,053 tokens. The engine refuses `maxLength` above 2000 in a schema. That model put all
+  files into one part (hence the split by file in `readPlan()`) and described a made-up tool instead of writing (hence `NOTHING`). Never run on a card, so nobody knows yet how many agents pay off.
 - `src/recall.ts` saves and loads the engine's state of a chat (`--slot-save-path`). Checked with the real Qwen4, its helper and another
   context size: 724 tokens, 0.2 s each way, the next answer right. llama.cpp does not check that it is the same model file, so the
   name holds a hash of it. Qwen4 saves 63 MB at each checkpoint, up to 32 by default (2 GB), hence `--ctx-checkpoints 6`.

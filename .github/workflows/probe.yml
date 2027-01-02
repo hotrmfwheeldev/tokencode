@@ -1,0 +1,25 @@
+name: probe
+on:
+  push:
+    branches: [screen]
+permissions:
+  contents: read
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  folder:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          gh release download --pattern tokencode-setup.exe --dir old
+          Start-Process old\tokencode-setup.exe /S -Wait
+          installer\probe.ps1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: probe*.png
+          if-no-files-found: ignore

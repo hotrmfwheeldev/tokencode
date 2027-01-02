@@ -1,0 +1,23 @@
+# Screen control against real programs on Windows. Runs only for the branch it is worked on in.
+name: screen
+on:
+  push:
+    branches: [screen]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun installer/test-screen.ts
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen
+          path: screen-*.jpg
+          if-no-files-found: ignore

@@ -154,6 +154,8 @@ export interface ToolContext {
   mayWrite?: (file: string) => string | null;
   /** In a swarm: what this agent should know before its next step, once. */
   news?: () => string | null;
+  /** Starts the engine again if it ended. */
+  revive?: (signal: AbortSignal) => Promise<void>;
   /** the first reply has to call this tool ("*": any) */
   must?: string;
   /** the only tools for this message, if not all */

@@ -119,7 +119,7 @@ test("over the real server: split up, built at the same time, put together", asy
 
     const of = (t: string) => events.filter((e) => e.type === t), text = (f: string) => fs.readFileSync(path.join(h.root, f), "utf8");
     expect(most).toBe(3); // at the same time
-    expect(sizes).toEqual([16384, 16384, 16384]);
+    expect(sizes).toEqual([16384, 16384, 16384, 16384]); // a new agent takes over from the one that failed
     expect([text("src/car.js"), text("src/road.js"), text("index.html")]).toEqual(["// part 1\n", "// part 2\n", PAGE]); // nobody wrote over another
     expect(of("team")[0].parts.map((p: any) => p.title)).toEqual(["Car", "Road", "Game"]);
     expect(of("teamend")[0].states.map((s: any) => s.state)).toEqual(["done", "done", "failed"]);
@@ -129,7 +129,8 @@ test("over the real server: split up, built at the same time, put together", asy
     expect(JSON.stringify(end)).toContain("Part 2 is there.");
     expect(JSON.stringify(end)).toContain("did not finish");
     expect(h.mockState.bodies.filter((b: any) => String(b.messages.at(-1).content).includes('Help with part 3, \\"Game\\", which was left unfinished'.replaceAll("\\", ""))).length).toBe(2); // those who were done tried
-    expect(end.filter((m: any) => m.role === "user" && !m.content.startsWith("[tokencode note]"))).toHaveLength(1); // the agents' talk stays out of the chat
+    expect(end.filter((m: any) => m.role === "user" && !m.content.startsWith("[tokencode note]"))).toHaveLength(2); // the agents' talk stays out of the chat
+    expect(end.filter((m: any) => m.role === "user").at(-1).content).toContain("- src/game.js was planned, but does not exist."); // asked for once more
     // the plan begins like the chat does
     const ask = h.mockState.bodies[0]!;
     expect(ask.tool_choice).toBe("none");
@@ -375,4 +376,33 @@ test("the app itself finds files with syntax errors", () => {
   expect(bad("src/a.ts", "const a: = 1;")).toHaveLength(1);
   expect(bad("data.json", '{ "a": 1, }')).toHaveLength(1);
   for (const [f, text] of [["a.js", "const a = <b>x</b>;"], ["a.js", "if (x) return;\nmodule.exports = 1;"], ["a.ts", "const a = <T,>(x: T): T => x;"], ["a.tsx", "const a = <b>x</b> as any;"], ["a.js", ""], ["tsconfig.json", "{ // a comment\n}"], ["a.py", "def ("], ["a.mjs", "await x();\nexport default 1;"], ["a.js", "#!/usr/bin/env node\nwith (a) b();"]] as const) expect([f, text, bad(f, text)]).toEqual([f, text, []]);
+});
+
+test("an agent that fails is replaced by a new one, which goes on from there", async () => {
+  let fails = 0;
+  const c = crew({ agreement: "a", parts: [part("car", "car.js"), part("road", "road.js", "sky.js")] }, async (i, text, o) => {
+    if (i === 0) { await (text.startsWith("Your part") ? o.stopped : Bun.sleep(30)); c.put(o, "car.js"); return "The car drives."; }
+    if (!fails++) { c.put(o, "road.js"); throw new Error("the engine is gone"); }
+    c.put(o, "sky.js");
+    return "The road is there.";
+  }, { grace: 10 });
+  const r = await c.run();
+  expect(fails).toBe(2);
+  expect(c.said[2]).toEndWith("Another agent began this part and stopped early. road.js exists already. Begin now: write the complete sky.js with the edit_file tool.");
+  expect([r.failed, r.reports[1]]).toEqual([0, "The road is there."]);
+  expect(c.rows[1]).toContain("working Trying again");
+});
+
+test("a plan that cannot be read is asked for again, once", async () => {
+  let plans = 0;
+  await withEngine((body: any, st) => {
+    if (body.response_format) return [{ content: ++plans === 1 ? '{"agreement": "a", "parts": [{"ti' : JSON.stringify(plan) }, { finish: "stop" }];
+    const { last, part } = split(body);
+    return part && last.role === "user" && last.content.includes("You do part") ? write(st.count, plan.parts[part - 1]!.files[0]!, `x = ${part}\n`) : [{ content: "Done." }, { finish: "stop" }];
+  }, undefined, async (h) => {
+    const { events, post, until } = serve(h), of = (t: string) => events.filter((e) => e.type === t);
+    await post("/send", { text: "Make a car game" });
+    await until(() => of("done").length);
+    expect([plans, of("team").length]).toEqual([2, 1]);
+  });
 });

@@ -200,6 +200,8 @@ export interface Team {
   save?(file: string, text: string): void;
   /** "": not there. Without it, nobody checks the work of others. */
   read?(file: string): string;
+  /** starts the engine again if it ended */
+  revive?(signal: AbortSignal): Promise<void>;
   /** how long a check may go on once everything is written, in ms */
   grace?: number;
   onState(i: number, state: State, text: string): void;
@@ -283,7 +285,7 @@ export async function work(t: Team): Promise<{ reports: string[]; failed: number
     t.onState(i, "working", "Starting");
     const turn = async (text: string, of: string[], must?: string) => {
       if (t.signal.aborted || r?.cancelled) return;
-      r = await agent.runTurn(text, ctx, { approve: (c, why) => t.approve(c, why, t.signal), mayWrite: may(i), must, news: () => me.news.splice(0).join("\n") || null } as Partial<ToolContext>, undefined, true);
+      r = await agent.runTurn(text, ctx, { approve: (c, why) => t.approve(c, why, t.signal), mayWrite: may(i), must, revive: t.revive, news: () => me.news.splice(0).join("\n") || null } as Partial<ToolContext>, undefined, true);
       if (!r.cancelled) for (const [f, code] of shown(r.finalText, missing(of))) if (!may(i)(f)) t.save?.(f, code);
     };
     const told = () => { const end = r as TurnResult | null; return gist(end?.finalText ?? "") || ""; };
@@ -336,10 +338,16 @@ export async function work(t: Team): Promise<{ reports: string[]; failed: number
 
     try {
       try {
-        await turn(whole, files);
+        const own = (text: string, must?: string) => turn(text, files, must).catch((e) => { me.trouble = e?.message ?? String(e); r = null; }), fell = () => !r || !!(r as TurnResult).error;
+        await own(whole);
         // Small models sometimes only describe what they would write. Then the next reply has to be a file, and after that someone new tries.
-        if (missing(files).length) await turn(NOTHING(missing(files), none()), files, "edit_file");
-        if (none() && !t.signal.aborted) { ({ agent, ctx } = t.hire(cfg, ui)); await turn(`${whole}\n\nBegin now: write the complete ${files[0]} with the edit_file tool.`, files, "edit_file"); }
+        if (!fell() && missing(files).length) await own(NOTHING(missing(files), none()), "edit_file");
+        if ((fell() || missing(files).length) && !t.signal.aborted) {
+          t.onState(i, "working", "Trying again");
+          const left = missing(files), there = mine(files).filter((f) => !left.includes(f));
+          ({ agent, ctx } = t.hire(cfg, ui));
+          await own(`${whole}\n\n${there.length ? `Another agent began this part and stopped early. ${there.join(", ")} ${there.length > 1 ? "exist" : "exists"} already${left.length ? "" : ", but may be unfinished: read, then finish what is missing and fix what is wrong"}. ` : ""}${left.length ? `Begin now: write the complete ${left[0]} with the edit_file tool.` : ""}`.trim(), left.length ? "edit_file" : undefined);
+        }
       } catch (e: any) { me.trouble = e?.message ?? String(e); r = null; }
       me.end = r as TurnResult | null; me.over = true; me.on = "";
       let fit = !lost(i) && gone(i).length < files.length;

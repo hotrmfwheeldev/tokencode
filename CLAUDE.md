@@ -106,6 +106,10 @@ See README.md for features.
   behind, then a check of a finished part. A lent file belongs to whoever writes it first (`owners()`), as the other may be writing it at that
   moment. The slower agent hears of it after its next tool call (`news` in `ToolContext`). `broken()` lets Bun parse scripts; a check
   after which a file has new errors or lost 40% of its text is put back. Helpers go on in their own conversation, so nothing is read again.
+- Trying again (asked for by the user): a step during which the engine fails (no answer, HTTP 5xx, broken off) is repeated up to three times after 1, 4 and
+  10 s (`waits` in `agent.ts`), as nothing of it is in the conversation yet. Before that `restart()` in `gui.ts` starts an engine that ended.
+  Waiting for a model that loads is not counted. HTTP 4xx is never repeated. In a swarm a new agent takes over from one that failed, and a plan that
+  cannot be parsed is asked for once more.
 - Swarm speed with Dory 4B on the RTX 4060 (user, 6 agents): all quick at once, reading 800 to 1,200 tokens/s. One alone writes 50 to 60,
   as Dory goes through its layers twice per token and waits for the card's memory; several share that reading.
 - Shortening (`maybeCompact`): everything that stays is read again. A simulated session of 2 million tokens at 128k read 4.9 million again when it

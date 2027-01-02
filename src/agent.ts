@@ -78,7 +78,13 @@ export interface AgentDeps {
   metrics: Metrics;
   repo: RepoScanner;
   log: Logger;
+  /** ms before a step is tried again after the engine failed */
+  waits?: number[];
 }
+
+/** The engine failed, not the request, so the same step may work the next time. Nothing of a failed step is in the conversation. */
+const passing = (e: unknown) => !(e instanceof InferError) || e.kind === "network" || e.kind === "timeout" || (e.kind === "http" && ((e.status ?? 0) >= 500 || e.status === 429 || e.status === 408));
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>((done) => { const end = () => { clearTimeout(t); signal.removeEventListener("abort", end); done(); }, t = setTimeout(end, ms); signal.addEventListener("abort", end); });
 
 const amount = (done: number, total: number, rate: number) => `${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} tokens${rate >= 1 ? `, ${Math.round(rate).toLocaleString("en-US")} per second` : ""}`;
 
@@ -183,7 +189,8 @@ export class Agent {
     let truncated = false;
     let finalText = "";
     let error: string | undefined;
-    let overflowRetries = 0;
+    let overflowRetries = 0, faults = 0, loads = 0;
+    const waits = cfg.maxRetries ? this.deps.waits ?? [1000, 4000, 10_000] : [];
     let touched = false, checked = false, ran = false; // files changed, "ultra" had the work checked, and something ran since the last change
     let loops = 0;
     let shortened = false;
@@ -288,8 +295,22 @@ export class Agent {
             onRead: (done, total, rate) => this.ui.now?.(`Reading the conversation, ${amount(done, total, rate)}`, done / total),
             onCall: (name, args) => { this.ui.wrote?.(); this.ui.now?.(writingCall(name, args)); },
           });
-          act = false;
+          act = false; faults = loads = 0;
         } catch (err: any) {
+          const loading = err instanceof InferError && err.status === 503 && /loading/i.test(err.message) && loads < 100;
+          if (!controller.signal.aborted && !around.signal.aborted && passing(err) && (loading || faults < waits.length)) {
+            const why = err instanceof InferError && err.kind === "network" ? "it cannot be reached" : /socket|ECONN|terminated|closed/i.test(String(err?.message)) ? "it broke off" : String(err?.message ?? err).split("\n")[0]!.slice(0, 200);
+            log.event("agent.again", { step, faults, loads, why });
+            if (!loading) this.ui.note(`The engine did not finish its answer (${why}). Trying again, ${faults + 1} of ${waits.length}.`);
+            this.ui.now?.(loading ? "Waiting for the model to load" : "Trying again after an error");
+            this.ui.takeBack?.(live);
+            this.ui.streamEnd({ ttftMs: null, tokensOut: 0, tokensPerSec: 0, finishReason: "error", contextTokens: ctxTokens, steps: step });
+            await pause(loading ? 3000 : waits[faults]!, controller.signal);
+            if (loading) loads++; else faults++;
+            if (!controller.signal.aborted) await toolCtx.revive?.(controller.signal).catch((e) => log.event("agent.revive_failed", { why: String(e?.message ?? e) }));
+            step -= 1;
+            continue;
+          }
           if (around.signal.aborted && !controller.signal.aborted) {
             log.event("agent.circling", { step, circles });
             circles += 1;

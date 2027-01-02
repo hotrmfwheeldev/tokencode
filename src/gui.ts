@@ -271,6 +271,7 @@ export function startGui(ui: WebUI, d: Deps): string {
   let benchNote = "";
   let noQuick = false;
   const tried = new Set<string>();
+  let reviving: Promise<void> | null = null;
   let teams = Date.now(); // numbers that no earlier swarm in this chat has
   /** Each model in turn, then back to the one that was in use. */
   const runBench = async (models: { engine: string; model: string }[]) => {
@@ -694,31 +695,46 @@ export function startGui(ui: WebUI, d: Deps): string {
   if (d.autoload) void load(d.autoload.engine, d.autoload.model);
   return `http://127.0.0.1:${server.port}/?t=${token}`;
 
+  /** For a task that goes on afterwards: starts the engine again if it ended. All agents of a swarm wait for the same start. */
+  function restart(engine: string, model: string, signal: AbortSignal): Promise<void> {
+    if (active()) return reviving ?? Promise.resolve();
+    return (reviving ??= (async () => {
+      ui.note("The engine stopped. Starting it again.");
+      await selectModel(d.cfg, engine, model || undefined, { own: true, signal, status: () => {} });
+      ui.note("The engine runs again.");
+    })().finally(() => { reviving = null; }));
+  }
   /** One task in the chat. With a swarm, several agents build the parts first and the main one puts them together. */
   async function task(text: string, said: string, images?: string[], approve?: (command: string, reason: string) => Promise<boolean>, own = false, stop?: AbortSignal) {
     const last = (loading = new AbortController()), signal = stop ? AbortSignal.any([stop, last.signal]) : last.signal;
+    const run = active(), revive = (s: AbortSignal) => (run ? restart(run.engine, run.profile ?? "", s) : Promise.resolve());
     let put = text, built: string[] = [], late = () => {};
     try {
       if (d.hire && d.cfg.seats.on > 1 && !d.screen?.on && !images?.length && !(!own && justTalk(said))) {
-        const t = await team(text, said, approve, own, signal);
+        const t = await team(text, said, approve, own, signal, revive);
         if (t) { put = t.text; built = t.files; late = t.late; }
       }
     } finally { if (loading === last) loading = null; }
     if (signal.aborted) { ui.note("Stopped."); return { cancelled: true, shortened: false, toolOps: 0, steps: 0, truncated: false, wallMs: 0, finalText: "", userText: text } as TurnResult; }
-    const r = await d.agent.runTurn(put, d.ctx, approve ? { approve } : undefined, images, own || put !== text);
+    const more = { revive, ...(approve ? { approve } : {}) };
+    const r = await d.agent.runTurn(put, d.ctx, more, images, own || put !== text);
     if (!r.cancelled && !r.error) late();
-    const ends = !built.length || r.cancelled || r.error ? [] : await loose(built);
+    const ends = !built.length || r.cancelled || r.error ? [] : [...built.filter((f) => !fs.existsSync(path.join(d.root, f))).map((f) => `${f} was planned, but does not exist.`), ...await loose(built)];
     if (!ends.length) return r;
     ui.note(`Not right yet: ${ends.join(" ")}`);
-    const again = await d.agent.runTurn(tieText(ends), d.ctx, approve ? { approve } : undefined, undefined, true);
+    const again = await d.agent.runTurn(tieText(ends), d.ctx, more, undefined, true);
+    if (!again.cancelled && !again.error) late();
     return { ...again, toolOps: r.toolOps + again.toolOps, finalText: r.finalText, shortened: r.shortened || again.shortened };
   }
   /** null: one agent is enough. */
-  async function team(text: string, said: string, approve: ((command: string, reason: string) => Promise<boolean>) | undefined, own: boolean, signal: AbortSignal) {
+  async function team(text: string, said: string, approve: ((command: string, reason: string) => Promise<boolean>) | undefined, own: boolean, signal: AbortSignal, revive: (signal: AbortSignal) => Promise<void>) {
     const most = d.cfg.seats.on;
     let failed = false;
     ui.now("Splitting up the work");
-    const plan = await d.agent.ask(d.ctx, planText(text, most), planFormat(most, d.cfg.thinking === "off" ? 0 : thinkingFields(d.cfg.thinks, d.cfg.thinking).thinking_budget_tokens as number | undefined), signal).then((t) => readPlan(t, most)).catch((e) => { failed = true; if (!signal.aborted) ui.note(`The work was not split up: ${e.message}`); return null; });
+    const split = () => d.agent.ask(d.ctx, planText(text, most), planFormat(most, d.cfg.thinking === "off" ? 0 : thinkingFields(d.cfg.thinks, d.cfg.thinking).thinking_budget_tokens as number | undefined), signal);
+    const whole = (t: string) => { try { return !!JSON.parse(t.slice(t.indexOf("{"), t.lastIndexOf("}") + 1)); } catch { return false; } };
+    const again = async () => { ui.now("Splitting up the work, second try"); await revive(signal); return split(); };
+    const plan = await split().then((t) => (whole(t) ? t : again()), (e) => { if (signal.aborted) throw e; return again(); }).then((t) => readPlan(t, most)).catch((e) => { failed = true; if (!signal.aborted) ui.note(`The work was not split up: ${e.message}`); return null; });
     if (!plan || signal.aborted) { if (!signal.aborted && !failed) ui.note("One agent does this, as there is nothing to split up."); return null; }
     if (!own) {
       const v = new Versions(d.root).save(await names(), `Before "${said.slice(0, 80)}"`);
@@ -732,7 +748,7 @@ export function startGui(ui: WebUI, d: Deps): string {
       cfg: d.cfg, goal: text, plan, signal, hire: d.hire!,
       exists: (f) => fs.existsSync(path.join(d.root, f)),
       save: (f, code) => { try { const at = safeResolve(d.root, f); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, code); } catch { /* then the agent is asked again */ } },
-      read: content,
+      read: content, revive,
       approve: (c, why, s) => (approve ? approve(c, why) : ui.approve(c, why, s)),
       onSpeed: (tokensPerSec) => ui.tell("stats", { tokensPerSec, agents: plan.parts.length }, "speed"),
       onState: (i, state, t) => {

@@ -246,6 +246,8 @@ test("a file counts when the model only wrote the call for it, also of a tool it
 });
 
 test("code in a reply is only saved where it clearly belongs", () => {
+  for (const t of ["```js\n// greeting.js\na\nb\nc\nd\n```", "**greeting.js**\n```js\na\nb\nc\nd\ne\n```"]) expect([t, shown(t, ["date.js"])]).toEqual([t, []]);
+  expect(shown("```js\nimport { a } from './greeting.js';\na\nb\nc\nd\n```", ["date.js"])).toHaveLength(1);
   const code = "a\nb\nc\nd\ne", block = (lang: string, text = code) => `\`\`\`${lang}\n${text}\n\`\`\``;
   expect(shown(`Here it is:\n${block("js")}`, ["a.js"])).toEqual([["a.js", `${code}\n`]]);
   expect(shown(`a.js:\n${block("js")}\n\nb.js:\n${block("javascript")}`, ["a.js", "b.js"]).map(([f]) => f)).toEqual(["a.js", "b.js"]);

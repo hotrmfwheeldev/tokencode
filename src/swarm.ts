@@ -225,6 +225,9 @@ export function shown(reply: string, files: string[]): [string, string][] {
   const fits = (f: string, lang: string) => !lang || lang === (same[kind(f)] ?? kind(f));
   for (const b of blocks) {
     const near = `${b.before}\n${b.code.split("\n").slice(0, 2).join("\n")}`, named = [...left].filter((f) => near.includes(path.posix.basename(f)) && fits(f, b.lang)), could = [...left].filter((f) => fits(f, b.lang));
+    // A block that says it is another file is not the one that happens to be missing.
+    const top = b.code.split("\n")[0]!, says = [...`${b.before}\n${/^\s*(?:\/[/*]|#|<!--)/.test(top) ? top : ""}`.matchAll(/[\w-]+\.(?:[cm]?[jt]sx?|css|html?|json|py|md)\b/gi)].map((m) => m[0].toLowerCase());
+    if (says.length && !named.length && !could.some((f) => says.includes(path.posix.basename(f).toLowerCase()))) continue;
     const f = named.length === 1 ? named[0]! : !named.length && could.length === 1 && blocks.filter((c) => fits(could[0]!, c.lang)).length === 1 ? could[0]! : null;
     if (f) { left.delete(f); out.push([f, `${b.code}\n`]); }
   }
